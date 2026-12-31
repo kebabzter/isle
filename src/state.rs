@@ -149,6 +149,8 @@ pub enum Flash {
     Net,
     Track,
     TimerDone,
+    /// Something could not be started.
+    Failed(String),
 }
 
 impl Flash {
@@ -157,7 +159,7 @@ impl Flash {
             Flash::Volume | Flash::Brightness(_) | Flash::Mic(_) | Flash::Layout => 1300,
             Flash::Dnd(_) | Flash::Power { .. } | Flash::Net => 1800,
             Flash::Track => 2800,
-            Flash::BatteryLow(_) | Flash::TimerDone => 6000,
+            Flash::BatteryLow(_) | Flash::TimerDone | Flash::Failed(_) => 6000,
         })
     }
 

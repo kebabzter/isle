@@ -1,9 +1,12 @@
 mod anim;
 mod config;
+mod ipc;
+mod keys;
 mod launch;
 mod preview;
 mod render;
 mod shell;
+mod sources;
 mod state;
 mod views;
 
@@ -12,6 +15,20 @@ use std::{path::PathBuf, process::ExitCode, time::Duration};
 use anyhow::{Result, bail};
 
 use config::Config;
+
+const USAGE: &str = "\
+usage: isle [COMMAND]
+
+Without a command, isle runs the island. Commands talk to the running one:
+  apps     open or close the app launcher
+  pdf      open or close the PDF launcher
+  panel    open or close the controls
+  peek     show the bar for a moment
+  quit     stop the island
+
+  render VIEW [--out PATH] [--at MS]
+           draw a view with sample data to a PNG file, or all of them
+";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -39,6 +56,12 @@ fn run(args: &[&str]) -> Result<()> {
             }
             preview::run(name, &out, at, &Config::load()?)
         }
-        _ => bail!("not yet"),
+        [] => shell::run(Config::load()?),
+        ["-h" | "--help"] => {
+            print!("{USAGE}");
+            Ok(())
+        }
+        [word] if ipc::parse(word).is_some() => ipc::send(word),
+        _ => bail!("unknown arguments: {}\n\n{USAGE}", args.join(" ")),
     }
 }

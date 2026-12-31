@@ -78,6 +78,11 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
             s.frame = Some(t.clay);
             line(&mut s, "󰔛", "time's up, take a break", t.clay, t);
         }
+        Flash::Failed(why) => {
+            title("error", t.red);
+            s.frame = Some(t.red);
+            line(&mut s, "󰅖", &fit(why, 60), t.red, t);
+        }
     }
     s.cols = s.cols.max(12);
     s.click(0.0, 0.0, s.cols as f32, Action::TogglePanel);
