@@ -133,7 +133,7 @@ fn progress(s: &mut Scene, row: f32, p: &Player, model: &Model, t: &Theme) {
 fn audio(s: &mut Scene, mut row: f32, ui: &Ui, a: &Audio, t: &Theme) -> f32 {
     label(s, row, "vol", ui.row == PanelRow::Volume, t);
     s.click(0.0, row, VALUE, Action::ToggleMute);
-    let color = if a.muted { t.dim } else { t.aqua };
+    let color = volume_color(a.volume, a.muted, t);
     let cells = LEFT - VALUE as u16 - 6;
     s.ops.push(Op::Gauge { col: VALUE, row, cells, value: a.volume, color });
     s.click(VALUE, row, cells as f32, Action::Volume(0.0));

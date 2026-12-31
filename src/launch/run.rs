@@ -12,9 +12,8 @@ use crate::config::Config;
 
 /// Whether a program exists, as a path or somewhere in `$PATH`.
 pub fn in_path(bin: &str) -> bool {
-    let runnable = |p: &Path| {
-        p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
+    let runnable =
+        |p: &Path| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
     if bin.contains('/') {
         return runnable(Path::new(bin));
     }

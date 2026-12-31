@@ -17,12 +17,17 @@ use crate::{
     state::{Command, Event},
 };
 
-pub fn parse(word: &str) -> Option<Command> {
-    Some(match word {
+pub fn parse(line: &str) -> Option<Command> {
+    if let Some(px) = line.strip_prefix("radius ") {
+        return px.trim().parse().ok().map(|px: f32| Command::Radius(px.clamp(0.0, 40.0)));
+    }
+    Some(match line {
         "apps" => Command::Launch(Mode::Apps),
         "pdf" => Command::Launch(Mode::Pdf),
         "panel" => Command::Panel,
         "peek" => Command::Peek,
+        "hold" => Command::Hold,
+        "release" => Command::Release,
         "quit" => Command::Quit,
         _ => return None,
     })
@@ -65,8 +70,8 @@ pub fn listen(tx: Tx) -> Result<Server> {
     }
     // Left over from an island that was killed.
     let _ = fs::remove_file(&path);
-    let listener =
-        UnixListener::bind(&path).with_context(|| format!("cannot listen on {}", path.display()))?;
+    let listener = UnixListener::bind(&path)
+        .with_context(|| format!("cannot listen on {}", path.display()))?;
     thread::Builder::new().name("commands".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
             if let Err(e) = answer(stream, &tx) {

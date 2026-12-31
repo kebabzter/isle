@@ -75,9 +75,7 @@ fn follow(tx: &Tx) -> Result<()> {
 }
 
 fn concerns_us(event: &[u8]) -> bool {
-    event
-        .split(|b| *b == 0)
-        .any(|f| f == b"SUBSYSTEM=power_supply" || f == b"SUBSYSTEM=backlight")
+    event.split(|b| *b == 0).any(|f| f == b"SUBSYSTEM=power_supply" || f == b"SUBSYSTEM=backlight")
 }
 
 fn devices(dir: &Path) -> Vec<PathBuf> {

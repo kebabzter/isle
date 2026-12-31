@@ -1,10 +1,7 @@
 use std::{
     cell::RefCell,
     io::{Read, Write},
-    os::{
-        fd::AsRawFd,
-        unix::net::UnixStream,
-    },
+    os::{fd::AsRawFd, unix::net::UnixStream},
     rc::Rc,
     sync::mpsc,
 };
@@ -216,7 +213,9 @@ fn pair<T>(value: T) -> (Shared<T>, Shared<T>) {
 
 fn run(command: Command, context: &mut Context, snapshot: &Snapshot) {
     let mut introspect = context.introspect();
-    let Some((sink, volume, muted)) = snapshot.default_sink() else { return };
+    let Some((sink, volume, muted)) = snapshot.default_sink() else {
+        return;
+    };
     let current = volume.max().0 as f32 / Volume::NORMAL.0 as f32;
     let mut set = |to: f32| {
         // Scaling keeps the balance between channels.

@@ -31,6 +31,8 @@ pub struct Workspace {
     pub id: i64,
     pub name: String,
     pub monitor: String,
+    /// Short names of the apps on it, each once.
+    pub apps: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -99,7 +101,10 @@ pub struct Battery {
 pub enum Net {
     Offline,
     Wired,
-    Wifi { ssid: String, strength: u8 },
+    Wifi {
+        ssid: String,
+        strength: u8,
+    },
     /// Connected through something else, such as a phone or a VPN.
     Other(String),
 }
@@ -127,7 +132,8 @@ pub struct Player {
 
 impl Player {
     pub fn position_at(&self, now: Instant) -> Duration {
-        let ran = if self.playing { now.saturating_duration_since(self.since) } else { Duration::ZERO };
+        let ran =
+            if self.playing { now.saturating_duration_since(self.since) } else { Duration::ZERO };
         let at = self.position + ran;
         if self.length.is_zero() { at } else { at.min(self.length) }
     }
@@ -144,7 +150,10 @@ pub enum Flash {
     Brightness(f32),
     Layout,
     Dnd(bool),
-    Power { plugged: bool, percent: u8 },
+    Power {
+        plugged: bool,
+        percent: u8,
+    },
     BatteryLow(u8),
     Net,
     Track,
@@ -189,6 +198,11 @@ pub enum Command {
     Launch(Mode),
     Panel,
     Peek,
+    /// The main key went down or up.
+    Hold,
+    Release,
+    /// Try another corner radius until the next start.
+    Radius(f32),
     Quit,
 }
 
@@ -350,6 +364,8 @@ impl PanelRow {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum View {
     Hidden,
+    /// Workspaces, while the main key is held.
+    Workspaces,
     Bar,
     Flash,
     Panel,
@@ -359,6 +375,11 @@ pub enum View {
 const DWELL: Duration = Duration::from_millis(120);
 const GRACE: Duration = Duration::from_millis(350);
 const PEEK: Duration = Duration::from_millis(3000);
+/// Long enough that ordinary shortcuts do not make the island appear.
+const HOLD: Duration = Duration::from_millis(220);
+const LINGER: Duration = Duration::from_millis(500);
+/// In case the release never arrives, as when the screen locks.
+const HOLD_LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub struct Ui {
@@ -372,6 +393,11 @@ pub struct Ui {
     edge: Option<(String, Instant)>,
     /// Hide the bar at this time, unless the pointer returns.
     hide_at: Option<Instant>,
+    held: bool,
+    /// Show the workspaces at this time, if the key is still held.
+    workspaces_at: Option<Instant>,
+    /// Workspaces are visible until then.
+    workspaces: Option<Instant>,
 }
 
 impl Ui {
@@ -384,12 +410,16 @@ impl Ui {
             flash: None,
             edge: None,
             hide_at: None,
+            held: false,
+            workspaces_at: None,
+            workspaces: None,
         }
     }
 
     pub fn view(&self) -> View {
         match (self.page, &self.flash) {
             (View::Panel | View::Launcher, _) => self.page,
+            _ if self.workspaces.is_some() => View::Workspaces,
             (_, Some(_)) => View::Flash,
             (page, None) => page,
         }
@@ -426,7 +456,9 @@ impl Ui {
         if self.is_modal() {
             return;
         }
-        let Some(monitor) = model.hypr.focused() else { return };
+        let Some(monitor) = model.hypr.focused() else {
+            return;
+        };
         if monitor.fullscreen && !flash.over_fullscreen() {
             return;
         }
@@ -460,8 +492,39 @@ impl Ui {
                 self.open(View::Bar, monitor);
                 self.hide_at = Some(now + PEEK);
             }
-            Command::Quit => {}
+            Command::Hold => {
+                self.held = true;
+                self.workspaces_at = Some(now + HOLD);
+            }
+            Command::Release => {
+                self.held = false;
+                self.workspaces_at = None;
+                if self.workspaces.is_some() {
+                    self.workspaces = Some(now + LINGER);
+                }
+            }
+            Command::Radius(_) | Command::Quit => {}
         }
+    }
+
+    /// Switching workspaces with the key held shows them at once.
+    pub fn workspace_changed(&mut self, model: &Model, now: Instant) {
+        if self.held || self.workspaces.is_some() {
+            self.show_workspaces(model, now);
+        }
+    }
+
+    fn show_workspaces(&mut self, model: &Model, now: Instant) {
+        self.workspaces_at = None;
+        if self.is_modal() {
+            return;
+        }
+        // Follow the focus from monitor to monitor.
+        if let Some(monitor) = model.hypr.focused() {
+            self.monitor = monitor.name.clone();
+        }
+        self.flash = None;
+        self.workspaces = Some(now + if self.held { HOLD_LIMIT } else { LINGER });
     }
 
     fn open(&mut self, page: View, monitor: String) {
@@ -470,6 +533,8 @@ impl Ui {
             self.monitor = monitor;
         }
         self.page = page;
+        self.workspaces = None;
+        self.workspaces_at = None;
         self.flash = None;
         self.hide_at = None;
         self.edge = None;
@@ -489,6 +554,7 @@ impl Ui {
         self.page = View::Hidden;
         self.flash = None;
         self.hide_at = None;
+        self.workspaces = None;
     }
 
     /// Let time pass. Returns whether anything visible changed.
@@ -496,6 +562,12 @@ impl Ui {
         let before = self.view();
         if self.flash.as_ref().is_some_and(|(_, until)| now >= *until) {
             self.flash = None;
+        }
+        if self.workspaces.is_some_and(|until| now >= until) {
+            self.workspaces = None;
+        }
+        if self.workspaces_at.is_some_and(|at| now >= at) {
+            self.show_workspaces(model, now);
         }
         if self.hide_at.is_some_and(|at| now >= at) {
             self.hide_at = None;
@@ -517,6 +589,200 @@ impl Ui {
     pub fn next_deadline(&self) -> Option<Instant> {
         let flash = self.flash.as_ref().map(|(_, at)| *at);
         let edge = self.edge.as_ref().map(|(_, at)| *at);
-        [flash, edge, self.hide_at].into_iter().flatten().min()
+        [flash, edge, self.hide_at, self.workspaces_at, self.workspaces].into_iter().flatten().min()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launch::History;
+    use jiff::civil::date;
+
+    const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    fn model(fullscreen: bool) -> Model {
+        let mut m = Model::new(date(2026, 12, 31).at(12, 0, 0, 0), 0);
+        let monitor = |name: &str, focused, fullscreen| Monitor {
+            name: name.into(),
+            focused,
+            workspace: 1,
+            fullscreen,
+        };
+        m.hypr.monitors = vec![monitor("a", true, fullscreen), monitor("b", false, false)];
+        m.hypr.layouts = vec!["us".into(), "bg".into()];
+        m
+    }
+
+    fn ui() -> (Ui, Instant) {
+        (Ui::new(Launcher::new(History::default())), Instant::now())
+    }
+
+    fn audio(volume: f32) -> Audio {
+        Audio { volume, sink: "s".into(), mic_muted: Some(false), ..Audio::default() }
+    }
+
+    #[test]
+    fn hover_needs_a_moment_and_leaving_has_grace() {
+        let (mut ui, t) = ui();
+        let m = model(false);
+        ui.edge_enter("b", t);
+        ui.tick(&m, t + MS(100));
+        assert_eq!(ui.view(), View::Hidden);
+        ui.tick(&m, t + MS(130));
+        assert_eq!((ui.view(), ui.monitor.as_str()), (View::Bar, "b"));
+        ui.island_leave(t + MS(200));
+        ui.island_enter();
+        ui.tick(&m, t + MS(2000));
+        assert_eq!(ui.view(), View::Bar);
+        ui.island_leave(t + MS(2000));
+        ui.tick(&m, t + MS(2400));
+        assert_eq!(ui.view(), View::Hidden);
+        assert_eq!(ui.next_deadline(), None);
+    }
+
+    #[test]
+    fn brushing_the_edge_does_nothing() {
+        let (mut ui, t) = ui();
+        ui.edge_enter("a", t);
+        ui.edge_leave();
+        ui.tick(&model(false), t + MS(500));
+        assert_eq!(ui.view(), View::Hidden);
+    }
+
+    #[test]
+    fn a_flash_returns_to_what_was_there() {
+        let (mut ui, t) = ui();
+        let m = model(false);
+        ui.command(Command::Peek, &m, t);
+        ui.show_flash(Flash::Volume, &m, t);
+        assert_eq!(ui.view(), View::Flash);
+        ui.tick(&m, t + MS(1400));
+        assert_eq!(ui.view(), View::Bar);
+        ui.tick(&m, t + MS(3100));
+        assert_eq!(ui.view(), View::Hidden);
+    }
+
+    #[test]
+    fn modal_views_are_not_interrupted() {
+        let (mut ui, t) = ui();
+        let m = model(false);
+        ui.command(Command::Launch(Mode::Apps), &m, t);
+        ui.show_flash(Flash::Volume, &m, t);
+        ui.command(Command::Hold, &m, t);
+        ui.tick(&m, t + MS(600));
+        assert_eq!(ui.view(), View::Launcher);
+        // The same command closes it, another one switches.
+        ui.command(Command::Launch(Mode::Pdf), &m, t);
+        assert_eq!((ui.view(), ui.launcher.mode()), (View::Launcher, Mode::Pdf));
+        ui.command(Command::Launch(Mode::Pdf), &m, t);
+        assert_eq!(ui.view(), View::Hidden);
+    }
+
+    #[test]
+    fn fullscreen_windows_are_left_alone() {
+        let (mut ui, t) = ui();
+        let m = model(true);
+        ui.edge_enter("a", t);
+        ui.tick(&m, t + MS(500));
+        ui.show_flash(Flash::Track, &m, t);
+        assert_eq!(ui.view(), View::Hidden);
+        ui.show_flash(Flash::Volume, &m, t);
+        assert_eq!(ui.view(), View::Flash);
+        ui.command(Command::Launch(Mode::Apps), &m, t);
+        assert_eq!(ui.view(), View::Launcher);
+    }
+
+    #[test]
+    fn holding_the_key_shows_workspaces() {
+        let (mut ui, t) = ui();
+        let m = model(false);
+        ui.command(Command::Hold, &m, t);
+        ui.command(Command::Release, &m, t + MS(100));
+        ui.tick(&m, t + MS(400));
+        assert_eq!(ui.view(), View::Hidden, "a quick shortcut stays quiet");
+
+        ui.command(Command::Hold, &m, t);
+        ui.tick(&m, t + MS(230));
+        assert_eq!(ui.view(), View::Workspaces);
+        ui.command(Command::Release, &m, t + MS(1000));
+        ui.tick(&m, t + MS(1400));
+        assert_eq!(ui.view(), View::Workspaces, "it lingers");
+        ui.tick(&m, t + MS(1600));
+        assert_eq!(ui.view(), View::Hidden);
+
+        // Without the release it still goes away.
+        ui.command(Command::Hold, &m, t);
+        ui.workspace_changed(&m, t);
+        assert_eq!(ui.view(), View::Workspaces);
+        ui.tick(&m, t + MS(6000));
+        assert_eq!(ui.view(), View::Hidden);
+    }
+
+    #[test]
+    fn a_workspace_change_without_the_key_is_silent() {
+        let (mut ui, t) = ui();
+        ui.workspace_changed(&model(false), t);
+        assert_eq!(ui.view(), View::Hidden);
+    }
+
+    #[test]
+    fn first_values_never_flash() {
+        let mut m = model(false);
+        assert_eq!(m.apply(Event::Audio(Some(audio(0.5)))), None);
+        assert_eq!(m.apply(Event::Audio(Some(audio(0.5)))), None);
+        assert_eq!(m.apply(Event::Audio(Some(audio(0.55)))), Some(Flash::Volume));
+        // Another output has its own volume, which is not a change.
+        let other = Audio { sink: "t".into(), ..audio(0.9) };
+        assert_eq!(m.apply(Event::Audio(Some(other))), None);
+        assert_eq!(m.apply(Event::Dnd(Some(true))), None);
+        assert_eq!(m.apply(Event::Dnd(Some(false))), Some(Flash::Dnd(false)));
+        assert_eq!(m.apply(Event::Brightness(0.5)), None);
+        assert_eq!(m.apply(Event::Brightness(0.6)), Some(Flash::Brightness(0.6)));
+    }
+
+    #[test]
+    fn low_battery_warns_once_per_step() {
+        let mut m = model(false);
+        let mut at = |percent, plugged| {
+            let b = Battery { percent, plugged, charging: plugged, minutes: None };
+            m.apply(Event::Battery(Some(b)))
+        };
+        assert_eq!(at(20, false), None);
+        assert_eq!(at(15, false), Some(Flash::BatteryLow(15)));
+        assert_eq!(at(14, false), None);
+        assert_eq!(at(10, false), Some(Flash::BatteryLow(10)));
+        assert_eq!(at(10, true), Some(Flash::Power { plugged: true, percent: 10 }));
+        assert_eq!(at(16, true), None);
+        assert_eq!(at(16, false), Some(Flash::Power { plugged: false, percent: 16 }));
+        assert_eq!(at(15, false), Some(Flash::BatteryLow(15)));
+    }
+
+    #[test]
+    fn signal_strength_is_not_news() {
+        let mut m = model(false);
+        let wifi = |strength| Some(Net::Wifi { ssid: "x".into(), strength });
+        assert_eq!(m.apply(Event::Net(wifi(50))), None);
+        assert_eq!(m.apply(Event::Net(wifi(80))), None);
+        assert_eq!(m.apply(Event::Net(Some(Net::Offline))), Some(Flash::Net));
+        assert_eq!(m.apply(Event::Net(wifi(80))), Some(Flash::Net));
+    }
+
+    #[test]
+    fn playback_position_advances_only_while_playing() {
+        let t = Instant::now();
+        let mut p = Player {
+            title: "x".into(),
+            artist: String::new(),
+            album: String::new(),
+            playing: true,
+            length: Duration::from_secs(100),
+            position: Duration::from_secs(90),
+            since: t,
+        };
+        assert_eq!(p.position_at(t + MS(5000)).as_secs(), 95);
+        assert_eq!(p.position_at(t + MS(50000)).as_secs(), 100);
+        p.playing = false;
+        assert_eq!(p.position_at(t + MS(5000)).as_secs(), 90);
     }
 }

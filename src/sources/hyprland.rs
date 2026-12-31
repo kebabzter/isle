@@ -11,7 +11,10 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use super::{Tx, watch};
-use crate::state::{Event, Hypr, Monitor, Workspace};
+use crate::{
+    ipc,
+    state::{Command, Event, Hypr, Monitor, Workspace},
+};
 
 fn socket(name: &str) -> Result<PathBuf> {
     let runtime = env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
@@ -59,7 +62,7 @@ pub fn start(tx: Tx) {
 }
 
 /// Events after which workspaces, monitors or layouts may differ.
-const RELEVANT: [&str; 12] = [
+const RELEVANT: [&str; 14] = [
     "workspace",
     "createworkspace",
     "destroyworkspace",
@@ -72,6 +75,8 @@ const RELEVANT: [&str; 12] = [
     "monitorremoved",
     "configreloaded",
     "movewindow",
+    "closewindow",
+    "openwindow",
 ];
 
 fn follow(tx: &Tx) -> Result<()> {
@@ -88,12 +93,23 @@ fn follow(tx: &Tx) -> Result<()> {
         }
         pending.extend_from_slice(&chunk[..n]);
         // One read often holds several events. Answer them with one query.
-        let Some(end) = pending.iter().rposition(|b| *b == b'\n') else { continue };
+        let Some(end) = pending.iter().rposition(|b| *b == b'\n') else {
+            continue;
+        };
         let lines: Vec<u8> = pending.drain(..=end).collect();
+        for command in commands(&String::from_utf8_lossy(&lines)) {
+            tx.send(Event::Command(command))?;
+        }
         if digest(&String::from_utf8_lossy(&lines), &mut keyboard) {
             tx.send(Event::Hypr(query(keyboard.as_deref())?))?;
         }
     }
+}
+
+/// Commands sent through Hyprland itself with `hl.dsp.event("isle hold")`. This
+/// saves starting a process each time the main key is pressed.
+fn commands(lines: &str) -> impl Iterator<Item = Command> {
+    lines.lines().filter_map(|l| ipc::parse(l.strip_prefix("custom>>isle ")?.trim()))
 }
 
 /// Whether any of these events matter. Remembers the keyboard whose layout
@@ -101,7 +117,9 @@ fn follow(tx: &Tx) -> Result<()> {
 fn digest(lines: &str, keyboard: &mut Option<String>) -> bool {
     let mut relevant = false;
     for line in lines.lines() {
-        let Some((name, data)) = line.split_once(">>") else { continue };
+        let Some((name, data)) = line.split_once(">>") else {
+            continue;
+        };
         if name == "activelayout" {
             *keyboard = data.split(',').next().map(str::to_owned);
         }
@@ -111,17 +129,27 @@ fn digest(lines: &str, keyboard: &mut Option<String>) -> bool {
 }
 
 fn query(keyboard: Option<&str>) -> Result<Hypr> {
-    parse(&request("j/workspaces")?, &request("j/monitors")?, &request("j/devices")?, keyboard)
+    let workspaces = request("j/workspaces")?;
+    let monitors = request("j/monitors")?;
+    let clients = request("j/clients")?;
+    parse(&workspaces, &monitors, &clients, &request("j/devices")?, keyboard)
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct RawWorkspace {
     id: i64,
     name: String,
     monitor: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Client {
+    workspace: Active,
     #[serde(default)]
-    hasfullscreen: bool,
+    class: String,
+    /// 1 is maximized, which leaves room for bars. 2 is truly fullscreen.
+    #[serde(default)]
+    fullscreen: i32,
 }
 
 #[derive(Deserialize)]
@@ -151,15 +179,41 @@ struct Devices {
     keyboards: Vec<Keyboard>,
 }
 
-fn parse(workspaces: &str, monitors: &str, devices: &str, keyboard: Option<&str>) -> Result<Hypr> {
+/// The apps on a workspace, each once.
+fn apps(clients: &[Client], workspace: i64) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for client in clients.iter().filter(|c| c.workspace.id == workspace) {
+        let name = short(&client.class);
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// `org.pwmt.zathura` becomes `zathura`, `app.zen_browser.zen` becomes `zen`.
+fn short(class: &str) -> String {
+    let last = class.trim_end_matches(".desktop").rsplit('.').find(|part| !part.is_empty());
+    last.unwrap_or_default().to_lowercase()
+}
+
+fn parse(
+    workspaces: &str,
+    monitors: &str,
+    clients: &str,
+    devices: &str,
+    keyboard: Option<&str>,
+) -> Result<Hypr> {
     let raw: Vec<RawWorkspace> = serde_json::from_str(workspaces).context("workspaces")?;
     let monitors: Vec<RawMonitor> = serde_json::from_str(monitors).context("monitors")?;
+    let clients: Vec<Client> = serde_json::from_str(clients).context("clients")?;
+    let covered = |id| clients.iter().any(|c| c.workspace.id == id && c.fullscreen >= 2);
     let keyboards = serde_json::from_str::<Devices>(devices).context("devices")?.keyboards;
 
     let monitors = monitors
         .into_iter()
         .map(|m| Monitor {
-            fullscreen: raw.iter().any(|w| w.id == m.active_workspace.id && w.hasfullscreen),
+            fullscreen: covered(m.active_workspace.id),
             name: m.name,
             focused: m.focused,
             workspace: m.active_workspace.id,
@@ -169,7 +223,12 @@ fn parse(workspaces: &str, monitors: &str, devices: &str, keyboard: Option<&str>
     let mut workspaces: Vec<Workspace> = raw
         .into_iter()
         .filter(|w| w.id > 0)
-        .map(|w| Workspace { id: w.id, name: w.name, monitor: w.monitor.unwrap_or_default() })
+        .map(|w| Workspace {
+            apps: apps(&clients, w.id),
+            id: w.id,
+            name: w.name,
+            monitor: w.monitor.unwrap_or_default(),
+        })
         .collect();
     workspaces.sort_by_key(|w| w.id);
 
@@ -190,12 +249,17 @@ mod tests {
     use super::*;
 
     const WORKSPACES: &str = r#"[
-        {"id":3,"name":"3","monitor":"eDP-1","hasfullscreen":true,"windows":1},
-        {"id":-98,"name":"special:magic","monitor":"eDP-1","hasfullscreen":false},
-        {"id":1,"name":"1","monitor":"HDMI-A-1","hasfullscreen":false}]"#;
+        {"id":3,"name":"3","monitor":"eDP-1","windows":1},
+        {"id":-98,"name":"special:magic","monitor":"eDP-1"},
+        {"id":1,"name":"1","monitor":"HDMI-A-1"}]"#;
     const MONITORS: &str = r#"[
         {"id":1,"name":"eDP-1","focused":true,"activeWorkspace":{"id":3,"name":"3"}},
         {"id":0,"name":"HDMI-A-1","focused":false,"activeWorkspace":{"id":1,"name":"1"}}]"#;
+    const CLIENTS: &str = r#"[
+        {"workspace":{"id":3,"name":"3"},"class":"org.pwmt.zathura","fullscreen":2},
+        {"workspace":{"id":3,"name":"3"},"class":"kitty","fullscreen":0},
+        {"workspace":{"id":3,"name":"3"},"class":"kitty","fullscreen":0},
+        {"workspace":{"id":1,"name":"1"},"fullscreen":1}]"#;
     const DEVICES: &str = r#"{"mice":[],"keyboards":[
         {"name":"power","layout":"us,bg","active_layout_index":0,"main":false},
         {"name":"laptop","layout":"us,bg","active_layout_index":0,"main":true},
@@ -203,8 +267,10 @@ mod tests {
 
     #[test]
     fn reads_the_state() {
-        let h = parse(WORKSPACES, MONITORS, DEVICES, None).unwrap();
+        let h = parse(WORKSPACES, MONITORS, CLIENTS, DEVICES, None).unwrap();
         assert_eq!(h.workspaces.iter().map(|w| w.id).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(h.workspaces[1].apps, ["zathura", "kitty"]);
+        assert!(h.workspaces[0].apps.is_empty());
         assert_eq!(h.focused().unwrap().name, "eDP-1");
         assert!(h.fullscreen_on("eDP-1") && !h.fullscreen_on("HDMI-A-1"));
         assert_eq!((h.layouts.join("/"), h.layout), ("us/bg".into(), 0));
@@ -214,10 +280,17 @@ mod tests {
     fn follows_the_keyboard_that_switched() {
         let mut keyboard = None;
         assert!(digest("activelayout>>keychron,Bulgarian (phonetic)\n", &mut keyboard));
-        let h = parse(WORKSPACES, MONITORS, DEVICES, keyboard.as_deref()).unwrap();
+        let h = parse(WORKSPACES, MONITORS, CLIENTS, DEVICES, keyboard.as_deref()).unwrap();
         assert_eq!(h.layout, 1);
         // A keyboard that is gone falls back to the main one.
-        assert_eq!(parse(WORKSPACES, MONITORS, DEVICES, Some("gone")).unwrap().layout, 0);
+        assert_eq!(parse(WORKSPACES, MONITORS, CLIENTS, DEVICES, Some("gone")).unwrap().layout, 0);
+    }
+
+    #[test]
+    fn accepts_commands_from_key_binds() {
+        let lines =
+            "custom>>isle hold\ncustom>>other hold\ncustom>>isle nonsense\ncustom>>isle release\n";
+        assert_eq!(commands(lines).collect::<Vec<_>>(), [Command::Hold, Command::Release]);
     }
 
     #[test]

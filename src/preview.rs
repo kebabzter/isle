@@ -14,14 +14,33 @@ use crate::{
     anim::Spring,
     config::Config,
     launch::{Entry, History, Launcher, Mode, Target},
-    render::{Canvas, Fonts, Rgb, scene::Paint},
+    render::{Canvas, Fonts, scene::Paint},
     state::*,
     views,
 };
 
-pub const SAMPLES: [&str; 19] = [
-    "bar", "bar-quiet", "bar-long", "bar-bare", "vol", "mute", "light", "lang", "dnd", "power",
-    "low", "net", "track", "timer", "panel", "panel-bare", "apps", "pdf", "empty",
+pub const SAMPLES: [&str; 21] = [
+    "bar",
+    "ws",
+    "ws-many",
+    "bar-quiet",
+    "bar-long",
+    "bar-bare",
+    "vol",
+    "mute",
+    "light",
+    "lang",
+    "dnd",
+    "power",
+    "low",
+    "net",
+    "track",
+    "timer",
+    "panel",
+    "panel-bare",
+    "apps",
+    "pdf",
+    "empty",
 ];
 
 const W: i32 = 940;
@@ -39,17 +58,18 @@ fn entry(title: &str, detail: &str) -> Entry {
 
 fn model() -> Model {
     let mut m = Model::new(date(2026, 12, 31).at(18, 42, 7, 0), 1_000_000);
-    let workspace = |id: i64, monitor: &str| Workspace {
+    let workspace = |id: i64, monitor: &str, apps: &[&str]| Workspace {
         id,
         name: id.to_string(),
         monitor: monitor.into(),
+        apps: apps.iter().map(|a| a.to_string()).collect(),
     };
     m.hypr = Hypr {
         workspaces: vec![
-            workspace(1, "HDMI-A-1"),
-            workspace(2, "eDP-1"),
-            workspace(3, "eDP-1"),
-            workspace(5, "eDP-1"),
+            workspace(1, "HDMI-A-1", &["zen"]),
+            workspace(2, "eDP-1", &["kitty", "nautilus", "mpv"]),
+            workspace(3, "eDP-1", &["zen"]),
+            workspace(5, "eDP-1", &["zathura"]),
         ],
         monitors: vec![
             Monitor { name: "eDP-1".into(), focused: true, workspace: 2, fullscreen: false },
@@ -119,6 +139,18 @@ fn sample(name: &str) -> Result<(Model, Ui)> {
     let mut flash = |m: &Model, f| ui.show_flash(f, m, now);
     match name {
         "bar" => ui.command(Command::Peek, &m, now),
+        "ws" | "ws-many" => {
+            if name == "ws-many" {
+                m.hypr.workspaces.extend((6..=10).map(|id| Workspace {
+                    id,
+                    name: id.to_string(),
+                    monitor: "eDP-1".into(),
+                    apps: vec!["some-long-app-name".into()],
+                }));
+            }
+            ui.command(Command::Hold, &m, now);
+            ui.workspace_changed(&m, now);
+        }
         "bar-quiet" => {
             m.player = None;
             ui.command(Command::Peek, &m, now);
@@ -130,11 +162,6 @@ fn sample(name: &str) -> Result<(Model, Ui)> {
             m.timer = Some(Timer::Running(m.unix + 5077));
             m.dnd = Some(true);
             m.hypr.layout = 1;
-            m.hypr.workspaces.extend((6..=10).map(|id| Workspace {
-                id,
-                name: id.to_string(),
-                monitor: "eDP-1".into(),
-            }));
             ui.command(Command::Peek, &m, now);
         }
         "bar-bare" => {
@@ -212,11 +239,6 @@ fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) 
 
     let mut data = vec![0; (W * H * 4) as usize];
     let mut canvas = Canvas::new(&mut data, W, H);
-    // A stand-in for a window below, to judge contrast against.
-    for y in 0..H {
-        let v = 0x30 + (y * 0x18 / H) as u8;
-        canvas.fill(crate::render::Rect::new(0, y, W, 1), Rgb(v, v + 6, v + 12));
-    }
     let paint = Paint {
         scene: &scene,
         theme: &config.colors,
@@ -225,8 +247,18 @@ fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) 
         top: top as i32,
         reveal,
         cursor_on: true,
+        radius: config.radius,
+        opacity: 1.0,
     };
     paint.draw(&mut canvas, fonts);
+    // Put it on a stand-in for a window below, to judge contrast against.
+    for (i, px) in data.chunks_exact_mut(4).enumerate() {
+        let v = 0x30 + (i as i32 / W * 0x18 / H) as u32;
+        let rest = 255 - px[3] as u32;
+        for (c, below) in px.iter_mut().zip([v + 12, v + 6, v, 255]) {
+            *c = (*c as u32 + below * rest / 255) as u8;
+        }
+    }
     Ok(data)
 }
 
@@ -268,7 +300,11 @@ mod tests {
             for op in &s.ops {
                 if let crate::render::scene::Op::Text { col, row, text, .. } = op {
                     let end = col + crate::render::cells(text) as f32;
-                    assert!(end <= s.cols as f32 + 0.01, "{name}: {text:?} ends at {end}/{}", s.cols);
+                    assert!(
+                        end <= s.cols as f32 + 0.01,
+                        "{name}: {text:?} ends at {end}/{}",
+                        s.cols
+                    );
                     assert!(row + 1.0 <= s.rows + 0.01, "{name}: {text:?} is below the box");
                 }
             }

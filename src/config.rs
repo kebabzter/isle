@@ -13,6 +13,8 @@ pub struct Config {
     /// Font for icons. The non-Mono variant draws them at a readable size.
     pub icon_font: String,
     pub font_size: f32,
+    /// Corner radius of the frame. 0 is square.
+    pub radius: f32,
     /// Animate. When off, views switch instantly.
     pub motion: bool,
     /// Width in pixels of the strip at the top edge that reveals the bar.
@@ -37,6 +39,7 @@ impl Default for Config {
             font: "CaskaydiaCove Nerd Font Mono".into(),
             icon_font: "CaskaydiaCove Nerd Font".into(),
             font_size: 15.0,
+            radius: 0.0,
             motion: true,
             edge_width: 480,
             top: 4,
@@ -75,6 +78,7 @@ impl Config {
 
     fn parse(text: &str) -> Result<Config> {
         let mut config: Config = toml::from_str(text)?;
+        config.radius = config.radius.clamp(0.0, 40.0);
         config.font_size = config.font_size.clamp(8.0, 40.0);
         let home = config.home.clone();
         for dir in &mut config.pdf_dirs {
@@ -93,8 +97,9 @@ mod tests {
 
     #[test]
     fn missing_keys_use_defaults() {
-        let c = Config::parse("motion = false\npdf_dirs = ['~/x', '/y']\n[colors]\nbase = '#000000'")
-            .unwrap();
+        let c =
+            Config::parse("motion = false\npdf_dirs = ['~/x', '/y']\n[colors]\nbase = '#000000'")
+                .unwrap();
         assert!(!c.motion);
         assert_eq!(c.pdf_dirs, [c.home.join("x"), PathBuf::from("/y")]);
         assert_eq!(c.colors.base, Rgb(0, 0, 0));

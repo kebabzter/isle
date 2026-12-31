@@ -4,6 +4,7 @@ mod bar;
 mod flash;
 mod launcher;
 mod panel;
+mod workspaces;
 
 use crate::{
     render::{Rgb, Scene, Theme},
@@ -14,7 +15,8 @@ pub fn scene(ui: &Ui, model: &Model, theme: &Theme) -> Scene {
     match (ui.view(), ui.flash()) {
         (View::Hidden, _) => Scene::default(),
         (View::Flash, Some(f)) => flash::scene(f, model, theme),
-        (View::Bar | View::Flash, _) => bar::scene(ui, model, theme),
+        (View::Workspaces, _) => workspaces::scene(ui, model, theme),
+        (View::Bar | View::Flash, _) => bar::scene(model, theme),
         (View::Panel, _) => panel::scene(ui, model, theme),
         (View::Launcher, _) => launcher::scene(ui, theme),
     }
@@ -26,7 +28,7 @@ pub fn animates(ui: &Ui, model: &Model) -> bool {
     match ui.view() {
         View::Bar | View::Panel => playing,
         View::Flash => ui.flash() == Some(&crate::state::Flash::Track),
-        View::Hidden | View::Launcher => false,
+        View::Hidden | View::Workspaces | View::Launcher => false,
     }
 }
 
@@ -65,6 +67,15 @@ fn volume_icon(volume: f32, muted: bool) -> &'static str {
         v if v < 0.34 => "󰕿",
         v if v < 0.67 => "󰖀",
         _ => "󰕾",
+    }
+}
+
+/// Louder than 100% distorts, so it stands out.
+fn volume_color(volume: f32, muted: bool, t: &Theme) -> Rgb {
+    match volume {
+        _ if muted => t.dim,
+        v if v > 1.005 => t.clay,
+        _ => t.aqua,
     }
 }
 

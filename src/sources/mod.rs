@@ -129,10 +129,8 @@ impl Controls {
             Action::PlayPause => bus(BusCall::Player("PlayPause")),
             Action::Next => bus(BusCall::Player("Next")),
             Action::Previous => bus(BusCall::Player("Previous")),
-            Action::TogglePanel
-            | Action::StartPlayer
-            | Action::Pick(_)
-            | Action::SwitchMode(_) => {}
+            Action::TogglePanel | Action::StartPlayer | Action::Pick(_) | Action::SwitchMode(_) => {
+            }
         }
     }
 }

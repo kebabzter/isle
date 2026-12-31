@@ -92,6 +92,8 @@ struct Motion {
     h: Spring,
     top: Spring,
     inset: Spring,
+    /// From 0 to 255, in the same range as pixels so it settles alike.
+    opacity: Spring,
     stepped: Instant,
 }
 
@@ -103,16 +105,29 @@ impl Motion {
             h: Spring::at(f.h as f32),
             top: Spring::at(-f.h as f32),
             inset: Spring::at(f.inset as f32),
+            opacity: Spring::at(255.0),
             stepped: now,
         }
     }
 
-    fn springs(&mut self) -> [&mut Spring; 4] {
-        [&mut self.w, &mut self.h, &mut self.top, &mut self.inset]
+    /// Already in place but transparent, to fade in without moving.
+    fn faded(frame: Frame, top: i32, now: Instant) -> Self {
+        Motion {
+            w: Spring::at(frame.w as f32),
+            h: Spring::at(frame.h as f32),
+            top: Spring::at(top as f32),
+            inset: Spring::at(frame.inset as f32),
+            opacity: Spring::at(0.0),
+            stepped: now,
+        }
+    }
+
+    fn springs(&mut self) -> [&mut Spring; 5] {
+        [&mut self.w, &mut self.h, &mut self.top, &mut self.inset, &mut self.opacity]
     }
 
     fn settled(&self) -> bool {
-        [&self.w, &self.h, &self.top, &self.inset].iter().all(|s| s.settled())
+        [&self.w, &self.h, &self.top, &self.inset, &self.opacity].iter().all(|s| s.settled())
     }
 
     fn aim(&mut self, frame: Frame, top: i32, now: Instant) {
@@ -124,6 +139,14 @@ impl Motion {
         self.h.aim(frame.h as f32);
         self.top.aim(top as f32);
         self.inset.aim(frame.inset as f32);
+        self.opacity.aim(255.0);
+    }
+
+    fn fade_out(&mut self, now: Instant) {
+        if self.settled() {
+            self.stepped = now;
+        }
+        self.opacity.aim(0.0);
     }
 
     fn step(&mut self, now: Instant, animate: bool) {
@@ -290,6 +313,10 @@ impl App {
         let now = Instant::now();
         match event {
             Event::Command(Command::Quit) => self.exit = true,
+            Event::Command(Command::Radius(px)) => {
+                self.config.radius = px;
+                self.dirty = true;
+            }
             Event::Command(command) => {
                 self.touch_clock(now);
                 self.ui.launcher.set_now(self.model.unix);
@@ -302,11 +329,16 @@ impl App {
             Event::Entries(mode, entries) => self.ui.launcher.set_entries(mode, entries),
             event => {
                 let hypr = matches!(event, Event::Hypr(_));
+                let active = |m: &Model| m.hypr.focused().map(|m| m.workspace);
+                let before = active(&self.model);
                 if let Some(flash) = self.model.apply(event) {
                     self.touch_clock(now);
                     self.ui.show_flash(flash, &self.model, now);
                 }
                 if hypr {
+                    if active(&self.model) != before {
+                        self.ui.workspace_changed(&self.model, now);
+                    }
                     self.sync_edges();
                 }
             }
@@ -323,11 +355,18 @@ impl App {
 
     // ---- Timing ----
 
+    /// Progress of the typing effect.
+    fn typed_out(&self, now: Instant) -> f32 {
+        match self.shown {
+            // These should be readable at a glance.
+            View::Hidden | View::Workspaces => 1.0,
+            _ if !self.config.motion => 1.0,
+            _ => reveal(now.saturating_duration_since(self.shown_at)),
+        }
+    }
+
     fn moving(&self, now: Instant) -> bool {
-        self.config.motion
-            && self.shown != View::Hidden
-            && reveal(now.saturating_duration_since(self.shown_at)) < 1.0
-            || !self.motion.settled()
+        self.typed_out(now) < 1.0 || !self.motion.settled()
     }
 
     fn cursor_on(&self, now: Instant) -> bool {
@@ -338,7 +377,9 @@ impl App {
     /// When to wake up if nothing happens until then.
     fn next_deadline(&self, now: Instant) -> Option<Instant> {
         let ui = self.ui.next_deadline();
-        let Some(island) = self.island.as_ref().filter(|i| i.configured) else { return ui };
+        let Some(island) = self.island.as_ref().filter(|i| i.configured) else {
+            return ui;
+        };
         let frame = match island.waiting {
             // The frame callback wakes us before this.
             Some(since) if self.dirty || self.moving(now) => Some(since + LOST_FRAME),
@@ -383,6 +424,11 @@ impl App {
             self.touch_clock(now);
             let scene = views::scene(&self.ui, &self.model, &self.config.colors);
             if scene != self.scene {
+                if view == View::Workspaces && self.scene.cols == 0 {
+                    // Nothing was visible before, so appear in place.
+                    let frame = scene.frame_target(self.fonts.cell());
+                    self.motion = Motion::faded(frame, self.config.top, now);
+                }
                 self.scene = scene;
                 self.motion.aim(self.scene.frame_target(self.fonts.cell()), self.config.top, now);
                 self.dirty = true;
@@ -408,7 +454,9 @@ impl App {
     }
 
     fn change_view(&mut self, view: View, now: Instant) {
-        if view == View::Hidden {
+        if view == View::Hidden && self.shown == View::Workspaces {
+            self.motion.fade_out(now);
+        } else if view == View::Hidden {
             // Keep the last scene, it slides out with the box.
             let f = closed_frame(self.fonts.cell());
             let narrow = Frame { w: f.w.min(self.motion.w.px()), ..f };
@@ -554,10 +602,14 @@ impl App {
             frame: self.motion.frame(),
             centre: w / 2,
             top: self.motion.top.px(),
-            reveal: if animate && !hiding { reveal(now - self.shown_at) } else { 1.0 },
+            reveal: self.typed_out(now),
             cursor_on: self.cursor_on(now),
+            radius: self.config.radius,
+            opacity: self.motion.opacity.pos / 255.0,
         };
-        let Some(island) = &mut self.island else { return Ok(()) };
+        let Some(island) = &mut self.island else {
+            return Ok(());
+        };
 
         let (buffer, data) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)?;
         let mut canvas = Canvas::new(data, w, h);
@@ -617,7 +669,9 @@ impl App {
     }
 
     fn launch(&mut self, now: Instant) {
-        let Some(entry) = self.ui.launcher.selected().cloned() else { return };
+        let Some(entry) = self.ui.launcher.selected().cloned() else {
+            return;
+        };
         self.ui.close();
         match launch::run(&entry, &self.config) {
             Ok(()) => self.ui.launcher.record(&entry.key),
@@ -834,12 +888,7 @@ impl OutputHandler for App {
         &mut self.output_state
     }
 
-    fn new_output(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        output: wl_output::WlOutput,
-    ) {
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
         let name = self.output_state.info(&output).and_then(|i| i.name).unwrap_or_default();
         self.screens.push(Screen { output, name, edge: None });
         self.sync_edges();
@@ -853,7 +902,9 @@ impl OutputHandler for App {
         _: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
-        let Some(at) = self.screens.iter().position(|s| s.output == output) else { return };
+        let Some(at) = self.screens.iter().position(|s| s.output == output) else {
+            return;
+        };
         let gone = self.screens.remove(at);
         if self.island.as_ref().is_some_and(|i| i.monitor == gone.name) {
             self.ui.close();

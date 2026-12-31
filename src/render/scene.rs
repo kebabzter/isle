@@ -2,7 +2,7 @@
 //! needs no Wayland, so every view can also be rendered to a file.
 
 use super::{
-    Canvas, Fonts, Rect, Rgb, Theme,
+    Canvas, Fonts, Rect, Rgb, Rounded, Theme,
     text::{Cell, cells, grid},
 };
 use crate::state::Action;
@@ -16,23 +16,66 @@ const TITLE_GAP: i32 = 6;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
-    Text { col: f32, row: f32, text: String, color: Rgb, bold: bool, bg: Option<Rgb> },
+    Text {
+        col: f32,
+        row: f32,
+        text: String,
+        color: Rgb,
+        bold: bool,
+        bg: Option<Rgb>,
+    },
     /// A row of blocks, `value` of them lit.
-    Gauge { col: f32, row: f32, cells: u16, value: f32, color: Rgb },
+    Gauge {
+        col: f32,
+        row: f32,
+        cells: u16,
+        value: f32,
+        color: Rgb,
+    },
     /// A thin progress line.
-    Track { col: f32, row: f32, cells: u16, value: f32, color: Rgb },
+    Track {
+        col: f32,
+        row: f32,
+        cells: u16,
+        value: f32,
+        color: Rgb,
+    },
     /// Equaliser bars, each level from 0 to 1.
-    Bars { col: f32, row: f32, levels: Vec<f32>, color: Rgb },
+    Bars {
+        col: f32,
+        row: f32,
+        levels: Vec<f32>,
+        color: Rgb,
+    },
     /// Large block digits. `span` is the width in cells to fill.
-    Big { col: f32, row: f32, text: String, span: u16, color: Rgb },
+    Big {
+        col: f32,
+        row: f32,
+        text: String,
+        span: u16,
+        color: Rgb,
+    },
     /// Horizontal rule across `cells`, or joined to both frame edges if `None`.
-    Rule { col: f32, row: f32, cells: Option<u16> },
+    Rule {
+        col: f32,
+        row: f32,
+        cells: Option<u16>,
+    },
     /// The text cursor, drawn only in the lit half of its blink.
-    Cursor { col: f32, row: f32 },
+    Cursor {
+        col: f32,
+        row: f32,
+    },
     /// Highlight behind a row.
-    Select { col: f32, row: f32, cells: u16 },
+    Select {
+        col: f32,
+        row: f32,
+        cells: u16,
+    },
     /// Marks the focused row in the left margin.
-    Mark { row: f32 },
+    Mark {
+        row: f32,
+    },
 }
 
 /// A clickable area, in cells.
@@ -79,7 +122,14 @@ impl Scene {
     }
 
     /// Bold text on a filled background.
-    pub fn inverse(&mut self, col: f32, row: f32, text: impl Into<String>, fg: Rgb, bg: Rgb) -> f32 {
+    pub fn inverse(
+        &mut self,
+        col: f32,
+        row: f32,
+        text: impl Into<String>,
+        fg: Rgb,
+        bg: Rgb,
+    ) -> f32 {
         let text = text.into();
         let end = col + cells(&text) as f32;
         self.ops.push(Op::Text { col, row, text, color: fg, bold: true, bg: Some(bg) });
@@ -127,9 +177,10 @@ impl Scene {
         let col = (x as f32 - ox as f32) / cell.w as f32;
         let row = (y as f32 - oy as f32) / cell.h as f32;
         // Later hits are drawn on top.
-        self.hits.iter().rev().find(|h| {
-            col >= h.col && col < h.col + h.cols && row >= h.row && row < h.row + h.rows
-        })
+        self.hits
+            .iter()
+            .rev()
+            .find(|h| col >= h.col && col < h.col + h.cols && row >= h.row && row < h.row + h.rows)
     }
 
     /// Fraction along a hit area, for sliders.
@@ -159,6 +210,9 @@ pub struct Paint<'a> {
     /// How much of the content has been typed out, from 0 to 1.
     pub reveal: f32,
     pub cursor_on: bool,
+    /// Corner radius of the frame line. Zero is square.
+    pub radius: f32,
+    pub opacity: f32,
 }
 
 /// 5 row digits, the same shapes as in the `timer` script.
@@ -227,9 +281,6 @@ impl Paint<'_> {
             outer.w - 2 * MARGIN,
             outer.h - self.frame.inset - MARGIN,
         );
-        let frame_color = self.scene.frame.unwrap_or(t.bright);
-        canvas.frame(line, LINE, frame_color);
-        self.labels(canvas, fonts, outer, line);
 
         canvas.set_clip(line.inset(LINE).intersect(&outer));
         let (ox, oy) = self.scene.origin(cell, self.centre, self.top);
@@ -339,6 +390,22 @@ impl Paint<'_> {
                 }
             }
         }
+        self.finish(canvas, fonts, outer, line);
+    }
+
+    /// The frame goes on top of the content, which may still be wider than the
+    /// box while it grows.
+    fn finish(&self, canvas: &mut Canvas, fonts: &mut Fonts, outer: Rect, line: Rect) {
+        let t = self.theme;
+        let color = self.scene.frame.unwrap_or(t.bright);
+        canvas.set_clip(outer);
+        let shape = Rounded::new(line, self.radius);
+        canvas.rounded_frame(&shape, LINE, color, t.base);
+        self.labels(canvas, fonts, outer, line);
+        if self.radius > 0.0 {
+            canvas.cut(&Rounded::new(outer, self.radius + MARGIN as f32));
+        }
+        canvas.fade(outer, self.opacity);
     }
 
     /// Labels interrupt the top frame line, as in terminal box drawing.
@@ -346,7 +413,7 @@ impl Paint<'_> {
         let t = self.theme;
         let cell = fonts.cell();
         let y = line.y + LINE / 2 - cell.h / 2;
-        let left_end = line.x + line.w - cell.w;
+        let left_end = line.x + line.w - cell.w.max(self.radius as i32);
         let mut label = |canvas: &mut Canvas, x: i32, text: &str, color: Rgb| {
             let w = (cells(text) as i32 + 2) * cell.w;
             if x + w > left_end || x < line.x + cell.w {
@@ -358,13 +425,16 @@ impl Paint<'_> {
             }
         };
         canvas.set_clip(outer);
-        let mut x = line.x + cell.w + 2;
+        let mut x = line.x + cell.w.max(self.radius as i32) + 2;
         for (text, color) in &self.scene.title {
             label(canvas, x, text, *color);
             x += (cells(text) as i32 + 2) * cell.w;
         }
         if let Some((text, color)) = &self.scene.note {
-            let start = line.x + line.w - (cells(text) as i32 + 3) * cell.w - 2;
+            let start = line.x + line.w
+                - (cells(text) as i32 + 2) * cell.w
+                - cell.w.max(self.radius as i32)
+                - 2;
             if start > x {
                 label(canvas, start, text, *color);
             }

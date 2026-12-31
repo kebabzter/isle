@@ -80,7 +80,8 @@ fn title_spans(
     let mut flush = |s: &mut Scene, run: &mut String, hit: bool| {
         if !run.is_empty() {
             let text = std::mem::take(run);
-            col = if hit { s.bold(col, row, text, t.yellow) } else { s.text(col, row, text, plain) };
+            col =
+                if hit { s.bold(col, row, text, t.yellow) } else { s.text(col, row, text, plain) };
         }
     };
     // The matcher counts graphemes, and so does this.

@@ -38,7 +38,9 @@ pub struct Fonts {
 
 /// Nerd Font icons live in the private use areas.
 fn is_icon(g: &str) -> bool {
-    g.chars().next().is_some_and(|c| matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}'))
+    g.chars()
+        .next()
+        .is_some_and(|c| matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}'))
 }
 
 /// Cells taken by a grapheme. Icons get two so they stay legible.

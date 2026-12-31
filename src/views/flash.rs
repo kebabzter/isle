@@ -14,7 +14,7 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
             let (volume, muted) = model.audio.as_ref().map_or((0.0, true), |a| (a.volume, a.muted));
             let percent = (volume * 100.0).round() as i32;
             let label = if muted { "mute".into() } else { format!("{percent}%") };
-            gauge(&mut s, volume, if muted { t.dim } else { t.aqua }, &label, t);
+            gauge(&mut s, volume, volume_color(volume, muted, t), &label, t);
         }
         Flash::Brightness(v) => {
             title("light", t.yellow);
@@ -22,7 +22,13 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
         }
         Flash::Mic(muted) => {
             title("mic", t.aqua);
-            line(&mut s, if *muted { "󰍭" } else { "󰍬" }, if *muted { "off" } else { "on" }, t.aqua, t);
+            line(
+                &mut s,
+                if *muted { "󰍭" } else { "󰍬" },
+                if *muted { "off" } else { "on" },
+                t.aqua,
+                t,
+            );
         }
         Flash::Layout => {
             title("lang", t.bright);

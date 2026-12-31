@@ -24,9 +24,12 @@ Without a command, isle runs the island. Commands talk to the running one:
   pdf      open or close the PDF launcher
   panel    open or close the controls
   peek     show the bar for a moment
+  hold     show the workspaces if no release follows shortly
+  release  hide the workspaces again
+  radius PX  try another corner radius, 0 is square
   quit     stop the island
 
-  render VIEW [--out PATH] [--at MS]
+  render VIEW [--out PATH] [--at MS] [--radius PX]
            draw a view with sample data to a PNG file, or all of them
 ";
 
@@ -47,21 +50,23 @@ fn run(args: &[&str]) -> Result<()> {
         ["render", name, rest @ ..] => {
             let mut out = PathBuf::from(format!("{name}.png"));
             let mut at = None;
+            let mut config = Config::load()?;
             for pair in rest.chunks(2) {
                 match pair {
                     ["--out", path] => out = path.into(),
+                    ["--radius", px] => config.radius = px.parse()?,
                     ["--at", ms] => at = Some(Duration::from_millis(ms.parse()?)),
                     _ => bail!("usage: isle render <view|all> [--out PATH] [--at MS]"),
                 }
             }
-            preview::run(name, &out, at, &Config::load()?)
+            preview::run(name, &out, at, &config)
         }
         [] => shell::run(Config::load()?),
         ["-h" | "--help"] => {
             print!("{USAGE}");
             Ok(())
         }
-        [word] if ipc::parse(word).is_some() => ipc::send(word),
+        _ if ipc::parse(&args.join(" ")).is_some() => ipc::send(&args.join(" ")),
         _ => bail!("unknown arguments: {}\n\n{USAGE}", args.join(" ")),
     }
 }

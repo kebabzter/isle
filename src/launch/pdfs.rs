@@ -10,7 +10,9 @@ pub fn scan(dirs: &[PathBuf], home: &Path) -> Vec<Entry> {
     let mut found = Vec::new();
     let mut todo: Vec<PathBuf> = dirs.to_vec();
     while let Some(dir) = todo.pop() {
-        let Ok(items) = fs::read_dir(&dir) else { continue };
+        let Ok(items) = fs::read_dir(&dir) else {
+            continue;
+        };
         for item in items.flatten() {
             let name = item.file_name();
             let Ok(kind) = item.file_type() else { continue };
@@ -58,7 +60,8 @@ mod tests {
         for dir in ["uni/year 1", ".trash"] {
             fs::create_dir_all(docs.join(dir)).unwrap();
         }
-        for file in ["b.pdf", "uni/year 1/Алгебра.PDF", "notes.txt", ".trash/old.pdf", ".x.pdf"] {
+        for file in ["b.pdf", "uni/year 1/Алгебра.PDF", "notes.txt", ".trash/old.pdf", ".x.pdf"]
+        {
             fs::write(docs.join(file), "").unwrap();
         }
         // Listing a directory twice must not list its files twice.

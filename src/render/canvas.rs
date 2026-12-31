@@ -45,6 +45,62 @@ impl Rect {
     }
 }
 
+/// Exponent of the corner curve. Above 2 the curvature falls to zero where the
+/// corner meets the straight edge, so the outline is G2 continuous: no visible
+/// seam, unlike a circular arc.
+const SQUIRCLE: f32 = 4.0;
+/// Corner length, relative to the radius of the circle it stands in for. This
+/// makes both pass through the same point on the diagonal.
+const REACH: f32 = 1.84;
+
+/// A rectangle with superellipse corners.
+#[derive(Clone, Copy, Debug)]
+pub struct Rounded {
+    rect: Rect,
+    reach: f32,
+}
+
+impl Rounded {
+    pub fn new(rect: Rect, radius: f32) -> Self {
+        let most = rect.w.min(rect.h).max(0) as f32 / 2.0;
+        Rounded { rect, reach: (radius * REACH).min(most) }
+    }
+
+    /// Distance from the outline in pixels, negative inside. Only meant for
+    /// pixels near a corner.
+    fn distance(&self, x: i32, y: i32) -> f32 {
+        let r = &self.rect;
+        // Distance past the start of the corner, on either side.
+        let along = |p: i32, start: i32, len: i32| {
+            let p = p as f32 + 0.5 - start as f32;
+            (self.reach - p).max(p - (len as f32 - self.reach))
+        };
+        let (u, v) = (along(x, r.x, r.w), along(y, r.y, r.h));
+        if u <= 0.0 || v <= 0.0 {
+            return u.max(v) - self.reach;
+        }
+        let sum = u.powf(SQUIRCLE) + v.powf(SQUIRCLE);
+        let norm = sum.powf(1.0 / SQUIRCLE);
+        // Dividing by the slope turns the implicit value into a distance.
+        let slope = (u.powf(2.0 * SQUIRCLE - 2.0) + v.powf(2.0 * SQUIRCLE - 2.0)).sqrt()
+            / sum.powf(1.0 - 1.0 / SQUIRCLE);
+        (norm - self.reach) / slope
+    }
+
+    /// How much of a pixel lies inside the outline moved inwards by `inset`.
+    fn cover(&self, x: i32, y: i32, inset: f32) -> f32 {
+        (0.5 - self.distance(x, y) - inset).clamp(0.0, 1.0)
+    }
+
+    /// The four squares that hold the corners.
+    fn corners(&self) -> [Rect; 4] {
+        let (r, n) = (self.rect, self.reach.ceil() as i32);
+        let (right, bottom) = (r.x + r.w - n, r.y + r.h - n);
+        [(r.x, r.y), (right, r.y), (r.x, bottom), (right, bottom)]
+            .map(|(x, y)| Rect::new(x, y, n, n))
+    }
+}
+
 /// A view on a premultiplied BGRA buffer, the byte order of `wl_shm` ARGB8888.
 pub struct Canvas<'a> {
     data: &'a mut [u8],
@@ -82,12 +138,53 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// A frame of the given thickness, drawn inside `r`.
-    pub fn frame(&mut self, r: Rect, t: i32, c: Rgb) {
-        self.fill(Rect::new(r.x, r.y, r.w, t), c);
-        self.fill(Rect::new(r.x, r.y + r.h - t, r.w, t), c);
-        self.fill(Rect::new(r.x, r.y, t, r.h), c);
-        self.fill(Rect::new(r.x + r.w - t, r.y, t, r.h), c);
+    /// Draw the frame line of a rounded box over its content, and cover
+    /// whatever pokes out past the line at the corners.
+    pub fn rounded_frame(&mut self, shape: &Rounded, t: i32, line: Rgb, outside: Rgb) {
+        let r = shape.rect;
+        let n = shape.reach.ceil() as i32;
+        self.fill(Rect::new(r.x + n, r.y, r.w - 2 * n, t), line);
+        self.fill(Rect::new(r.x + n, r.y + r.h - t, r.w - 2 * n, t), line);
+        self.fill(Rect::new(r.x, r.y + n, t, r.h - 2 * n), line);
+        self.fill(Rect::new(r.x + r.w - t, r.y + n, t, r.h - 2 * n), line);
+        for c in shape.corners() {
+            self.blit(c, |i| {
+                let (x, y) = (c.x + i as i32 % c.w, c.y + i as i32 / c.w);
+                // Everything beyond the inner edge: line first, then background.
+                let beyond = 1.0 - shape.cover(x, y, t as f32);
+                let on_line = shape.cover(x, y, 0.0);
+                let mix = |l: u8, o: u8| {
+                    ((l as f32 * on_line + o as f32 * (1.0 - on_line)) * beyond) as u8
+                };
+                let alpha = (beyond * 255.0) as u8;
+                [mix(line.2, outside.2), mix(line.1, outside.1), mix(line.0, outside.0), alpha]
+            });
+        }
+    }
+
+    /// Make everything outside a rounded box transparent.
+    pub fn cut(&mut self, shape: &Rounded) {
+        for c in shape.corners() {
+            self.scale(c, |x, y| shape.cover(x, y, 0.0));
+        }
+    }
+
+    /// Fade an area towards transparent.
+    pub fn fade(&mut self, area: Rect, opacity: f32) {
+        if opacity < 1.0 {
+            self.scale(area, |_, _| opacity.max(0.0));
+        }
+    }
+
+    fn scale(&mut self, area: Rect, by: impl Fn(i32, i32) -> f32) {
+        let r = area.intersect(&self.clip);
+        for y in r.y..r.y + r.h {
+            for x in r.x..r.x + r.w {
+                let o = ((y * self.w + x) * 4) as usize;
+                let k = by(x, y);
+                self.data[o..o + 4].iter_mut().for_each(|b| *b = (*b as f32 * k).round() as u8);
+            }
+        }
     }
 
     /// Blend an 8-bit coverage mask in a single colour.
@@ -140,6 +237,37 @@ mod tests {
         c.mask(-3, -3, 2, 2, &[255; 4], Rgb(9, 8, 7));
         assert_eq!(&buf[..4], &[3, 2, 1, 255]);
         assert_eq!(&buf[60..], &[7, 8, 9, 255]);
+    }
+
+    fn alpha(shape: Rounded, size: i32) -> Vec<u8> {
+        let mut buf = vec![0; (size * size * 4) as usize];
+        let mut c = Canvas::new(&mut buf, size, size);
+        c.fill(Rect::new(0, 0, size, size), Rgb(255, 255, 255));
+        c.cut(&shape);
+        buf.chunks(4).map(|p| p[3]).collect()
+    }
+
+    #[test]
+    fn corners_are_symmetric_and_edges_stay_full() {
+        let n = 60;
+        let a = alpha(Rounded::new(Rect::new(0, 0, n, n), 14.0), n);
+        let at = |x: i32, y: i32| a[(y * n + x) as usize];
+        assert_eq!((at(0, 0), at(30, 0), at(0, 30), at(30, 30)), (0, 255, 255, 255));
+        for i in 0..n {
+            for j in 0..n {
+                assert_eq!(at(i, j), at(n - 1 - i, j));
+                assert_eq!(at(i, j), at(j, i));
+            }
+        }
+        // On the diagonal it matches a circle of the same radius.
+        let edge = (0..n).find(|&i| at(i, i) > 127).unwrap();
+        assert!((3..=5).contains(&edge), "{edge}");
+    }
+
+    #[test]
+    fn no_radius_means_square() {
+        let a = alpha(Rounded::new(Rect::new(0, 0, 10, 10), 0.0), 10);
+        assert!(a.iter().all(|v| *v == 255));
     }
 
     #[test]
