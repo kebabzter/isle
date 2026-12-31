@@ -51,6 +51,7 @@ pub struct Open {
     pub sound: String,
     pub time: String,
     pub system: String,
+    pub load: String,
 }
 
 impl Default for Open {
@@ -61,6 +62,7 @@ impl Default for Open {
             time: "gnome-calendar".into(),
             // The class gives the window a name, so it can be found again.
             system: "kitty --class nmtui nmtui".into(),
+            load: "kitty --class htop htop".into(),
         }
     }
 }

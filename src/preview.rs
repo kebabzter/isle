@@ -20,7 +20,7 @@ use crate::{
     views,
 };
 
-pub const SAMPLES: [&str; 71] = [
+pub const SAMPLES: [&str; 75] = [
     "bar",
     "ws",
     "ws-many",
@@ -47,6 +47,10 @@ pub const SAMPLES: [&str; 71] = [
     "sound",
     "time",
     "system",
+    "load",
+    "load-hot",
+    "load-lone",
+    "load-start",
     "system-bt",
     "system-bt-only",
     "sum",
@@ -568,6 +572,17 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
                 ui.volume_changed(now);
             }
         }
+        "load" | "load-hot" | "load-lone" | "load-start" => {
+            let chip = |busy, heat| Chip { busy: Some(busy), heat: Some(heat), asleep: false };
+            let asleep = Chip { asleep: true, ..Chip::default() };
+            m.load = match name {
+                "load" => Load { cpu: chip(0.23, 52), gpu: Some(chip(0.08, 46)) },
+                "load-hot" => Load { cpu: chip(1.0, 100), gpu: Some(chip(0.97, 83)) },
+                "load-lone" => Load { cpu: chip(0.04, 44), gpu: Some(asleep) },
+                _ => Load { gpu: Some(Chip::default()), ..Load::default() },
+            };
+            ui.command(Command::Panel(Some(Slide::Load)), &m, now);
+        }
         "music" | "sound" | "system" => ui.command(Command::Panel(Slide::parse(name)), &m, now),
         "apps" => {
             ui.launcher = launcher(Mode::Apps, "");
@@ -618,7 +633,7 @@ fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) 
         reveal,
         shift: 0,
         cursor_on: true,
-        gauge: None,
+        gauges: &[],
         hover: None,
         radius: config.radius,
         opacity: 1.0,

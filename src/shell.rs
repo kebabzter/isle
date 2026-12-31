@@ -59,7 +59,7 @@ use crate::{
         scene::{Hit, Paint},
         text::Cell,
     },
-    sources::{Controls, Reason},
+    sources::{self, Controls, Meter, Reason},
     state::{Action, Clip, Command, Event, Flash, Model, PanelItem, Slide, Timer, Ui, View},
     views,
 };
@@ -98,6 +98,9 @@ pub fn reveal(since: Duration) -> f32 {
     ((since.as_secs_f32() - 0.03) / 0.2).clamp(0.0, 1.0)
 }
 
+/// Most gauges in one view.
+const GAUGES: usize = 2;
+
 /// The animated geometry of the box.
 struct Motion {
     w: Spring,
@@ -108,8 +111,8 @@ struct Motion {
     opacity: Spring,
     /// Sideways offset of the content.
     shift: Spring,
-    /// Value of the gauge, from 0 to 1000.
-    gauge: Spring,
+    /// Values of the gauges, from 0 to 1000.
+    gauges: [Spring; GAUGES],
     stepped: Instant,
 }
 
@@ -123,7 +126,7 @@ impl Motion {
             inset: Spring::at(f.inset as f32),
             opacity: Spring::at(255.0),
             shift: Spring::at(0.0),
-            gauge: Spring::at(0.0),
+            gauges: [Spring::at(0.0); GAUGES],
             stepped: now,
         }
     }
@@ -137,12 +140,12 @@ impl Motion {
             inset: Spring::at(frame.inset as f32),
             opacity: Spring::at(0.0),
             shift: Spring::at(0.0),
-            gauge: Spring::at(0.0),
+            gauges: [Spring::at(0.0); GAUGES],
             stepped: now,
         }
     }
 
-    fn springs(&mut self) -> [&mut Spring; 7] {
+    fn springs(&mut self) -> impl Iterator<Item = &mut Spring> {
         [
             &mut self.w,
             &mut self.h,
@@ -150,13 +153,15 @@ impl Motion {
             &mut self.inset,
             &mut self.opacity,
             &mut self.shift,
-            &mut self.gauge,
         ]
+        .into_iter()
+        .chain(&mut self.gauges)
     }
 
     fn settled(&self) -> bool {
-        [&self.w, &self.h, &self.top, &self.inset, &self.opacity, &self.shift, &self.gauge]
-            .iter()
+        [&self.w, &self.h, &self.top, &self.inset, &self.opacity, &self.shift]
+            .into_iter()
+            .chain(&self.gauges)
             .all(|s| s.settled())
     }
 
@@ -165,14 +170,17 @@ impl Motion {
         [&self.w, &self.h, &self.top].iter().all(|s| s.settled())
     }
 
-    /// Let the gauge glide to a value, or show it at once.
-    fn aim_gauge(&mut self, value: f32, glide: bool, now: Instant) {
+    /// Let the first few gauges glide to their values, and show the others at
+    /// once.
+    fn aim_gauges(&mut self, values: impl Iterator<Item = f32>, glide: usize, now: Instant) {
         if self.settled() {
             self.stepped = now;
         }
-        self.gauge.aim(value * 1000.0);
-        if !glide {
-            self.gauge.finish();
+        for (at, (gauge, value)) in self.gauges.iter_mut().zip(values).enumerate() {
+            gauge.aim(value * 1000.0);
+            if at >= glide {
+                gauge.finish();
+            }
         }
     }
 
@@ -276,6 +284,8 @@ struct App {
     config: Config,
     fonts: Fonts,
     controls: Controls,
+    /// Reads the load while its slide is open.
+    meter: Option<Meter>,
     model: Model,
     ui: Ui,
     clips: Clips,
@@ -292,6 +302,8 @@ struct App {
     clear: Buffer,
 
     scene: Scene,
+    /// Whether the gauges in it measure the load.
+    scene_is_load: bool,
     shown: View,
     slide: Slide,
     shown_at: Instant,
@@ -360,6 +372,7 @@ pub fn run(config: Config, problem: Option<String>) -> Result<()> {
         motion: Motion::closed(fonts.cell(), started),
         fonts,
         controls: Controls::start(tx, &config)?,
+        meter: None,
         model: Model::new(now.datetime(), now.timestamp().as_second()),
         ui: Ui::new(Launcher::new(History::load(history_path()))),
         clips: Clips::default(),
@@ -372,6 +385,7 @@ pub fn run(config: Config, problem: Option<String>) -> Result<()> {
         pool,
         clear,
         scene: Scene::default(),
+        scene_is_load: false,
         shown: View::Hidden,
         slide: Slide::Time,
         shown_at: started,
@@ -674,6 +688,7 @@ impl App {
         self.ui.tick(&self.model, now);
         self.tidy_notes(now);
         let view = self.ui.view();
+        self.watch_load(view == View::Panel && self.ui.slide() == Slide::Load);
         if self.ui.note() != self.note {
             self.note = self.ui.note();
             if view == View::Flash && self.shown == View::Flash {
@@ -707,10 +722,13 @@ impl App {
                     let frame = scene.frame_target(self.fonts.cell());
                     self.motion = Motion::faded(frame, self.config.top, now);
                 }
-                if let Some(value) = scene.gauge() {
-                    let glide = self.scene.gauge().is_some() && self.drag.is_none();
-                    self.motion.aim_gauge(value, glide, now);
-                }
+                // The load has nothing to do with the volume, so neither may
+                // start where the other one was.
+                let load = self.meter.is_some();
+                let glides = self.drag.is_none() && load == self.scene_is_load;
+                let glide = if glides { self.scene.gauges().count() } else { 0 };
+                self.scene_is_load = load;
+                self.motion.aim_gauges(scene.gauges(), glide, now);
                 self.scene = scene;
                 self.motion.aim(self.scene.frame_target(self.fonts.cell()), self.config.top, now);
                 self.dirty = true;
@@ -739,6 +757,17 @@ impl App {
         }
         if let Err(e) = self.cut_scrim() {
             eprintln!("isle: cannot set the input area: {e:#}");
+        }
+    }
+
+    /// Reading the sensors costs a little, so do it only for the slide.
+    fn watch_load(&mut self, on: bool) {
+        if !on {
+            self.meter = None;
+        } else if self.meter.is_none() {
+            // What it said last time is long out of date.
+            self.model.load = sources::chips();
+            self.meter = Some(self.controls.watch_load());
         }
     }
 
@@ -952,6 +981,7 @@ impl App {
         let animate = self.config.motion;
         self.motion.step(now, animate);
         let hiding = self.shown == View::Hidden;
+        let gauges = self.motion.gauges.map(|g| g.pos / 1000.0);
         let paint = Paint {
             scene: &self.scene,
             theme: &self.config.colors,
@@ -961,7 +991,7 @@ impl App {
             shift: self.motion.shift.px(),
             reveal: self.typed_out(now),
             cursor_on: self.cursor_on(now),
-            gauge: Some(self.motion.gauge.pos / 1000.0),
+            gauges: &gauges,
             hover: self.hover.as_ref().filter(|_| !hiding),
             radius: self.config.radius,
             opacity: self.motion.opacity.pos / 255.0,
@@ -1124,6 +1154,7 @@ impl App {
             Slide::Sound => &open.sound,
             Slide::Time => &open.time,
             Slide::System => &open.system,
+            Slide::Load => &open.load,
             Slide::Inbox => {
                 if let Some(id) = self.ui.item(&self.model).and_then(PanelItem::note) {
                     self.open_note(id, None, now);
@@ -1527,7 +1558,7 @@ impl App {
             (_, Keysym::Tab) => return self.ui.turn(1, &self.model),
             (_, Keysym::ISO_Left_Tab) => return self.ui.turn(-1, &self.model),
             (Some('q'), _) => return self.ui.close(self.typed_at),
-            (Some(n @ '1'..='5'), _) => Action::Show(Slide::ALL[n as usize - '1' as usize]),
+            (Some(n @ '1'..='6'), _) => Action::Show(Slide::ALL[n as usize - '1' as usize]),
             (Some(' '), _) | (_, Keysym::Return | Keysym::KP_Enter) => return self.toggle(),
             (Some('n'), _) => Action::Next,
             (Some('p'), _) => Action::Previous,

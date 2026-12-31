@@ -13,6 +13,7 @@ It looks like a terminal: one font, few colours, no gradients. One box grows and
 | Sound | Volume, output device, microphone | `isle sound` |
 | Time | Clock, calendar, timer with controls | `isle time` |
 | System | Layout, DND, network, battery, Bluetooth devices | `isle system` |
+| Load | How busy the CPU and the GPU are, and how warm | `isle load` |
 | Notification | App, title and the first two lines. More of it, and what the app offers, below the pointer | By itself, until you read it |
 | Inbox | Notifications you have not dealt with | `isle inbox` |
 | Launcher | Apps, PDFs, projects and what you copied. Also finds windows and commands, and does sums | `isle apps`, `isle pdf`, `isle projects`, `isle clipboard` |
@@ -68,7 +69,7 @@ Anywhere, after the switch-over:
 | `SUPER+G` | Projects |
 | `SUPER+SHIFT+V` | What you copied |
 | `SUPER+I` | Panel, at the slide you used last |
-| `SUPER+N` / `A` / `T` / `Y` | Music (now playing) / sound (audio) / time / system |
+| `SUPER+N` / `A` / `T` / `Y` / `W` | Music (now playing) / sound (audio) / time / system / load (workload) |
 | `SUPER+B` | Bar for three seconds |
 | `SUPER+O` | Open the notification on screen, or else the inbox |
 | `SUPER+X` | Dismiss the notification on screen |
@@ -85,7 +86,7 @@ In the panel:
 | Key | Does |
 |---|---|
 | `Tab`, `Shift+Tab` | Next, previous slide |
-| `1` `2` `3` `4` `5` | Music, sound, time, system, inbox |
+| `1` to `6` | Music, sound, time, system, load, inbox |
 | `h` `j` `k` `l`, arrows | Move between items |
 | `h` `l` on a slider | Volume by 5%, song by 5 s. With `Shift`: 1% or 1 s |
 | `h` `l` on the timer | Shorter, longer by 5 minutes. With `Shift`: 1 minute |
@@ -96,7 +97,7 @@ In the panel:
 | `h` `l` in the inbox | Choose among what the app offers, such as a reply |
 | `Enter` in the inbox | Open the notification, or do what you chose |
 | `x` in the inbox | Dismiss it. With `Shift`: all of them |
-| `e` | Open the full tool: Spotify, pavucontrol, the calendar or nmtui |
+| `e` | Open the full tool: Spotify, pavucontrol, the calendar, nmtui or htop |
 | `n` `p` | Next, previous track |
 | `-` `=` | Volume down, up by 5%, with `Shift` 1% |
 | `m` `i` `o` `d` `t` | Mute, mute microphone, next output, Do Not Disturb, timer |
@@ -199,6 +200,7 @@ music = "spotify"
 sound = "pavucontrol"
 time = "gnome-calendar"
 system = "kitty --class nmtui nmtui"  # a class tells it apart from other terminals
+load = "kitty --class htop htop"
 
 [commands]             # more of them for the launcher, or other lines for its own
 # backup = "~/.local/bin/backup"
@@ -221,6 +223,7 @@ bright = "#E8DDB5"
 - Bluetooth is for devices that are paired already, four at most. New ones need a tool such as blueman.
 - What you copy from isle is on the clipboard for as long as isle runs.
 - isle reads every copy at once, so `wl-copy --paste-once` is used up before you paste. `wl-copy --sensitive` is left alone.
+- The load is read once a second, and only while its slide is open. Of GPUs, isle can only read the first one from NVIDIA, through `nvidia-smi`. It does not wake one that sleeps.
 - There is no Wi-Fi picker, tray or album art.
 - On a monitor with a scale above 1, isle is drawn at scale 1 and enlarged.
 - Over a fullscreen window, hovering does nothing. What you call by key still appears, and so do its effects and warnings.

@@ -5,6 +5,7 @@ mod bluetooth;
 mod clipboard;
 mod dnd;
 mod hyprland;
+mod load;
 mod mpris;
 mod network;
 mod notify;
@@ -27,6 +28,7 @@ use crate::{
     notes::Note,
     state::{Action, Device, Event, Timer},
 };
+pub use load::{Meter, chips};
 pub use notify::Reason;
 
 pub type Tx = Sender<Event>;
@@ -143,6 +145,11 @@ impl Controls {
             };
             let _ = tx.send(Event::Entries(mode, entries));
         });
+    }
+
+    /// Read how busy and how warm the processors are, for as long as this lives.
+    pub fn watch_load(&self) -> Meter {
+        load::start(self.tx.clone())
     }
 
     /// Do something that takes a moment, and report it if it fails.

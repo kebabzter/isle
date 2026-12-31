@@ -125,6 +125,24 @@ pub struct Device {
     pub busy: bool,
 }
 
+/// A processor, as far as its readings are known.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Chip {
+    /// From 0 to 1.
+    pub busy: Option<f32>,
+    /// In degrees Celsius.
+    pub heat: Option<i32>,
+    /// Switched off to save power.
+    pub asleep: bool,
+}
+
+/// Kept up to date only while its slide is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Load {
+    pub cpu: Chip,
+    pub gpu: Option<Chip>,
+}
+
 /// What was copied.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Clip {
@@ -396,6 +414,7 @@ pub enum Event {
     /// Connecting to the device with this path worked, or did not.
     DeviceDone(String),
     Clip(Clip),
+    Load(Load),
     Timer(Option<Timer>),
     Player(Option<Player>),
     /// A notification came in, or changed.
@@ -473,6 +492,7 @@ pub struct Model {
     pub net: Option<Net>,
     pub dnd: Option<bool>,
     pub devices: Vec<Device>,
+    pub load: Load,
     pub timer: Option<Timer>,
     pub player: Option<Player>,
     /// Open notifications, the newest last.
@@ -502,6 +522,7 @@ impl Model {
             net: None,
             dnd: None,
             devices: Vec::new(),
+            load: Load::default(),
             timer: None,
             player: None,
             notes: Vec::new(),
@@ -701,6 +722,10 @@ impl Model {
                 self.inbox = here;
                 None
             }
+            Event::Load(load) => {
+                self.load = load;
+                None
+            }
             // Up to the shell, which has to answer some of them.
             Event::Note(_) | Event::NoteGone(_) | Event::Clip(_) => None,
             Event::Entries(..) | Event::Command(_) | Event::Failed(_) => None,
@@ -715,12 +740,13 @@ pub enum Slide {
     Sound,
     Time,
     System,
+    Load,
     Inbox,
 }
 
 impl Slide {
-    pub const ALL: [Slide; 5] =
-        [Slide::Music, Slide::Sound, Slide::Time, Slide::System, Slide::Inbox];
+    pub const ALL: [Slide; 6] =
+        [Slide::Music, Slide::Sound, Slide::Time, Slide::System, Slide::Load, Slide::Inbox];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -728,6 +754,7 @@ impl Slide {
             Slide::Sound => "sound",
             Slide::Time => "time",
             Slide::System => "system",
+            Slide::Load => "load",
             Slide::Inbox => "inbox",
         }
     }
@@ -742,7 +769,7 @@ impl Slide {
         match self {
             Slide::Music => model.player.is_some(),
             Slide::Sound => model.audio.is_some(),
-            Slide::Time | Slide::System => true,
+            Slide::Time | Slide::System | Slide::Load => true,
             Slide::Inbox => !model.notes.is_empty(),
         }
     }
@@ -765,6 +792,8 @@ impl Slide {
                 rows.extend((0..model.devices.len()).map(|at| vec![PanelItem::Device(at)]));
                 rows
             }
+            // Only to look at.
+            Slide::Load => vec![],
             Slide::Inbox => {
                 let row = |note: &Note| {
                     let actions =
@@ -1642,13 +1671,15 @@ mod tests {
         ui.turn(1, &m);
         assert_eq!(ui.slide(), Slide::System);
         ui.turn(1, &m);
+        assert_eq!((ui.slide(), ui.item(&m)), (Slide::Load, None));
+        ui.turn(1, &m);
         assert_eq!(ui.slide(), Slide::Time, "no player and no audio yet");
         m.audio = Some(audio(0.5));
         ui.turn(-1, &m);
         assert_eq!(ui.slide(), Slide::Sound);
         // Asking for one by name shows it even if it is empty.
         ui.command(Command::Panel(Some(Slide::Music)), &m, t);
-        assert_eq!((ui.slide(), ui.slides(&m).len()), (Slide::Music, 4));
+        assert_eq!((ui.slide(), ui.slides(&m).len()), (Slide::Music, 5));
         ui.command(Command::Panel(Some(Slide::Music)), &m, t);
         assert_eq!(ui.view(), View::Hidden, "the same shortcut closes it");
     }

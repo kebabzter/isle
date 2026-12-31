@@ -21,7 +21,7 @@ index 1f148ba..39ea97c 100644
    hl.exec_cmd("pactl load-module module-combine-sink sink_name=combined_audio sink_properties=device.description=\"Simultaneous_Output\"")
  end)
  
-@@ -312,18 +313,38 @@ hl.bind(mainMod .. " + L", hl.dsp.focus({ direction = "right" }))
+@@ -312,18 +313,39 @@ hl.bind(mainMod .. " + L", hl.dsp.focus({ direction = "right" }))
  hl.bind(mainMod .. " + K",    hl.dsp.focus({ direction = "up" }))
  hl.bind(mainMod .. " + J",  hl.dsp.focus({ direction = "down" }))
  
@@ -53,6 +53,7 @@ index 1f148ba..39ea97c 100644
 +hl.bind(mainMod .. " + A", hl.dsp.exec_cmd(isle .. " sound")) -- audio
 +hl.bind(mainMod .. " + T", hl.dsp.exec_cmd(isle .. " time"))
 +hl.bind(mainMod .. " + Y", hl.dsp.exec_cmd(isle .. " system"))
++hl.bind(mainMod .. " + W", hl.dsp.exec_cmd(isle .. " load")) -- workload: CPU and GPU
 +hl.bind(mainMod .. " + B", hl.dsp.exec_cmd(isle .. " peek")) -- the bar, for a moment
 +hl.bind(mainMod .. " + SHIFT + T", hl.dsp.exec_cmd(isle .. " timer")) -- start, pause, resume
 +hl.bind(mainMod .. " + O", hl.dsp.exec_cmd(isle .. " open")) -- the notification on screen, or else the inbox
@@ -65,7 +66,7 @@ index 1f148ba..39ea97c 100644
  
  hl.bind(mainMod .. " + ALT + R", hl.dsp.exec_cmd('hyprctl keyword monitor "HDMI-A-1,1920x1080@119.88Hz,auto,1"'))
  
-@@ -367,12 +388,17 @@ hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(),   { mouse = true })
+@@ -367,12 +389,17 @@ hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(),   { mouse = true })
  hl.bind(mainMod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
  
  -- Laptop multimedia keys for volume and LCD brightness
@@ -87,7 +88,7 @@ index 1f148ba..39ea97c 100644
  
  -- Requires playerctl
  hl.bind("XF86AudioNext",  hl.dsp.exec_cmd("playerctl next"),       { locked = true })
-@@ -428,6 +454,13 @@ hl.window_rule({
+@@ -428,6 +455,13 @@ hl.window_rule({
      no_focus = true,
  })
  

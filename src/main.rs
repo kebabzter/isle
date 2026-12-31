@@ -29,7 +29,7 @@ Without a command, isle runs the island. Commands talk to the running one:
   clipboard
            open or close the list of what was copied lately
   panel    open or close the panel where it was last
-  music, sound, time, system, inbox
+  music, sound, time, system, load, inbox
            open the panel at this slide, or close it
   peek     show the bar for a moment
   hold     show the workspaces if no release follows shortly

@@ -38,6 +38,7 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
         Slide::Sound => sound(&mut s, focus, model, t),
         Slide::Time => time(&mut s, ui, model, t),
         Slide::System => system(&mut s, focus, model, t),
+        Slide::Load => load(&mut s, model, t),
         Slide::Inbox => inbox::slide(&mut s, ui, model, t),
     };
     if let Some(flash) = ui.echo() {
@@ -222,6 +223,41 @@ fn devices(s: &mut Scene, top: f32, focus: Option<PanelItem>, model: &Model, t: 
         row += 1.0;
     }
     if model.devices.is_empty() { 0.0 } else { row }
+}
+
+/// How busy each processor is, and how warm.
+fn load(s: &mut Scene, model: &Model, t: &Theme) -> f32 {
+    const BLOCKS: u16 = 14;
+    /// Where the load ends. The temperature ends at the edge.
+    const BUSY: u16 = 28;
+    // Each slows down a little above these temperatures, to protect itself.
+    let chips = [("cpu", Some(model.load.cpu), 95), ("gpu", model.load.gpu, 87)];
+    let mut end = 0.0;
+    for (name, chip, hot) in chips {
+        let Some(chip) = chip else { continue };
+        let row = if end > 0.0 { end + 0.5 } else { 0.0 };
+        s.text(0.0, row, name, t.dim);
+        s.slider((VALUE, row), BLOCKS, (chip.busy.unwrap_or(0.0), t.blue), None);
+        if chip.asleep {
+            right(s, WIDTH, row, "asleep", t.dim);
+        }
+        if let Some(busy) = chip.busy {
+            right_bold(s, BUSY, row, &format!("{}%", (busy * 100.0).round()), t.bright);
+        }
+        if let Some(heat) = chip.heat {
+            right(s, WIDTH, row, &format!("{heat}°"), heat_color(heat, hot, t));
+        }
+        end = row + 1.0;
+    }
+    end
+}
+
+fn heat_color(heat: i32, hot: i32, t: &Theme) -> Rgb {
+    match heat {
+        h if h >= hot => t.red,
+        80.. => t.yellow,
+        _ => t.text,
+    }
 }
 
 /// Time until the battery is empty, or full when plugged in.

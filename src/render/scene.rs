@@ -261,9 +261,9 @@ impl Scene {
         }
     }
 
-    /// Value of the first gauge.
-    pub fn gauge(&self) -> Option<f32> {
-        self.ops.iter().find_map(|op| match op {
+    /// Values of the gauges, in the order they are drawn.
+    pub fn gauges(&self) -> impl Iterator<Item = f32> {
+        self.ops.iter().filter_map(|op| match op {
             Op::Gauge { value, .. } => Some(*value),
             _ => None,
         })
@@ -384,8 +384,9 @@ pub struct Paint<'a> {
     /// How much of the content has been typed out, from 0 to 1.
     pub reveal: f32,
     pub cursor_on: bool,
-    /// Value of gauges while they glide to a new one.
-    pub gauge: Option<f32>,
+    /// Values of the gauges while they glide to new ones. Those that are not
+    /// here show their own.
+    pub gauges: &'a [f32],
     /// The clickable area below the pointer.
     pub hover: Option<&'a Hit>,
     /// Corner radius of the frame line. Zero is square.
@@ -506,6 +507,7 @@ impl Paint<'_> {
             canvas.fill(r, t.faint.mix(t.base, 0.45));
         }
 
+        let mut gauges = self.gauges.iter();
         for op in &self.scene.ops {
             match op {
                 Op::Text { col, row, text, color, bold, bg } => {
@@ -535,7 +537,7 @@ impl Paint<'_> {
                     }
                 }
                 Op::Gauge { col, row, blocks, value, color } => {
-                    let value = self.gauge.unwrap_or(*value).clamp(0.0, 1.0);
+                    let value = gauges.next().unwrap_or(value).clamp(0.0, 1.0);
                     let pitch = pitch(cell);
                     let block = pitch - 2;
                     for i in 0..*blocks as i32 {
