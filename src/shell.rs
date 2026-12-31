@@ -457,6 +457,21 @@ impl App {
                 self.typed_at = now;
             }
             Event::Entries(mode, entries) => self.ui.launcher.set_entries(mode, entries),
+            Event::Devices(_) => {
+                let paths =
+                    |m: &Model| m.devices.iter().map(|d| d.path.clone()).collect::<Vec<_>>();
+                let before = paths(&self.model);
+                self.model.apply(event);
+                let after = paths(&self.model);
+                if before != after {
+                    self.ui.follow_device(&before, &after);
+                    if self.shown == View::Panel && self.slide == Slide::System {
+                        // Another one may be below the pointer now.
+                        self.moved_at = now;
+                        self.rest_pointer();
+                    }
+                }
+            }
             Event::Clip(clip) => {
                 self.touch_clock(now);
                 match clip {

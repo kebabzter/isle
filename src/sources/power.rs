@@ -15,7 +15,7 @@ use rustix::{
     },
 };
 
-use zbus::blocking::Connection;
+use zbus::blocking::connection::Builder;
 
 use super::{Tx, watch};
 use crate::state::{Battery, Event};
@@ -166,7 +166,8 @@ pub fn step_light(by: i32) -> Result<f32> {
     if to != level {
         let name = device.file_name().unwrap_or_default().to_string_lossy();
         // logind lets whoever sits at the screen do this without being root.
-        Connection::system()?.call_method(
+        let bus = Builder::system()?.method_timeout(Duration::from_secs(2)).build()?;
+        bus.call_method(
             Some("org.freedesktop.login1"),
             "/org/freedesktop/login1/session/auto",
             Some("org.freedesktop.login1.Session"),

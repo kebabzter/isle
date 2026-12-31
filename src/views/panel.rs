@@ -197,7 +197,16 @@ fn devices(s: &mut Scene, top: f32, focus: Option<PanelItem>, model: &Model, t: 
     let mut row = top;
     for (at, device) in model.devices.iter().enumerate() {
         let item = PanelItem::Device(at);
-        s.item(-1.0, WIDTH as f32 + 1.0, row, item, Some(Action::ToggleDevice(at)));
+        // These rows are closer together than others.
+        s.hits.push(Hit {
+            col: -1.0,
+            row,
+            cols: WIDTH as f32 + 2.0,
+            rows: 1.0,
+            click: Some(Action::ToggleDevice(at)),
+            focus: Some(item),
+            ..Hit::default()
+        });
         label(s, 0.0, row, &fit(&device.name, 22), focus == Some(item), t);
         match device.busy {
             true => right(s, WIDTH, row, "..", t.dim),

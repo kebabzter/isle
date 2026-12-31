@@ -1385,6 +1385,15 @@ impl Ui {
         self.item = Some(item);
     }
 
+    /// The list of devices changed. The focus stays on the same one, if it is
+    /// still there.
+    pub fn follow_device(&mut self, before: &[String], after: &[String]) {
+        if let Some(PanelItem::Device(at)) = self.item {
+            let there = after.iter().position(|path| Some(path) == before.get(at));
+            self.item = there.map(PanelItem::Device);
+        }
+    }
+
     /// Move the focus on a slide, stopping at the ends. On a slide with only
     /// one row, up and down also go left and right.
     pub fn step_item(&mut self, across: i32, down: i32, model: &Model) {
@@ -2018,6 +2027,31 @@ mod tests {
         assert_eq!(m.apply(Event::Dnd(Some(false))), Some(Flash::Dnd(false)));
         assert_eq!(m.apply(Event::Brightness(0.5)), None);
         assert_eq!(m.apply(Event::Brightness(0.6)), Some(Flash::Brightness(0.6)));
+    }
+
+    #[test]
+    fn devices_keep_their_state_and_the_focus() {
+        let device =
+            |path: &str, connected| Device { path: path.into(), connected, ..Device::default() };
+        let mut m = model(false);
+        m.apply(Event::Devices(vec![device("a", false), device("b", false)]));
+        m.devices[1].busy = true;
+        // News about another one, such as its battery.
+        m.apply(Event::Devices(vec![device("a", true), device("b", false)]));
+        assert!(m.devices[1].busy);
+        m.apply(Event::Devices(vec![device("a", true), device("b", true)]));
+        assert!(!m.devices[1].busy);
+        m.devices[0].busy = true;
+        m.apply(Event::DeviceDone("a".into()));
+        assert!(!m.devices[0].busy);
+
+        let (mut ui, _) = ui();
+        let paths = |all: &[&str]| all.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        ui.focus(PanelItem::Device(1));
+        ui.follow_device(&paths(&["a", "b"]), &paths(&["a", "a2", "b"]));
+        assert_eq!(ui.item, Some(PanelItem::Device(2)));
+        ui.follow_device(&paths(&["a", "a2", "b"]), &paths(&["a", "a2"]));
+        assert_eq!(ui.item, None);
     }
 
     #[test]

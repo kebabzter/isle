@@ -147,7 +147,7 @@ pub fn windows() -> Vec<Window> {
     list.sort_by_key(|c| c.focus_history);
     let convert = |c: Client| Window {
         place: match c.workspace.name.strip_prefix(SPECIAL) {
-            Some(_) => format!("{} on the scratchpad", short(&c.class)),
+            Some(_) => format!("{} on scratchpad", short(&c.class)),
             None => format!("{} on {}", short(&c.class), c.workspace.name),
         },
         address: c.address,

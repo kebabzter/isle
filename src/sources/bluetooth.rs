@@ -7,7 +7,7 @@ use zbus::{
     MatchRule,
     blocking::{Connection, MessageIterator, Proxy, fdo::DBusProxy, proxy::Builder},
     message::Type,
-    proxy::CacheProperties,
+    proxy::{CacheProperties, MethodFlags},
     zvariant::{OwnedObjectPath, OwnedValue},
 };
 
@@ -26,10 +26,22 @@ type Properties = HashMap<String, OwnedValue>;
 type Objects = HashMap<OwnedObjectPath, HashMap<String, Properties>>;
 
 pub fn start(tx: Tx) {
+    let gone = tx.clone();
     watch("bluetooth", move || {
         let result = follow(&tx);
         tx.send(Event::Devices(Vec::new()))?;
         result
+    });
+    // A crash is not announced by BlueZ itself.
+    watch("bluetooth service", move || {
+        let bus = Connection::system()?;
+        let bus = DBusProxy::new(&bus)?;
+        for change in bus.receive_name_owner_changed_with_args(&[(0, NAME)])? {
+            if change.args()?.new_owner().is_none() {
+                gone.send(Event::Devices(Vec::new()))?;
+            }
+        }
+        bail!("the system bus closed")
     });
 }
 
@@ -37,13 +49,14 @@ fn follow(tx: &Tx) -> Result<()> {
     let bus = Connection::system()?;
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(NAME)?.build();
     let changes = MessageIterator::for_match_rule(rule, &bus, Some(64))?;
-    // Asking BlueZ itself could start it.
-    if DBusProxy::new(&bus)?.name_has_owner(NAME.try_into()?)? {
-        tx.send(Event::Devices(read(&bus)?))?;
+    // With a connection of its own, an answer never waits behind signals.
+    let calls = Connection::system()?;
+    if DBusProxy::new(&calls)?.name_has_owner(NAME.try_into()?)? {
+        tx.send(Event::Devices(read(&calls)?))?;
     }
     for change in changes {
         if matters(&change?) {
-            tx.send(Event::Devices(read(&bus)?))?;
+            tx.send(Event::Devices(read(&calls)?))?;
         }
     }
     bail!("the system bus closed")
@@ -71,7 +84,10 @@ fn proxy<'a>(bus: &Connection, path: &'a str, interface: &'a str) -> Result<Prox
 
 fn read(bus: &Connection) -> Result<Vec<Device>> {
     let manager = proxy(bus, "/", "org.freedesktop.DBus.ObjectManager")?;
-    Ok(devices(&manager.call("GetManagedObjects", &())?))
+    // Do not bring it back while someone stops it.
+    let flags = MethodFlags::NoAutoStart.into();
+    let objects: Option<Objects> = manager.call_with_flags("GetManagedObjects", flags, &())?;
+    Ok(devices(&objects.context("no answer")?))
 }
 
 /// The paired ones by name. If there are too many, connected ones come first.

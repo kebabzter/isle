@@ -125,10 +125,10 @@ The first list has more than apps, but only shows the rest once you type:
 
 - **Windows.** A dot marks apps that are open. `Enter` goes to their window instead of starting them again. Every window can also be found by its title.
 - **Sums.** `1200*0.2`, `80*15%`, `sqrt(2)`, `2^10`. `Enter` copies the result.
-- **Commands.** `lock`, `sleep`, `restart`, `shut down`, `log out`. The last three ask for a second `Enter`. Sleep locks first.
+- **Commands.** `lock`, `sleep`, `restart`, `shut down`, `log out`. The last three ask for a second `Enter`. Sleep locks first. Both use `gtklock`. Without it they rely on something that listens to `loginctl lock-session`, such as hypridle.
 - **Monitor modes.** `165` or `1080` finds the modes of your monitors. A mode lasts until Hyprland reads its settings again.
 
-The clipboard list holds the last 100 texts in memory only, so it is empty after a restart. It leaves out what a password manager marks as secret. Browser extensions cannot mark anything, but if one empties the clipboard later, as most do, the password leaves the list too. `Ctrl+X` does the same by hand.
+The clipboard list holds up to 100 texts, 4 MB together and none longer than 1 MB, in memory only. After a restart it begins again with what is on the clipboard at that moment. It leaves out what a password manager marks as secret. Browser extensions cannot mark anything. If one empties the clipboard a little later, the password leaves the list as well, unless you copied something else in the meantime. `Ctrl+X` takes it out by hand.
 
 ## Pointer
 
@@ -220,6 +220,7 @@ bright = "#E8DDB5"
 - `project_dirs` are searched one level deep, and two for folders that only hold other projects.
 - Bluetooth is for devices that are paired already, four at most. New ones need a tool such as blueman.
 - What you copy from isle is on the clipboard for as long as isle runs.
+- isle reads every copy at once, so `wl-copy --paste-once` is used up before you paste. `wl-copy --sensitive` is left alone.
 - There is no Wi-Fi picker, tray or album art.
 - On a monitor with a scale above 1, isle is drawn at scale 1 and enlarged.
 - Over a fullscreen window, hovering does nothing. What you call by key still appears, and so do its effects and warnings.

@@ -13,7 +13,7 @@ use super::{Entry, History, Mode, Target, calc};
 /// Results visible at once.
 pub const PAGE: usize = 9;
 /// A second press sooner than this was no answer to the question.
-const THINK: Duration = Duration::from_millis(300);
+const THINK: Duration = Duration::from_millis(600);
 /// Windows and commands give way to apps that match about as well.
 const QUIET: f64 = 15.0;
 
@@ -239,7 +239,14 @@ impl Launcher {
     fn refresh(&mut self) {
         let typed = self.query();
         let us: String = self.strokes.iter().map(|s| s.us.as_str()).collect();
-        let result = calc::answer(&typed).filter(|_| self.mode == Mode::Apps);
+        // `sqrt` typed in the Bulgarian layout is still a root.
+        let latin = |s: &Stroke| match s.text.as_str() {
+            "€" if s.us == "6" => "^".to_owned(),
+            t if !t.is_ascii() && t.chars().all(char::is_alphabetic) => s.us.clone(),
+            t => t.to_owned(),
+        };
+        let latin = || calc::answer(&self.strokes.iter().map(latin).collect::<String>());
+        let result = calc::answer(&typed).or_else(latin).filter(|_| self.mode == Mode::Apps);
         self.sum = result.map(|result| Entry {
             title: format!("= {result}"),
             detail: "enter copies".into(),
@@ -281,7 +288,14 @@ impl Launcher {
             }
         }
         if self.sum.is_some() {
-            scored.push((f64::INFINITY, Found { index: None, matched: Vec::new() }));
+            // Digits match all kinds of things, but nobody is looking for those.
+            // Unless it is no sum after all, as in the mode `1920x1200`.
+            let word = typed.trim().to_lowercase();
+            let meant = |title: &str| title.split_whitespace().any(|w| w.starts_with(&word));
+            scored.retain(|(_, f)| {
+                f.index.is_some_and(|at| meant(&entries[at].title.to_lowercase()))
+            });
+            scored.push((f64::NEG_INFINITY, Found { index: None, matched: Vec::new() }));
         }
         // The sort is stable, so equal scores stay in the order of the list.
         scored.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -443,12 +457,23 @@ mod tests {
     }
 
     #[test]
-    fn sums_are_answered_on_top() {
+    fn sums_are_answered_alone() {
         let mut l = launcher();
+        l.set_entries(Mode::Apps, vec![entry("2048 b2*21", "", ""); 5]);
         type_us(&mut l, "2*21");
         assert_eq!(titles(&l), ["= 42"]);
         assert_eq!(l.selected().unwrap().target, Target::Copy("42".into()));
         assert_eq!((l.matches(), l.total()), (1, 5));
+        l.clear();
+        for (typed, us) in [("с", 's'), ("я", 'q'), ("р", 'r'), ("т", 't'), ("(", '9'), ("9", '9')]
+        {
+            l.insert(typed, Some(us));
+        }
+        assert_eq!(titles(&l), ["= 3"]);
+        l.set_entries(Mode::Apps, vec![entry("eDP-1 1920x1200 165 Hz", "", "")]);
+        l.clear();
+        type_us(&mut l, "1920x1200");
+        assert_eq!(titles(&l), ["eDP-1 1920x1200 165 Hz", "= 2304000"]);
         l.open(Mode::Pdf);
         type_us(&mut l, "2*21");
         assert!(l.selected().is_none());

@@ -6,20 +6,29 @@ use serde::Deserialize;
 
 use super::{Entry, Target, run::in_path};
 
+/// These take a second key press, also with a line from the settings.
+const ASK: [&str; 3] = ["restart", "shut down", "log out"];
+
 /// The built-in ones, and those from the settings, which win.
 pub fn commands(own: &BTreeMap<String, String>) -> Vec<Entry> {
     let (lock, sleep) = if in_path("gtklock") {
-        ("gtklock", "gtklock --daemonize; systemctl suspend")
+        ("gtklock", "gtklock --daemonize && systemctl suspend")
     } else {
-        ("loginctl lock-session", "loginctl lock-session; systemctl suspend")
+        ("loginctl lock-session", "loginctl lock-session && systemctl suspend")
     };
-    let shell = |line: &str, ask| Target::Command { line: line.into(), ask };
+    let shell =
+        |title: &str, line: &str| Target::Command { line: line.into(), ask: ASK.contains(&title) };
     let exit = vec!["dispatch hl.dsp.exit()".into(), "dispatch exit".into()];
     let built_in = [
-        ("lock", "the screen", "", shell(lock, false)),
-        ("sleep", "and lock", "suspend", shell(sleep, false)),
-        ("restart", "the computer", "reboot", shell("systemctl reboot", true)),
-        ("shut down", "the computer", "power off shutdown", shell("systemctl poweroff", true)),
+        ("lock", "the screen", "", shell("lock", lock)),
+        ("sleep", "and lock", "suspend", shell("sleep", sleep)),
+        ("restart", "the computer", "reboot", shell("restart", "systemctl reboot")),
+        (
+            "shut down",
+            "the computer",
+            "power off shutdown",
+            shell("shut down", "systemctl poweroff"),
+        ),
         ("log out", "of Hyprland", "exit quit leave", Target::Hyprland(exit)),
     ];
     let entry = |title: &str, detail: &str, keywords: &str, target| Entry {
@@ -35,7 +44,7 @@ pub fn commands(own: &BTreeMap<String, String>) -> Vec<Entry> {
     let mut all: Vec<Entry> = kept.map(|(a, b, c, d)| entry(a, b, c, d)).collect();
     // An empty line takes a built-in one away.
     let own = own.iter().filter(|(_, line)| !line.trim().is_empty());
-    all.extend(own.map(|(title, line)| entry(title, "", line, shell(line, false))));
+    all.extend(own.map(|(title, line)| entry(title, "", line, shell(title, line))));
     all
 }
 
@@ -132,6 +141,10 @@ mod tests {
         assert_eq!(all[4].target, Target::Command { line: "swaylock".into(), ask: false });
         assert!(all.iter().all(|e| e.quiet));
         assert!(all[1].asks() && all[2].asks() && !all[0].asks() && !all[3].asks());
+        // Another line for it is no less final.
+        let own = [("restart", "systemctl soft-reboot"), ("log out", "uwsm stop")];
+        let all = commands(&own.map(|(a, b)| (a.into(), b.into())).into());
+        assert_eq!(all.iter().filter(|e| e.asks()).count(), 3);
     }
 
     #[test]

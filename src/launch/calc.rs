@@ -17,16 +17,19 @@ pub fn answer(text: &str) -> Option<String> {
 
 /// Twelve digits hide the error of binary fractions, as in 0.1 + 0.2.
 fn format(value: f64) -> String {
-    if value != 0.0 && !(1e-6..1e15).contains(&value.abs()) {
+    // Whole numbers are exact up to here.
+    if value.fract() == 0.0 && value.abs() <= (1u64 << 53) as f64 {
+        return (value as i64).to_string();
+    }
+    if !(1e-6..1e15).contains(&value.abs()) {
         return format!("{:e}", format!("{value:.11e}").parse::<f64>().unwrap_or(value));
     }
-    let whole = value.abs().max(1.0).log10().floor() as usize + 1;
-    let text = format!("{value:.*}", 12usize.saturating_sub(whole));
-    let text = match text.contains('.') {
-        true => text.trim_end_matches('0').trim_end_matches('.'),
-        false => &text,
-    };
-    if text == "-0" { "0".into() } else { text.into() }
+    let whole = value.abs().log10().floor() as i32 + 1;
+    let text = format!("{value:.*}", (12 - whole).max(0) as usize);
+    match text.contains('.') {
+        true => text.trim_end_matches('0').trim_end_matches('.').into(),
+        false => text,
+    }
 }
 
 struct Parser<'a> {
@@ -52,7 +55,12 @@ impl Parser<'_> {
         let mut value = self.product()?;
         while let Some(sign) = self.eat(&['+', '-', '−']) {
             let other = self.product()?;
+            let size = value.abs().max(other.abs());
             value = if sign == '+' { value + other } else { value - other };
+            if value.abs() < size * 1e-12 {
+                // Only the error is left, as in 0.1 + 0.2 - 0.3.
+                value = 0.0;
+            }
             self.sums += 1;
         }
         Some(value)
@@ -157,7 +165,7 @@ mod tests {
             ("80*15%", "12"),
             ("10/4 =", "2.5"),
             ("10 x 4", "40"),
-            ("1/3", "0.33333333333"),
+            ("1/3", "0.333333333333"),
             ("2000/3", "666.666666667"),
             ("sqrt(2)^2", "2"),
             ("2*pi", "6.28318530718"),
@@ -166,6 +174,10 @@ mod tests {
             ("1/10^9", "1e-9"),
             ("123456789012*1", "123456789012"),
             ("5--2", "7"),
+            ("0.1+0.2-0.3", "0"),
+            ("4.35*100-435", "0"),
+            ("1/4096", "0.000244140625"),
+            ("2^50", "1125899906842624"),
         ] {
             assert_eq!(answer(sum).as_deref(), Some(result), "{sum}");
         }

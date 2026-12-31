@@ -46,6 +46,10 @@ impl Clips {
     }
 
     pub fn remove(&mut self, key: &str) {
+        if self.list.first().is_some_and(|c| c.key == key) {
+            // The clipboard still has it, but the list does not.
+            self.live = false;
+        }
         self.list.retain(|c| c.key != key);
     }
 
@@ -98,6 +102,11 @@ mod tests {
         assert_eq!(clips.entries(0)[0].title, "two");
         clips.add("a secret".into(), 0);
         clips.blank();
+        clips.blank();
+        assert_eq!(clips.entries(0).len(), 1);
+        clips.add("taken out by hand".into(), 0);
+        let newest = clips.entries(0)[0].key.clone();
+        clips.remove(&newest);
         clips.blank();
         assert_eq!(clips.entries(0).len(), 1);
         // Nothing of this was in the list.

@@ -4,7 +4,11 @@ use std::{
     fs::File,
     io::{Read, Write},
     os::fd::{AsFd, OwnedFd},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -12,6 +16,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
+    fs::{OFlags, fcntl_setfl},
     io::Errno,
     pipe::{PipeFlags, pipe_with},
 };
@@ -85,7 +90,11 @@ fn follow(tx: &Tx, access: &Mutex<Option<Access>>) -> Result<()> {
     let device = manager.get_data_device(&seat, &queue, ());
     *access.lock().unwrap_or_else(|e| e.into_inner()) =
         Some(Access { connection, queue, manager, device });
-    let mut watcher = Watcher { tx: tx.clone(), finished: false };
+    let newest = Arc::new(AtomicU64::new(0));
+    let (reads, todo) = mpsc::channel();
+    let (tx, latest) = (tx.clone(), newest.clone());
+    thread::Builder::new().name("copies".into()).spawn(move || collect(todo, &tx, &latest))?;
+    let mut watcher = Watcher { reads, newest, finished: false };
     while !watcher.finished {
         events.blocking_dispatch(&mut watcher)?;
     }
@@ -93,38 +102,57 @@ fn follow(tx: &Tx, access: &Mutex<Option<Access>>) -> Result<()> {
 }
 
 struct Watcher {
-    tx: Tx,
+    /// The number of a copy, and where its text comes from. `None` if there is
+    /// nothing to keep.
+    reads: mpsc::Sender<(u64, Option<OwnedFd>)>,
+    /// The number of the latest copy.
+    newest: Arc<AtomicU64>,
     finished: bool,
+}
+
+/// Read one copy after the other, as an app may take its time to hand it over.
+fn collect(todo: mpsc::Receiver<(u64, Option<OwnedFd>)>, tx: &Tx, newest: &AtomicU64) {
+    for (number, pipe) in todo {
+        let clip = pipe.and_then(read).map_or(Clip::Other, |text| kind_of(&text));
+        if clip == Clip::Blank {
+            // Nothing also comes from an app that is gone, or was overtaken by
+            // the next copy. The news of that follows right away.
+            thread::sleep(Duration::from_millis(50));
+            if newest.load(Ordering::Relaxed) != number {
+                continue;
+            }
+        }
+        if tx.send(Event::Clip(clip)).is_err() {
+            return;
+        }
+    }
 }
 
 /// How to get the text out of something that comes in these kinds. `None` if
 /// there is no text in it, or if it is a secret.
-fn best(kinds: &[String]) -> Option<&'static str> {
-    let has = |kind: &str| kinds.iter().any(|k| k.eq_ignore_ascii_case(kind));
-    TEXT.into_iter().find(|kind| has(kind)).filter(|_| !has(SECRET))
+fn best(kinds: &[String]) -> Option<&str> {
+    // Apps differ in case, and only answer to their own spelling.
+    let find = |kind: &str| kinds.iter().find(|k| k.eq_ignore_ascii_case(kind));
+    let text = TEXT.iter().find_map(|kind| find(kind)).map(String::as_str);
+    text.filter(|_| find(SECRET).is_none())
 }
 
 impl Watcher {
     /// Something was copied somewhere.
-    fn copied(&self, offer: &Offer, connection: &Connection) -> Result<()> {
+    fn copied(&self, number: u64, offer: &Offer, connection: &Connection) -> Result<()> {
         let kinds = offer.data::<Mutex<Vec<String>>>().context("an offer of someone else")?;
         let kinds = kinds.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if kinds.iter().any(|kind| kind == OURS) {
             return Ok(());
         }
         let Some(kind) = best(&kinds) else {
-            self.tx.send(Event::Clip(Clip::Other))?;
+            self.reads.send((number, None))?;
             return Ok(());
         };
         let (from, to) = pipe_with(PipeFlags::CLOEXEC)?;
         offer.receive(kind.into(), to.as_fd());
         connection.flush()?;
-        drop(to);
-        let tx = self.tx.clone();
-        // The app may take its time, or never answer.
-        thread::spawn(move || {
-            let _ = tx.send(Event::Clip(read(from).map_or(Clip::Other, |text| kind_of(&text))));
-        });
+        self.reads.send((number, Some(from)))?;
         Ok(())
     }
 }
@@ -171,14 +199,16 @@ impl Dispatch<Device, ()> for Watcher {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            device::Event::Selection { id: Some(offer) } => {
-                if let Err(e) = watcher.copied(&offer, connection) {
+            device::Event::Selection { id } => {
+                let number = watcher.newest.fetch_add(1, Ordering::Relaxed) + 1;
+                let Some(offer) = id else {
+                    let _ = watcher.reads.send((number, None));
+                    return;
+                };
+                if let Err(e) = watcher.copied(number, &offer, connection) {
                     eprintln!("isle: clipboard: {e:#}");
                 }
                 offer.destroy();
-            }
-            device::Event::Selection { id: None } => {
-                let _ = watcher.tx.send(Event::Clip(Clip::Other));
             }
             // What the mouse marks is not copied.
             device::Event::PrimarySelection { id: Some(offer) } => offer.destroy(),
@@ -219,8 +249,12 @@ impl Dispatch<Source, Arc<str>> for Watcher {
         match event {
             source::Event::Send { fd, .. } => {
                 let text = text.clone();
-                // Whoever pastes may read slowly.
-                thread::spawn(move || File::from(fd).write_all(text.as_bytes()));
+                // Whoever pastes may read slowly, or have made a pipe that does
+                // not wait, which would cut the text off.
+                thread::spawn(move || {
+                    let _ = fcntl_setfl(&fd, OFlags::empty());
+                    File::from(fd).write_all(text.as_bytes())
+                });
             }
             source::Event::Cancelled => source.destroy(),
             _ => {}
@@ -249,10 +283,43 @@ mod tests {
 
     #[test]
     fn takes_text_but_no_secrets() {
-        let best = |kinds: &[&str]| best(&kinds.iter().map(|k| k.to_string()).collect::<Vec<_>>());
-        assert_eq!(best(&["STRING", "text/html", "text/plain;charset=UTF-8"]), Some(TEXT[0]));
+        let best = |kinds: &[&str]| {
+            let kinds: Vec<String> = kinds.iter().map(|k| k.to_string()).collect();
+            best(&kinds).map(str::to_owned)
+        };
+        let spelled = "text/plain;charset=UTF-8";
+        assert_eq!(best(&["STRING", "text/html", spelled]).as_deref(), Some(spelled));
         assert_eq!(best(&["image/png"]), None);
         assert_eq!(best(&["text/plain", SECRET]), None);
+    }
+
+    #[test]
+    fn copies_stay_in_order() {
+        let (tx, events) = calloop::channel::channel();
+        let (reads, todo) = mpsc::channel();
+        let newest = AtomicU64::new(4);
+        let pipe = |text: &'static str, wait| {
+            let (from, to) = pipe_with(PipeFlags::CLOEXEC).unwrap();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(wait));
+                File::from(to).write_all(text.as_bytes())
+            });
+            Some(from)
+        };
+        reads.send((1, pipe("slow", 60))).unwrap();
+        // This one was overtaken.
+        reads.send((2, pipe("", 0))).unwrap();
+        reads.send((3, None)).unwrap();
+        reads.send((4, pipe("", 0))).unwrap();
+        drop(reads);
+        collect(todo, &tx, &newest);
+        let next = || match events.try_recv() {
+            Ok(Event::Clip(clip)) => Some(clip),
+            _ => None,
+        };
+        let all = [next(), next(), next(), next()];
+        let text = Clip::Text("slow".into());
+        assert_eq!(all, [Some(text), Some(Clip::Other), Some(Clip::Blank), None]);
     }
 
     #[test]
