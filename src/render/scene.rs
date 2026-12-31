@@ -477,6 +477,8 @@ impl Paint<'_> {
                     h.click,
                     Some(Action::VolumeSlider | Action::SeekSlider | Action::Pick(_))
                 )
+                // A whole notification, which unfolds.
+                || h.rows > 1.3
         };
         if let Some(h) = self.hover.filter(|h| !answers(h)) {
             let (x, y) = (px(h.col), py(h.row));

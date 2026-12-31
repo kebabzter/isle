@@ -1,18 +1,20 @@
 # isle
 
-A small island at the top of the screen for Hyprland. It replaces a status bar and an app launcher, and stays out of sight until you need it.
+A small island at the top of the screen for Hyprland. It replaces a status bar, an app launcher and a notification daemon, and stays out of sight until you need it.
 
 It looks like a terminal: one font, few colours, no gradients. One box grows and shrinks between views.
 
 | View | Shows | Opens with |
 |---|---|---|
-| Bar | Playing track, timer, sound, DND, network, battery, layout, clock | Pointer at the top edge, or `isle peek` |
+| Bar | Playing track, timer, sound, unread notifications, DND, network, battery, layout, clock | Pointer at the top edge, or `isle peek` |
 | Workspaces | Each workspace and its apps, the time, a low battery | Holding `SUPER` |
 | Flash | What just changed: volume, layout, track, charger, low battery, network, an app that wants attention | By itself, for a moment |
 | Music | Track, progress, controls | `isle music` |
 | Sound | Volume, output device, microphone | `isle sound` |
 | Time | Clock, calendar, timer with controls | `isle time` |
 | System | Layout, DND, network, battery | `isle system` |
+| Notification | App, title and the first two lines. All of it, and what the app offers, below the pointer | By itself, until you read it |
+| Inbox | Notifications you have not dealt with | `isle inbox` |
 | Launcher | Apps, PDFs and projects | `isle apps`, `isle pdf`, `isle projects` |
 
 Parts without a source are left out: no battery means no battery glyph.
@@ -30,12 +32,13 @@ Try it next to your current bar with `~/.local/bin/isle`, and stop it with `~/.l
 
 ## Switch over
 
-`contrib/dotfiles.patch` changes `.config/hypr/hyprland.lua` only. It starts isle instead of waybar, points the launcher and volume keys at isle, and adds the shortcuts below.
+`contrib/dotfiles.patch` changes `.config/hypr/hyprland.lua` only. It starts isle instead of waybar and swaync, points the launcher and volume keys at isle, and adds the shortcuts below.
 
 ```sh
 cd ~/dotfiles
 git apply ~/dev/temporary-name/contrib/dotfiles.patch
 pkill -x waybar
+pkill -x swaync
 hyprctl reload
 setsid -f ~/.local/bin/isle
 ```
@@ -48,9 +51,10 @@ git apply -R ~/dev/temporary-name/contrib/dotfiles.patch
 ~/.local/bin/isle quit
 hyprctl reload
 setsid -f waybar
+setsid -f swaync
 ```
 
-Waybar and wofi stay installed.
+Waybar, wofi and swaync stay installed.
 
 ## Keys
 
@@ -65,6 +69,9 @@ Anywhere, after the switch-over:
 | `SUPER+I` | Panel, at the slide you used last |
 | `SUPER+N` / `A` / `T` / `Y` | Music (now playing) / sound (audio) / time / system |
 | `SUPER+B` | Bar for three seconds |
+| `SUPER+O` | Open the notification on screen, or else the inbox |
+| `SUPER+X` | Dismiss the notification on screen |
+| `SUPER+D` | Do Not Disturb |
 | `SUPER+SHIFT+T` | Start, pause or resume the timer |
 | `SUPER+U` | Go to the window that wants attention, or else to the last one |
 | volume keys | 5%, with `Shift` 1% |
@@ -77,13 +84,17 @@ In the panel:
 | Key | Does |
 |---|---|
 | `Tab`, `Shift+Tab` | Next, previous slide |
-| `1` `2` `3` `4` | Music, sound, time, system |
+| `1` `2` `3` `4` `5` | Music, sound, time, system, inbox |
 | `h` `j` `k` `l`, arrows | Move between items |
 | `h` `l` on a slider | Volume by 5%, song by 5 s. With `Shift`: 1% or 1 s |
 | `h` `l` on the timer | Shorter, longer by 5 minutes. With `Shift`: 1 minute |
 | `h` `l` on the calendar | Previous, next month. `Space` goes back to today |
 | `Space`, `Enter` | Toggle or switch the item: play, mute, output, timer, DND, layout |
 | `x` on the time slide | Stop the timer |
+| `j` `k` in the inbox | Next, previous notification |
+| `h` `l` in the inbox | Choose among what the app offers, such as a reply |
+| `Enter` in the inbox | Open the notification, or do what you chose |
+| `x` in the inbox | Dismiss it. With `Shift`: all of them |
 | `e` | Open the full tool: Spotify, pavucontrol, the calendar or nmtui |
 | `n` `p` | Next, previous track |
 | `-` `=` | Volume down, up by 5%, with `Shift` 1% |
@@ -119,13 +130,16 @@ A project opens in its tmux session, which gets the name that `tmux-sessionizer`
 | Volume on the sound slide | Scroll, middle-click | Volume, with `Shift` 1% for each notch. Mute |
 | Timer | Scroll, click the words below it | A minute for each notch. Start, pause, resume, stop |
 | Calendar | Click a day of another month | Go to that month |
+| Notification | Rest on it | It stays, and shows all it has |
+| Notification | Click, right-click | Open, dismiss |
+| Inbox | Click one, click it again | Show what it says, open it |
 | Panel | Click the name of the slide | Open the full tool |
 | Panel | Scroll elsewhere, swipe sideways, click a dot | Change slide |
 | Launcher | Click a name at the top | Change the list |
 | Panel, launcher | Click outside | Close |
-| Anywhere | Right-click | Close |
+| Anywhere else | Right-click | Close |
 
-A scroll keeps acting on what it started on, even if the box changes below the pointer. `Shift` has no effect on the bar, because Hyprland tells only the window with the keyboard about it, and the bar never takes the keyboard. Notices let clicks through to the window below.
+A scroll keeps acting on what it started on, even if the box changes below the pointer. `Shift` has no effect on the bar, because Hyprland tells only the window with the keyboard about it, and the bar never takes the keyboard. Notices let clicks through to the window below, but notifications do not.
 
 ## Timer
 
@@ -134,6 +148,18 @@ isle has no timer of its own. It runs the `timer` script in the background and s
 ## Attention
 
 When a window asks for the focus on a workspace or scratchpad you cannot see, a notice names it, and the workspaces show it in red until you go there. Examples are a link that opens in a browser elsewhere, or a terminal bell. With Do Not Disturb there is no notice, only the colour.
+
+## Notifications
+
+isle is a notification daemon (`org.freedesktop.Notifications`). Only one program can be that. While another one runs, such as swaync, isle waits and only toggles its Do Not Disturb. As soon as that one quits, isle takes over.
+
+A notification stays for 4 to 10 seconds, depending on its length, or for as long as the app asks. A critical one stays until you act. If you do not act on the others, they wait in the inbox, and the bar shows a bell with their number. The inbox holds 50 and is empty after a restart.
+
+Opening one tells the app, and goes to the window it came from. For `notify-send` in a terminal, that is the terminal.
+
+With Do Not Disturb, notifications go to the inbox without appearing, apart from critical ones. isle remembers the setting. It leaves out what it shows itself: the end of the timer, and new tracks of the players it follows.
+
+`swaync-client` goes on working for Do Not Disturb (`-d`, `-D`, `-dn`, `-df`), the count (`-c`), clearing (`-C`) and opening the inbox (`-t`), so scripts need no change. If a notification arrives while isle is not running, D-Bus starts swaync, which then keeps the job. `pkill -x swaync` hands it back.
 
 ## Settings
 
@@ -172,7 +198,7 @@ bright = "#E8DDB5"
 
 ## Limits
 
-- swaync still shows notifications. isle only toggles its DND.
+- Notifications show no pictures, and there is no field for typing a reply. Replying opens the app.
 - A mistake in `config.toml` is shown on the island, which then runs with the defaults.
 - `project_dirs` are searched one level deep, and two for folders that only hold other projects.
 - There is no Wi-Fi picker, Bluetooth, tray or album art.

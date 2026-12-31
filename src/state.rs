@@ -10,6 +10,7 @@ use jiff::{
 
 use crate::{
     launch::{Entry, Launcher, Mode},
+    notes::{self, Note},
     render::scene::Border,
 };
 
@@ -48,6 +49,13 @@ pub enum Action {
     OpenTool,
     Pick(usize),
     SwitchMode(Mode),
+    /// Do what a notification is about, or one of the other things it offers.
+    OpenNote(u32),
+    Offer(u32, usize),
+    /// Show what it says in the inbox.
+    FocusNote(u32),
+    DismissNote(u32),
+    ClearNotes,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -265,11 +273,17 @@ pub enum Flash {
     },
     /// Something could not be started.
     Failed(String),
+    /// A notification, by its id.
+    Note {
+        id: u32,
+        lasts: Duration,
+    },
 }
 
 impl Flash {
     pub fn lasts(&self) -> Duration {
         Duration::from_millis(match self {
+            Flash::Note { lasts, .. } => return *lasts,
             Flash::Volume | Flash::Brightness(_) | Flash::Mic(_) | Flash::Layout => 1300,
             Flash::Output | Flash::Dnd(_) | Flash::Power { .. } | Flash::Net => 1800,
             Flash::Timer => 1800,
@@ -323,6 +337,7 @@ impl Flash {
             Flash::Net | Flash::Power { .. } => slide == Slide::System,
             Flash::Track => slide == Slide::Music,
             Flash::Timer => slide == Slide::Time,
+            Flash::Note { .. } => slide == Slide::Inbox,
             _ => false,
         }
     }
@@ -352,6 +367,12 @@ pub enum Event {
     Dnd(Option<bool>),
     Timer(Option<Timer>),
     Player(Option<Player>),
+    /// A notification came in, or changed.
+    Note(Note),
+    /// The app took its notification back.
+    NoteGone(u32),
+    /// Whether notifications come here, or to some other program.
+    Inbox(bool),
     Entries(Mode, Vec<Entry>),
     /// Something that was asked for did not work.
     Failed(String),
@@ -371,6 +392,13 @@ pub enum Command {
     ToggleMute,
     ToggleMic,
     ToggleTimer,
+    ToggleDnd,
+    /// Open the notification on screen, or else the inbox.
+    Open,
+    /// Put away the notification on screen.
+    Dismiss,
+    /// Put away all notifications.
+    Clear,
     /// Try another corner radius until the next start.
     Radius(f32),
     /// Try another outline until the next start.
@@ -413,6 +441,10 @@ pub struct Model {
     pub dnd: Option<bool>,
     pub timer: Option<Timer>,
     pub player: Option<Player>,
+    /// Open notifications, the newest last.
+    pub notes: Vec<Note>,
+    /// Whether they come here. If not, some other program shows them.
+    pub inbox: bool,
     /// Drives the equaliser bars.
     pub beat: u32,
     /// Where the progress line is being dragged to.
@@ -437,6 +469,8 @@ impl Model {
             dnd: None,
             timer: None,
             player: None,
+            notes: Vec::new(),
+            inbox: false,
             beat: 0,
             seeking: None,
             wanted: None,
@@ -481,6 +515,42 @@ impl Model {
             _ => self.wanted = None,
         }
         new
+    }
+
+    pub fn note(&self, id: u32) -> Option<&Note> {
+        self.notes.iter().find(|n| n.id == id)
+    }
+
+    /// Keep a notification, in place of an older version of it. Returns those
+    /// that had to make room.
+    pub fn add_note(&mut self, note: Note) -> Vec<u32> {
+        self.notes.retain(|n| n.id != note.id);
+        self.notes.push(note);
+        let over = self.notes.len().saturating_sub(notes::MOST);
+        self.notes.drain(..over).map(|n| n.id).collect()
+    }
+
+    pub fn remove_note(&mut self, id: u32) -> Option<Note> {
+        let at = self.notes.iter().position(|n| n.id == id)?;
+        Some(self.notes.remove(at))
+    }
+
+    /// Notifications that nobody has looked at yet.
+    pub fn unseen(&self) -> usize {
+        self.notes.iter().filter(|n| !n.seen).count()
+    }
+
+    /// Whether the island shows the same thing itself: the end of the timer
+    /// that it runs, or the track that a player it follows went on to.
+    pub fn is_told(&self, note: &Note, timer: &str, players: &[String]) -> bool {
+        let from = |name: &str| note.app.eq_ignore_ascii_case(name);
+        // The script may be a moment ahead of the news about it.
+        let over = match self.timer {
+            Some(Timer::Running(end)) => end <= self.unix + 2,
+            Some(Timer::Done) => true,
+            _ => false,
+        };
+        (from(timer) && over) || (self.player.is_some() && players.iter().any(|p| from(p)))
     }
 
     /// Playback position to show.
@@ -576,6 +646,12 @@ impl Model {
                 };
                 (news && new.playing && !new.title.is_empty()).then_some(Flash::Track)
             }
+            Event::Inbox(here) => {
+                self.inbox = here;
+                None
+            }
+            // Up to the shell, which has to answer some of them.
+            Event::Note(_) | Event::NoteGone(_) => None,
             Event::Entries(..) | Event::Command(_) | Event::Failed(_) => None,
         }
     }
@@ -588,10 +664,12 @@ pub enum Slide {
     Sound,
     Time,
     System,
+    Inbox,
 }
 
 impl Slide {
-    pub const ALL: [Slide; 4] = [Slide::Music, Slide::Sound, Slide::Time, Slide::System];
+    pub const ALL: [Slide; 5] =
+        [Slide::Music, Slide::Sound, Slide::Time, Slide::System, Slide::Inbox];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -599,6 +677,7 @@ impl Slide {
             Slide::Sound => "sound",
             Slide::Time => "time",
             Slide::System => "system",
+            Slide::Inbox => "inbox",
         }
     }
 
@@ -606,13 +685,14 @@ impl Slide {
         Self::ALL.into_iter().find(|s| s.name() == name)
     }
 
-    /// Whether there is something to show. Without a player, the music slide
-    /// only appears when asked for.
+    /// Whether there is something to show. Without a player or notifications,
+    /// their slides only appear when asked for.
     pub fn is_available(self, model: &Model) -> bool {
         match self {
             Slide::Music => model.player.is_some(),
             Slide::Sound => model.audio.is_some(),
             Slide::Time | Slide::System => true,
+            Slide::Inbox => !model.notes.is_empty(),
         }
     }
 
@@ -632,6 +712,14 @@ impl Slide {
                 let dnd = model.dnd.map(|_| PanelItem::Dnd);
                 vec![[layout, dnd].into_iter().flatten().collect()]
             }
+            Slide::Inbox => {
+                let row = |note: &Note| {
+                    let actions =
+                        (0..note.actions.len()).map(|i| PanelItem::NoteAction(note.id, i));
+                    std::iter::once(PanelItem::Note(note.id)).chain(actions).collect()
+                };
+                model.notes.iter().rev().map(row).collect()
+            }
         };
         rows.into_iter().filter(|row| !row.is_empty()).collect()
     }
@@ -647,6 +735,19 @@ pub enum PanelItem {
     Timer,
     Layout,
     Dnd,
+    /// A notification by its id, and one of the things it offers.
+    Note(u32),
+    NoteAction(u32, usize),
+}
+
+impl PanelItem {
+    /// The notification this is about.
+    pub fn note(self) -> Option<u32> {
+        match self {
+            PanelItem::Note(id) | PanelItem::NoteAction(id, _) => Some(id),
+            _ => None,
+        }
+    }
 }
 
 /// What is on screen right now.
@@ -669,6 +770,10 @@ const PEEK: Duration = Duration::from_millis(3000);
 /// Long enough that ordinary shortcuts do not make the island appear.
 const HOLD: Duration = Duration::from_millis(220);
 const LINGER: Duration = Duration::from_millis(500);
+/// A notification stays this long after the pointer left it.
+const READ: Duration = Duration::from_millis(1500);
+/// Notifications listed at a time.
+pub const INBOX: usize = 5;
 /// In case the release never arrives, as when the screen locks.
 const HOLD_LIMIT: Duration = Duration::from_secs(5);
 
@@ -688,11 +793,20 @@ pub struct Ui {
     flash: Option<(Flash, Instant)>,
     /// Warnings that wait until they can be seen.
     waiting: Vec<Flash>,
+    /// Notifications that wait until they can be seen, the newest last.
+    later: Vec<u32>,
+    /// Those that a newer one on screen has covered.
+    covered: Vec<u32>,
+    /// Those that were on screen for their time.
+    shown: Vec<u32>,
+    /// The first notification listed in the inbox.
+    top: usize,
     /// News shown in the frame of the panel or the launcher.
     echo: Option<(Flash, Instant)>,
     /// The bar shows the volume gauge until then.
     adjusting: Option<Instant>,
-    /// The pointer moved onto the workspaces, which stay for as long.
+    /// The pointer moved onto the workspaces or a notification, which stay for
+    /// as long.
     pinned: bool,
     /// When the island was last put away on purpose.
     closed: Option<Instant>,
@@ -719,6 +833,10 @@ impl Ui {
             page: View::Hidden,
             flash: None,
             waiting: Vec::new(),
+            later: Vec::new(),
+            covered: Vec::new(),
+            shown: Vec::new(),
+            top: 0,
             echo: None,
             adjusting: None,
             pinned: false,
@@ -789,24 +907,134 @@ impl Ui {
     /// The pointer moved on the island. Merely appearing below a resting
     /// pointer does not count.
     pub fn island_hover(&mut self) {
-        self.pinned = self.view() == View::Workspaces;
+        self.pinned = self.view() == View::Workspaces || self.note().is_some();
     }
 
     pub fn island_leave(&mut self, now: Instant) {
         if self.page == View::Bar {
             self.hide_at = Some(now + GRACE);
         }
-        if std::mem::take(&mut self.pinned)
-            && let Some(until) = &mut self.workspaces
-        {
+        if !std::mem::take(&mut self.pinned) {
+            return;
+        }
+        if let Some(until) = &mut self.workspaces {
             *until = now + GRACE;
+        }
+        if let Some((Flash::Note { .. }, until)) = &mut self.flash {
+            *until = (*until).max(now + READ);
         }
     }
 
     /// Whether the pointer goes through to the windows below. A notice must
-    /// not catch a click that was meant for a browser tab.
+    /// not catch a click that was meant for a browser tab. Notifications do,
+    /// as there is something to click.
     pub fn is_ghost(&self) -> bool {
-        self.view() == View::Flash && self.page == View::Hidden
+        self.view() == View::Flash && self.page == View::Hidden && self.note().is_none()
+    }
+
+    // ---- Notifications ----
+
+    /// The notification on screen.
+    pub fn note(&self) -> Option<u32> {
+        match self.flash() {
+            Some(Flash::Note { id, .. }) if self.view() == View::Flash => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Whether the pointer rests on the notification, so it shows all it has.
+    pub fn is_reading(&self) -> bool {
+        self.pinned && self.note().is_some()
+    }
+
+    /// How many others there are below the one on screen, or waiting for it.
+    pub fn covered(&self) -> usize {
+        self.covered.len() + self.later.len()
+    }
+
+    /// Show a notification, or let it wait until it can be seen.
+    pub fn show_note(&mut self, id: u32, model: &Model, now: Instant) {
+        let Some(note) = model.note(id) else { return };
+        let flash = Flash::Note { id, lasts: note.lasts() };
+        self.later.retain(|n| *n != id);
+        self.covered.retain(|n| *n != id);
+        if self.is_modal() {
+            if self.page == View::Panel && self.slide == Slide::Inbox {
+                return;
+            }
+            if self.page == View::Panel {
+                self.echo = Some((flash, now + Flash::Track.lasts()));
+            }
+            return self.later.push(id);
+        }
+        let warned = self.flash().is_some_and(Flash::is_warning);
+        let Some(monitor) = model.hypr.focused().filter(|_| !warned && self.workspaces.is_none())
+        else {
+            return self.later.push(id);
+        };
+        let on = self.note();
+        if let Some(other) = on.filter(|on| *on != id) {
+            // Whoever is reading, or has to act, comes first.
+            let urgent = model.note(other).is_some_and(Note::is_critical);
+            if self.pinned || (urgent && !note.is_critical()) {
+                return self.later.push(id);
+            }
+            self.covered.push(other);
+        }
+        if self.page == View::Hidden && self.note().is_none() {
+            self.monitor = monitor.name.clone();
+        }
+        // The pointer has not moved onto a new one yet.
+        self.pinned &= on == Some(id);
+        let until = now + flash.lasts();
+        self.flash = Some((flash, until));
+    }
+
+    /// A notification is no longer there. The one below it gets its turn.
+    pub fn forget_note(&mut self, id: u32, model: &Model, now: Instant) {
+        self.later.retain(|n| *n != id);
+        self.covered.retain(|n| *n != id);
+        self.shown.retain(|n| *n != id);
+        if matches!(self.flash, Some((Flash::Note { id: on, .. }, _)) if on == id) {
+            self.flash = None;
+            self.pinned = false;
+            if let Some(next) = self.covered.pop() {
+                self.show_note(next, model, now);
+            }
+        }
+    }
+
+    /// Those that were on screen for their time since the last call.
+    pub fn take_shown(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.shown)
+    }
+
+    /// The notifications listed in the inbox, counted from the newest.
+    pub fn inbox_page(&self, model: &Model) -> std::ops::Range<usize> {
+        let len = model.notes.len();
+        let top = self.top.min(len.saturating_sub(INBOX));
+        top..len.min(top + INBOX)
+    }
+
+    /// Keep the focus of the inbox on one notification, and that one in view.
+    fn follow_inbox(&mut self, model: &Model) {
+        let focus = self.item(model);
+        self.item = focus;
+        let at = |id| model.notes.iter().rev().position(|n| n.id == id);
+        if let Some(at) = focus.and_then(PanelItem::note).and_then(at) {
+            self.top = self.top.clamp((at + 1).saturating_sub(INBOX), at);
+        }
+    }
+
+    /// Focus what is next to a notification that is about to go.
+    pub fn step_off(&mut self, id: u32, model: &Model) {
+        if self.item.and_then(PanelItem::note) != Some(id) {
+            return;
+        }
+        let rows: Vec<u32> = model.notes.iter().rev().map(|n| n.id).collect();
+        let at = rows.iter().position(|n| *n == id).unwrap_or(0);
+        let next = rows.get(at + 1).or(at.checked_sub(1).and_then(|at| rows.get(at)));
+        self.item = next.map(|id| PanelItem::Note(*id));
     }
 
     // ---- Notices ----
@@ -819,12 +1047,12 @@ impl Ui {
         self.waiting.push(warning);
     }
 
-    /// Put away the notice. A warning gets another chance.
+    /// Put away the notice. A warning or a notification gets another chance.
     fn drop_flash(&mut self) {
-        if let Some((flash, _)) = self.flash.take()
-            && flash.is_warning()
-        {
-            self.waiting.insert(0, flash);
+        match self.flash.take() {
+            Some((Flash::Note { id, .. }, _)) => self.later.push(id),
+            Some((flash, _)) if flash.is_warning() => self.waiting.insert(0, flash),
+            _ => {}
         }
     }
 
@@ -909,6 +1137,8 @@ impl Ui {
                 }
                 self.show_slide(slide);
             }
+            // With one on screen, the shell opens that.
+            Command::Open => self.command(Command::Panel(Some(Slide::Inbox)), model, now),
             Command::Peek => {
                 if self.page == View::Bar {
                     return self.dismiss(now);
@@ -984,7 +1214,9 @@ impl Ui {
 
     /// Close because someone asked for it. A warning on show has been seen then.
     pub fn dismiss(&mut self, now: Instant) {
-        self.flash = None;
+        if self.note().is_none() {
+            self.flash = None;
+        }
         self.close(now);
     }
 
@@ -1020,6 +1252,12 @@ impl Ui {
         self.item = None;
         self.months = 0;
         self.echo = None;
+        if slide == Slide::Inbox {
+            // All of them are listed here.
+            self.top = 0;
+            self.shown.append(&mut self.later);
+            self.shown.append(&mut self.covered);
+        }
     }
 
     /// Go some slides forwards or backwards, around the end.
@@ -1051,7 +1289,8 @@ impl Ui {
             |at: usize, by: i32, len: usize| at.saturating_add_signed(by as isize).min(len - 1);
         let next = if down != 0 && items.len() > 1 {
             let next = &items[step(row, down, items.len())];
-            next[col.min(next.len() - 1)]
+            // What a notification offers is only listed once it has the focus.
+            if item.note().is_some() { next[0] } else { next[col.min(next.len() - 1)] }
         } else {
             items[row][step(col, across + down, items[row].len())]
         };
@@ -1086,7 +1325,11 @@ impl Ui {
         self.echo.take_if(|(_, until)| over(until));
         self.adjusting.take_if(over);
         if !self.pinned {
-            self.flash.take_if(|(_, until)| over(until));
+            if let Some((Flash::Note { id, .. }, _)) = self.flash.take_if(|(_, until)| over(until))
+            {
+                self.shown.push(id);
+                self.shown.append(&mut self.covered);
+            }
             if self.workspaces.take_if(over).is_some() {
                 // The release got lost.
                 self.held = false;
@@ -1115,7 +1358,15 @@ impl Ui {
             if !self.waiting.is_empty() {
                 let flash = self.waiting.remove(0);
                 self.show_flash(flash, model, now);
+            } else if !self.later.is_empty() {
+                // The last one ends up on top, unless another is urgent.
+                for id in std::mem::take(&mut self.later) {
+                    self.show_note(id, model, now);
+                }
             }
+        }
+        if self.page == View::Panel && self.slide == Slide::Inbox {
+            self.follow_inbox(model);
         }
         self.view() != before
     }
@@ -1700,5 +1951,169 @@ mod tests {
         assert_eq!(p.position_at(t + MS(50000)).as_secs(), 100);
         p.playing = false;
         assert_eq!(p.position_at(t + MS(5000)).as_secs(), 90);
+    }
+
+    // ---- Notifications ----
+
+    fn note(id: u32) -> Note {
+        Note { id, title: format!("note {id}"), default: true, ..Note::default() }
+    }
+
+    fn with_notes(ids: &[u32]) -> Model {
+        let mut m = model(false);
+        ids.iter().for_each(|id| drop(m.add_note(note(*id))));
+        m
+    }
+
+    #[test]
+    fn notifications_come_and_go() {
+        let (mut ui, t) = ui();
+        let m = with_notes(&[1, 2]);
+        ui.show_note(1, &m, t);
+        assert_eq!((ui.note(), ui.is_ghost(), ui.monitor.as_str()), (Some(1), false, "a"));
+        ui.show_note(2, &m, t + MS(100));
+        assert_eq!((ui.note(), ui.covered()), (Some(2), 1), "the newest is on top");
+        ui.tick(&m, t + MS(4000));
+        assert_eq!(ui.note(), Some(2));
+        ui.tick(&m, t + MS(5000));
+        assert_eq!((ui.view(), ui.next_deadline()), (View::Hidden, None));
+        assert_eq!(ui.take_shown(), [2, 1]);
+        assert!(ui.take_shown().is_empty());
+    }
+
+    #[test]
+    fn the_one_below_gets_its_turn() {
+        let (mut ui, t) = ui();
+        let mut m = with_notes(&[1, 2, 3]);
+        [1, 2, 3].iter().for_each(|id| ui.show_note(*id, &m, t));
+        m.remove_note(2);
+        ui.forget_note(2, &m, t);
+        assert_eq!((ui.note(), ui.covered()), (Some(3), 1));
+        m.remove_note(3);
+        ui.forget_note(3, &m, t);
+        assert_eq!((ui.note(), ui.covered()), (Some(1), 0));
+        m.remove_note(1);
+        ui.forget_note(1, &m, t);
+        ui.tick(&m, t);
+        assert_eq!((ui.view(), ui.next_deadline()), (View::Hidden, None));
+    }
+
+    #[test]
+    fn reading_is_not_interrupted() {
+        let (mut ui, t) = ui();
+        let m = with_notes(&[1, 2]);
+        ui.show_note(1, &m, t);
+        assert!(!ui.is_reading());
+        ui.island_hover();
+        assert!(ui.is_reading());
+        ui.show_note(2, &m, t + MS(100));
+        ui.tick(&m, t + MS(60_000));
+        assert_eq!((ui.note(), ui.covered()), (Some(1), 1));
+        ui.show_note(1, &m, t + MS(60_000));
+        assert!(ui.is_reading(), "a new version of the same one");
+        ui.island_leave(t + MS(61_000));
+        ui.tick(&m, t + MS(62_000));
+        assert_eq!(ui.note(), Some(1), "there is a moment to come back");
+        ui.tick(&m, t + MS(65_000));
+        assert_eq!((ui.note(), ui.covered(), ui.is_reading()), (Some(2), 0, false));
+    }
+
+    #[test]
+    fn urgent_ones_stay_on_top() {
+        let (mut ui, t) = ui();
+        let mut m = with_notes(&[1, 2]);
+        m.add_note(Note { urgency: notes::Urgency::Critical, ..note(3) });
+        ui.show_note(1, &m, t);
+        ui.show_note(3, &m, t);
+        ui.show_note(2, &m, t);
+        ui.tick(&m, t + MS(600_000));
+        assert_eq!((ui.note(), ui.covered()), (Some(3), 2));
+        // Something short comes in between, and gives the place back.
+        ui.show_flash(Flash::Volume, &m, t + MS(600_000));
+        assert_eq!((ui.view(), ui.note()), (View::Flash, None));
+        ui.tick(&m, t + MS(605_000));
+        assert_eq!(ui.note(), Some(3));
+    }
+
+    #[test]
+    fn notifications_wait_behind_what_the_user_opened() {
+        let (mut ui, t) = ui();
+        let m = with_notes(&[1]);
+        ui.command(Command::Launch(Mode::Apps), &m, t);
+        ui.show_note(1, &m, t);
+        assert_eq!((ui.view(), ui.note()), (View::Launcher, None));
+        ui.tick(&m, t + MS(60_000));
+        assert_eq!(ui.view(), View::Launcher);
+        ui.close(t + MS(60_000));
+        ui.tick(&m, t + MS(60_000));
+        assert_eq!(ui.note(), Some(1));
+
+        // Whoever opens the inbox has seen them all.
+        ui.command(Command::Panel(Some(Slide::Inbox)), &m, t + MS(60_100));
+        assert_eq!((ui.view(), ui.slide()), (View::Panel, Slide::Inbox));
+        ui.close(t + MS(70_000));
+        ui.tick(&m, t + MS(70_000));
+        assert_eq!((ui.note(), ui.view()), (None, View::Hidden));
+    }
+
+    #[test]
+    fn the_inbox_scrolls_along() {
+        let (mut ui, t) = ui();
+        let mut m = with_notes(&[1, 2, 3, 4, 5, 6, 7]);
+        ui.command(Command::Panel(Some(Slide::Inbox)), &m, t);
+        let at = |ui: &Ui, m: &Model| (ui.item(m).and_then(PanelItem::note), ui.inbox_page(m));
+        assert_eq!(at(&ui, &m), (Some(7), 0..5));
+        (0..5).for_each(|_| ui.step_item(0, 1, &m));
+        ui.tick(&m, t);
+        assert_eq!(at(&ui, &m), (Some(2), 1..6));
+        m.add_note(note(8));
+        ui.show_note(8, &m, t);
+        ui.tick(&m, t);
+        assert_eq!(at(&ui, &m), (Some(2), 2..7), "a new one does not move the focus");
+        for (gone, next) in [(2, 1), (1, 3)] {
+            ui.step_off(gone, &m);
+            m.remove_note(gone);
+            ui.forget_note(gone, &m, t);
+            ui.tick(&m, t);
+            assert_eq!(ui.item(&m).and_then(PanelItem::note), Some(next));
+        }
+        assert_eq!(ui.inbox_page(&m), 1..6);
+        m.notes.clear();
+        ui.tick(&m, t);
+        assert_eq!(at(&ui, &m), (None, 0..0));
+    }
+
+    #[test]
+    fn old_notifications_make_room() {
+        let mut m = model(false);
+        let gone: Vec<u32> = (1..=52).flat_map(|id| m.add_note(note(id))).collect();
+        assert_eq!((gone, m.notes.len()), (vec![1, 2], notes::MOST));
+        assert!(m.add_note(note(30)).is_empty(), "a new version takes no room");
+        assert_eq!(m.notes.last().unwrap().id, 30);
+    }
+
+    #[test]
+    fn nothing_is_told_twice() {
+        let mut m = model(false);
+        let from = |app: &str| Note { app: app.into(), ..note(1) };
+        let players = ["spotify".to_owned()];
+        let told = |m: &Model, app| m.is_told(&from(app), "timer", &players);
+        assert!(!told(&m, "timer") && !told(&m, "Spotify"));
+        m.timer = Some(Timer::Running(m.unix + 60));
+        assert!(!told(&m, "timer"));
+        m.timer = Some(Timer::Running(m.unix));
+        assert!(told(&m, "timer"));
+        m.timer = Some(Timer::Done);
+        m.player = Some(Player {
+            id: String::new(),
+            title: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            playing: true,
+            length: Duration::ZERO,
+            position: Duration::ZERO,
+            since: Instant::now(),
+        });
+        assert!(told(&m, "timer") && told(&m, "Spotify") && !told(&m, "Mail"));
     }
 }

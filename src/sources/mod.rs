@@ -1,11 +1,12 @@
 //! Threads that watch the system and report to the main loop.
 
 mod audio;
+mod dnd;
 mod hyprland;
 mod mpris;
 mod network;
+mod notify;
 mod power;
-mod swaync;
 mod timer;
 
 use std::{
@@ -19,10 +20,12 @@ use anyhow::{Result, bail};
 use calloop::channel::Sender;
 
 use crate::{
-    config::Config,
+    config::{Config, dnd_path},
     launch::{self, Mode},
+    notes::Note,
     state::{Action, Event, Timer},
 };
+pub use notify::Reason;
 
 pub type Tx = Sender<Event>;
 
@@ -61,6 +64,7 @@ fn call_bus() -> Result<zbus::blocking::Connection> {
 /// Handles for acting on the system. Nothing here blocks the main loop.
 pub struct Controls {
     audio: audio::Handle,
+    notes: notify::Handle,
     bus: mpsc::Sender<BusCall>,
     tx: Tx,
     config: Config,
@@ -78,7 +82,8 @@ impl Controls {
     pub fn start(tx: Tx, config: &Config) -> Result<Controls> {
         hyprland::start(tx.clone());
         network::start(tx.clone());
-        swaync::start(tx.clone());
+        dnd::start(tx.clone());
+        let notes = notify::start(tx.clone(), dnd_path())?;
         mpris::start(tx.clone(), config.players.clone());
         power::start(tx.clone());
         timer::start(tx.clone());
@@ -91,7 +96,7 @@ impl Controls {
                 let result = match call {
                     BusCall::Player(method) => mpris::call(&players, method),
                     BusCall::Seek(id, to) => mpris::seek(&players, &id, to),
-                    BusCall::SetDnd(on) => swaync::set(on),
+                    BusCall::SetDnd(on) => dnd::set(on),
                     BusCall::ReadNetwork => network::report(&net),
                 };
                 if let Err(e) = result {
@@ -99,7 +104,7 @@ impl Controls {
                 }
             }
         })?;
-        let controls = Controls { audio, bus, tx, config: config.clone() };
+        let controls = Controls { audio, notes, bus, tx, config: config.clone() };
         Mode::ALL.into_iter().for_each(|mode| controls.scan(mode));
         Ok(controls)
     }
@@ -165,6 +170,16 @@ impl Controls {
     /// Change the timer. Returns what it is now.
     pub fn change_timer(to: impl FnOnce(Timer) -> Option<Timer>) -> Result<Option<Timer>> {
         timer::change(to)
+    }
+
+    /// Tell an app that its notification is over.
+    pub fn close_note(&self, id: u32, reason: Reason) {
+        self.notes.close(id, reason);
+    }
+
+    /// Tell an app what was chosen, and go to its window.
+    pub fn open_note(&self, note: Note, key: Option<String>) {
+        self.notes.open(note, key);
     }
 
     /// Signal strength is only read while someone is looking.

@@ -5,5 +5,5 @@ pub mod theme;
 
 pub use canvas::{Canvas, Rect, Rounded};
 pub use scene::{Frame, Scene};
-pub use text::{Fonts, cells, fit, fit_left};
+pub use text::{Fonts, cells, fit, fit_left, wrap};
 pub use theme::{Rgb, Theme};

@@ -1,3 +1,6 @@
+//! Do Not Disturb, through the interface of swaync. The island offers the same
+//! one when it shows the notifications itself, see `notify`.
+
 use anyhow::{Result, bail};
 use zbus::{
     MatchRule,
@@ -9,11 +12,11 @@ use zbus::{
 use super::{Tx, call_bus, watch};
 use crate::state::Event;
 
-const NAME: &str = "org.erikreider.swaync.cc";
-const PATH: &str = "/org/erikreider/swaync/cc";
+pub const NAME: &str = "org.erikreider.swaync.cc";
+pub const PATH: &str = "/org/erikreider/swaync/cc";
 
 pub fn start(tx: Tx) {
-    watch("notifications", move || follow(&tx));
+    watch("do not disturb", move || follow(&tx));
 }
 
 fn follow(tx: &Tx) -> Result<()> {

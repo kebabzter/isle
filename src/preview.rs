@@ -14,12 +14,13 @@ use crate::{
     anim::Spring,
     config::Config,
     launch::{Entry, History, Launcher, Mode, Target},
+    notes::{Note, Urgency},
     render::{Canvas, Fonts, scene::Paint},
     state::*,
     views,
 };
 
-pub const SAMPLES: [&str; 45] = [
+pub const SAMPLES: [&str; 63] = [
     "bar",
     "ws",
     "ws-many",
@@ -65,10 +66,75 @@ pub const SAMPLES: [&str; 45] = [
     "pdf",
     "projects",
     "empty",
+    "note",
+    "note-short",
+    "note-read",
+    "note-many",
+    "note-critical",
+    "note-bare",
+    "note-long",
+    "note-cut",
+    "echo-note",
+    "inbox",
+    "inbox-one",
+    "inbox-few",
+    "inbox-action",
+    "inbox-critical",
+    "inbox-empty",
+    "bar-unread",
+    "bar-unread-dnd",
+    "bar-unread-vol",
 ];
 
 const W: i32 = 940;
 const H: i32 = 420;
+
+/// Made-up notifications, the newest last.
+fn notes(now: i64) -> Vec<Note> {
+    let note = |id, ago: i64, app: &str, title: &str, body: &str, actions: &[&str]| Note {
+        id,
+        app: app.into(),
+        title: title.into(),
+        body: body.into(),
+        actions: actions.iter().map(|a| (a.to_lowercase(), a.to_string())).collect(),
+        default: true,
+        at: now - ago,
+        seen: ago > 3600,
+        ..Note::default()
+    };
+    let long = "The nightly build failed after 48 minutes in step 7 of 9, while it packed the \
+                assets. The log is at https://ci.example.org/builds/2026/12/31/nightly/71823/log\n\
+                Three tests were skipped.\nПоследната успешна версия е от вторник, 29 декември.";
+    vec![
+        note(1, 90_000, "Calendar", "Dentist", "Tomorrow at 09:30", &["Snooze"]),
+        note(2, 8000, "zen", "Download finished", "lecture-notes-week-12.pdf", &["Show in folder"]),
+        note(
+            3,
+            7300,
+            "org.gnome.SomeLongAppName",
+            "Software updates are ready to install",
+            "",
+            &[],
+        ),
+        note(
+            4,
+            2400,
+            "Mail",
+            "Lunch on Friday?",
+            "Are you free around one?",
+            &["Reply", "Archive"],
+        ),
+        note(5, 900, "ci", "Build 71823 failed on the main branch of the-food-app", long, &[]),
+        note(
+            6,
+            20,
+            "discord",
+            "Alex (#design, Isle)",
+            "the rounded one looks great, can you send me the config when you are back?",
+            &["Reply", "Mark as read"],
+        ),
+    ]
+}
 
 fn entry(title: &str, detail: &str) -> Entry {
     Entry {
@@ -344,6 +410,77 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
         "echo" => {
             ui.command(Command::Panel(Some(Slide::Time)), &m, now);
             ui.show_flash(Flash::Volume, &m, now);
+        }
+        "note" | "note-short" | "note-read" | "note-many" | "note-critical" | "note-bare"
+        | "note-long" | "note-cut" | "echo-note" => {
+            let mut all = notes(m.unix);
+            if name == "note-short" {
+                let note = Note {
+                    title: "Time's up!".into(),
+                    body: "Take a break.".into(),
+                    ..all[0].clone()
+                };
+                all.push(Note { id: 7, app: "timer".into(), ..note });
+            }
+            if name == "note-critical" {
+                let title = "Disk almost full".into();
+                let body = "Only 1.2 GB left on /home".into();
+                let note = Note { title, body, urgency: Urgency::Critical, ..all[0].clone() };
+                all.push(Note { id: 7, app: "disk".into(), ..note });
+            }
+            if name == "note-bare" {
+                let title = "ok".into();
+                all.push(Note { id: 7, app: "x".into(), title, ..Note::default() });
+            }
+            if name == "note-cut" {
+                let body = "Are you free around one? There is a new place next to the station, \
+                            and they have a table for four."
+                    .into();
+                all.push(Note { id: 7, body, ..all[3].clone() });
+            }
+            if name == "note-long" {
+                all.truncate(5);
+            }
+            if name == "echo-note" {
+                ui.command(Command::Panel(Some(Slide::Time)), &m, now);
+            }
+            let last = all.last().unwrap().id;
+            m.notes = all;
+            if name == "note-many" {
+                ui.show_note(4, &m, now);
+                ui.show_note(5, &m, now);
+            }
+            ui.show_note(last, &m, now);
+            if name == "note-read" || name == "note-long" {
+                ui.island_hover();
+            }
+        }
+        "inbox" | "inbox-one" | "inbox-few" | "inbox-action" | "inbox-critical" | "inbox-empty" => {
+            m.inbox = true;
+            m.notes = notes(m.unix);
+            match name {
+                "inbox-one" => drop(m.notes.drain(1..)),
+                "inbox-few" => drop(m.notes.drain(..3)),
+                "inbox-critical" => m.notes[5].urgency = Urgency::Critical,
+                "inbox-empty" => m.notes.clear(),
+                _ => {}
+            }
+            ui.command(Command::Panel(Some(Slide::Inbox)), &m, now);
+            if name == "inbox-few" {
+                ui.step_item(0, 1, &m);
+            }
+            if name == "inbox-action" {
+                ui.step_item(1, 0, &m);
+            }
+        }
+        "bar-unread" | "bar-unread-dnd" | "bar-unread-vol" => {
+            m.player = None;
+            m.notes = notes(m.unix);
+            m.dnd = Some(name == "bar-unread-dnd");
+            ui.command(Command::Peek, &m, now);
+            if name == "bar-unread-vol" {
+                ui.volume_changed(now);
+            }
         }
         "music" | "sound" | "system" => ui.command(Command::Panel(Slide::parse(name)), &m, now),
         "apps" => {

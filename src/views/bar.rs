@@ -122,9 +122,29 @@ fn status(
 ) -> f32 {
     // Glyphs with their colours, and a number after some.
     let mut items: Vec<(&str, Rgb, Option<String>)> = Vec::new();
-    if model.dnd == Some(true) {
-        items.push(("󰂛", t.clay, None));
-    }
+    let (mut col, mut end) = (start, start);
+    let unseen = model.unseen();
+    let count = (unseen > 0).then(|| unseen.to_string());
+    let bell = match (model.dnd, &count) {
+        (Some(true), _) => Some(("󰂛", t.clay)),
+        (_, Some(_)) => Some(("󰂚", t.plum)),
+        _ => None,
+    };
+    let start = match bell {
+        // With something to read, the bell leads there.
+        Some((bell, color)) if count.is_some() => {
+            s.text(col, 0.0, bell, color);
+            // The bell takes two cells, as the battery does.
+            end = s.text(col + 3.0, 0.0, count.unwrap_or_default(), t.text);
+            parts.push((col, end, Slide::Inbox));
+            col = end + GAP - 1.0;
+            col
+        }
+        _ => {
+            items.extend(bell.map(|(bell, color)| (bell, color, None)));
+            start
+        }
+    };
     if let Some(net) = &model.net {
         let color = if *net == Net::Offline { t.dim } else { t.blue };
         items.push((net_icon(net), color, None));
@@ -138,7 +158,6 @@ fn status(
         items.push((name, t.text, None));
     }
 
-    let (mut col, mut end) = (start, start);
     for (text, color, number) in items {
         end = s.text(col, 0.0, text, color);
         if let Some(number) = number {

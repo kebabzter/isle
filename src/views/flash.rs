@@ -94,6 +94,8 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
             s.frame = Some(t.clay);
             line(&mut s, "󰔛", "time's up, take a break", t.clay, t);
         }
+        // It has a view of its own.
+        Flash::Note { .. } => {}
         Flash::Failed(why) => {
             title("error", t.red);
             s.frame = Some(t.red);
@@ -138,6 +140,10 @@ pub fn echo(flash: &Flash, model: &Model, t: &Theme) -> (String, Rgb) {
         }
         Flash::Urgent { app, workspace, more } => {
             (format!("{app}{} on {workspace}", others(*more)), t.clay)
+        }
+        Flash::Note { id, .. } => {
+            let text = model.note(*id).map(|n| format!("{}: {}", n.app.to_lowercase(), n.title));
+            (fit(&text.unwrap_or_default(), 18), t.plum)
         }
         // Warnings wait until they can be shown in full.
         Flash::BatteryLow(_) | Flash::TimerDone | Flash::Failed(_) => (String::new(), t.red),

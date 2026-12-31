@@ -53,12 +53,13 @@ use crate::{
     gesture::{Drag, Gesture, Scroll, Target},
     ipc, keys,
     launch::{self, History, Launcher, Target as Launch},
+    notes::Note,
     render::{
         Canvas, Fonts, Frame, Rect, Scene,
         scene::{Hit, Paint},
         text::Cell,
     },
-    sources::Controls,
+    sources::{Controls, Reason},
     state::{Action, Command, Event, Flash, Model, PanelItem, Slide, Timer, Ui, View},
     views,
 };
@@ -288,6 +289,10 @@ struct App {
     shown: View,
     slide: Slide,
     shown_at: Instant,
+    /// The notification on screen, to notice when another takes its place.
+    note: Option<u32>,
+    /// When what is below the pointer last moved by itself.
+    moved_at: Instant,
     motion: Motion,
     dirty: bool,
     typed_at: Instant,
@@ -363,6 +368,8 @@ pub fn run(config: Config, problem: Option<String>) -> Result<()> {
         shown: View::Hidden,
         slide: Slide::Time,
         shown_at: started,
+        note: None,
+        moved_at: started,
         dirty: false,
         typed_at: started,
         started,
@@ -411,6 +418,20 @@ impl App {
             Event::Command(Command::ToggleMute) => self.act(Action::ToggleMute),
             Event::Command(Command::ToggleMic) => self.act(Action::ToggleMic),
             Event::Command(Command::ToggleTimer) => self.act(Action::ToggleTimer),
+            Event::Command(Command::Clear) => self.act(Action::ClearNotes),
+            Event::Command(Command::ToggleDnd) => self.act(Action::ToggleDnd),
+            Event::Command(Command::Dismiss) => {
+                if let Some(id) = self.ui.note() {
+                    self.act(Action::DismissNote(id));
+                }
+            }
+            Event::Command(Command::Open) if self.ui.note().is_some() => {
+                self.act(Action::OpenNote(self.ui.note().unwrap_or_default()));
+            }
+            Event::Note(note) => self.note_came(note, now),
+            Event::NoteGone(id) => {
+                self.take_note(id, now);
+            }
             Event::Failed(why) => self.fail(why, now),
             Event::Command(command) => {
                 self.touch_clock(now);
@@ -443,6 +464,77 @@ impl App {
                     }
                     self.sync_edges();
                 }
+            }
+        }
+    }
+
+    // ---- Notifications ----
+
+    fn note_came(&mut self, mut note: Note, now: Instant) {
+        self.touch_clock(now);
+        note.at = self.model.unix;
+        let quiet = self.model.dnd == Some(true) && !note.is_critical();
+        let timer = self.config.timer.file_name().unwrap_or_default().to_string_lossy();
+        let told = self.model.is_told(&note, &timer, &self.config.players);
+        let id = note.id;
+        if told || (note.transient && quiet) {
+            self.take_note(id, now);
+            return self.controls.close_note(id, Reason::Expired);
+        }
+        for id in self.model.add_note(note) {
+            self.ui.forget_note(id, &self.model, now);
+            self.controls.close_note(id, Reason::Expired);
+        }
+        if !quiet {
+            self.ui.show_note(id, &self.model, now);
+        }
+        if self.shown == View::Panel && self.slide == Slide::Inbox {
+            // The list below the pointer has moved.
+            self.moved_at = now;
+            self.rest_pointer();
+        }
+    }
+
+    /// Remove a notification, wherever it is.
+    fn take_note(&mut self, id: u32, now: Instant) -> Option<Note> {
+        self.ui.step_off(id, &self.model);
+        let note = self.model.remove_note(id);
+        self.ui.forget_note(id, &self.model, now);
+        self.moved_at = now;
+        note
+    }
+
+    fn dismiss_note(&mut self, id: u32, now: Instant) {
+        if self.take_note(id, now).is_some() {
+            self.controls.close_note(id, Reason::Dismissed);
+        }
+    }
+
+    /// Do what a notification is about, or one of the other things it offers.
+    fn open_note(&mut self, id: u32, action: Option<usize>, now: Instant) {
+        let Some(note) = self.model.note(id).cloned() else { return };
+        let key = match action {
+            Some(at) => note.actions.get(at).map(|(key, _)| key.clone()),
+            None => note.default.then(|| "default".to_owned()),
+        };
+        if action.is_none() && !note.opens() {
+            return self.dismiss_note(id, now);
+        }
+        if !note.resident {
+            self.take_note(id, now);
+        }
+        if self.ui.is_modal() {
+            self.ui.close(now);
+        }
+        self.controls.open_note(note, key);
+    }
+
+    /// What was only meant to be shown is over once it was.
+    fn tidy_notes(&mut self, now: Instant) {
+        for id in self.ui.take_shown() {
+            if self.model.note(id).is_some_and(|n| n.transient) {
+                self.take_note(id, now);
+                self.controls.close_note(id, Reason::Expired);
             }
         }
     }
@@ -519,7 +611,16 @@ impl App {
             self.ui.volume_changed(now);
         }
         self.ui.tick(&self.model, now);
+        self.tidy_notes(now);
         let view = self.ui.view();
+        if self.ui.note() != self.note {
+            self.note = self.ui.note();
+            if view == View::Flash && self.shown == View::Flash {
+                // Another one in the same place.
+                self.shown_at = now;
+                self.let_go();
+            }
+        }
         if view == View::Hidden && self.island.is_none() {
             // They must not outlive it, as when its monitor is unplugged.
             self.scrims.clear();
@@ -585,6 +686,9 @@ impl App {
         if slide == self.slide {
             return;
         }
+        if self.slide == Slide::Inbox {
+            self.model.notes.iter_mut().for_each(|n| n.seen = true);
+        }
         if self.shown == View::Panel && self.scene.dots.is_some() {
             let forward = slide as u8 > self.slide as u8;
             let distance = 5.0 * self.fonts.cell().w as f32;
@@ -613,6 +717,10 @@ impl App {
         }
         if view == View::Bar || view == View::Panel {
             self.controls.refresh_network();
+        }
+        if self.shown == View::Panel && self.slide == Slide::Inbox {
+            // Whoever had the list open has seen it.
+            self.model.notes.iter_mut().for_each(|n| n.seen = true);
         }
         self.shown = view;
         self.let_go();
@@ -877,6 +985,15 @@ impl App {
                 self.ui.launcher.switch(*mode);
                 self.controls.scan(*mode);
             }
+            Action::OpenNote(id) => self.open_note(*id, None, now),
+            Action::Offer(id, at) => self.open_note(*id, Some(*at), now),
+            Action::FocusNote(id) => self.ui.focus(PanelItem::Note(*id)),
+            Action::DismissNote(id) => self.dismiss_note(*id, now),
+            Action::ClearNotes => {
+                for id in self.model.notes.iter().map(|n| n.id).collect::<Vec<_>>() {
+                    self.dismiss_note(id, now);
+                }
+            }
             system => self.controls.perform(system, self.model.dnd == Some(true)),
         }
     }
@@ -904,6 +1021,12 @@ impl App {
             Slide::Sound => &open.sound,
             Slide::Time => &open.time,
             Slide::System => &open.system,
+            Slide::Inbox => {
+                if let Some(id) = self.ui.item(&self.model).and_then(PanelItem::note) {
+                    self.open_note(id, None, now);
+                }
+                return;
+            }
         };
         if !line.trim().is_empty() {
             self.controls.open_tool(line.clone());
@@ -1032,11 +1155,15 @@ impl App {
     fn press(&mut self, button: u32, at: (f64, f64), now: Instant) {
         let (cell, centre, top) = self.place();
         let awake = self.mouse.as_ref().is_some_and(|m| m.awake);
-        if self.shown == View::Hidden || (!awake && now < self.shown_at + SURPRISE) {
+        let changed = self.shown_at.max(self.moved_at);
+        if self.shown == View::Hidden || (!awake && now < changed + SURPRISE) {
             return;
         }
         match button {
-            RIGHT_BUTTON => self.ui.dismiss(now),
+            RIGHT_BUTTON => match self.ui.note() {
+                Some(id) => self.dismiss_note(id, now),
+                None => self.ui.dismiss(now),
+            },
             MIDDLE_BUTTON => {
                 if self.scene.scroll_at(cell, centre, top, at) == Some(Target::Volume) {
                     self.act(Action::ToggleMute);
@@ -1141,6 +1268,13 @@ impl App {
                 // One by one, as larger steps go to round numbers.
                 for _ in 0..minutes.abs() {
                     self.act(Action::TimerStep(minutes.signum()));
+                }
+            }
+            Target::Notes => {
+                let rows = gesture.rows(down, now);
+                if rows != 0 && self.shown == View::Panel {
+                    self.ui.step_item(0, rows, &self.model);
+                    self.rest_pointer();
                 }
             }
             Target::Slides => {
@@ -1286,7 +1420,7 @@ impl App {
             (_, Keysym::Tab) => return self.ui.turn(1, &self.model),
             (_, Keysym::ISO_Left_Tab) => return self.ui.turn(-1, &self.model),
             (Some('q'), _) => return self.ui.close(self.typed_at),
-            (Some(n @ '1'..='4'), _) => Action::Show(Slide::ALL[n as usize - '1' as usize]),
+            (Some(n @ '1'..='5'), _) => Action::Show(Slide::ALL[n as usize - '1' as usize]),
             (Some(' '), _) | (_, Keysym::Return | Keysym::KP_Enter) => return self.toggle(),
             (Some('n'), _) => Action::Next,
             (Some('p'), _) => Action::Previous,
@@ -1297,6 +1431,16 @@ impl App {
             (Some('t'), _) => Action::ToggleTimer,
             // Only where it can be seen, as there is no way back.
             (Some('x'), _) if self.ui.slide() == Slide::Time => Action::StopTimer,
+            (Some('x'), _) if self.ui.slide() == Slide::Inbox => {
+                if fine {
+                    Action::ClearNotes
+                } else {
+                    match self.ui.item(&self.model).and_then(PanelItem::note) {
+                        Some(id) => Action::DismissNote(id),
+                        None => return,
+                    }
+                }
+            }
             (Some('e'), _) => Action::OpenTool,
             _ => return,
         };
@@ -1338,6 +1482,8 @@ impl App {
             Some(PanelItem::Mic) => Action::ToggleMic,
             Some(PanelItem::Layout) => Action::CycleLayout,
             Some(PanelItem::Dnd) => Action::ToggleDnd,
+            Some(PanelItem::Note(id)) => Action::OpenNote(id),
+            Some(PanelItem::NoteAction(id, at)) => Action::Offer(id, at),
         };
         self.act(action);
     }

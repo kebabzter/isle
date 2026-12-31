@@ -44,6 +44,10 @@ pub fn parse(line: &str) -> Option<Command> {
         "mute" => Command::ToggleMute,
         "mic" => Command::ToggleMic,
         "timer" => Command::ToggleTimer,
+        "dnd" => Command::ToggleDnd,
+        "open" => Command::Open,
+        "dismiss" => Command::Dismiss,
+        "clear" => Command::Clear,
         "quit" => Command::Quit,
         _ => return None,
     })

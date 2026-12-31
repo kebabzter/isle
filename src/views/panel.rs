@@ -38,6 +38,7 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
         Slide::Sound => sound(&mut s, focus, model, t),
         Slide::Time => time(&mut s, ui, model, t),
         Slide::System => system(&mut s, focus, model, t),
+        Slide::Inbox => inbox::slide(&mut s, ui, model, t),
     };
     if let Some(flash) = ui.echo() {
         s.note = Some(flash::echo(flash, model, t));
@@ -320,12 +321,6 @@ fn timer(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) {
     if model.timer_left().is_some() {
         word(s, SECOND, TIMER + 1.0, "stop", Action::StopTimer, t);
     }
-}
-
-/// A word that does what it says.
-fn word(s: &mut Scene, col: f32, row: f32, text: &str, action: Action, t: &Theme) {
-    s.text(col, row, text, t.dim);
-    s.click(col - 1.0, row, cells(text) as f32 + 2.0, action);
 }
 
 /// Days before the first of the month in its first week, from Monday.

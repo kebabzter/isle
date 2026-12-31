@@ -72,8 +72,44 @@ pub fn focus_class(program: &str) -> bool {
 /// Go to the window that a process runs in, such as a shell in a terminal.
 pub fn focus_process(pid: u32) -> bool {
     let list = clients().unwrap_or_default();
-    let parents = std::iter::successors(Some(pid), |pid| parent(*pid));
-    window_of(parents, &list).is_some_and(|c| focus_window(&c.address))
+    window_of(ancestry(pid).into_iter(), &list).is_some_and(|c| focus_window(&c.address))
+}
+
+/// A process and those that started it.
+pub fn ancestry(pid: u32) -> Vec<u32> {
+    std::iter::successors(Some(pid), |pid| parent(*pid)).take(32).collect()
+}
+
+/// The window an app sent something from: that of its process, or else the one
+/// used last that goes by one of these names.
+pub fn window_of_app(pids: &[u32], names: &[&str]) -> Option<String> {
+    let list = clients().unwrap_or_default();
+    app_window(pids, names, &list).map(|c| c.address.clone())
+}
+
+fn app_window<'a>(pids: &[u32], names: &[&str], list: &'a [Client]) -> Option<&'a Client> {
+    window_of(pids.iter().copied(), list).or_else(|| {
+        let named = |c: &&Client| names.iter().any(|n| !n.is_empty() && belongs(&c.class, n));
+        list.iter().filter(named).min_by_key(|c| c.focus_history)
+    })
+}
+
+/// Go to an app after one of its notifications was opened, unless it came to
+/// the front by itself.
+pub fn follow_app(pids: &[u32], window: Option<&str>, names: &[&str]) {
+    thread::sleep(Duration::from_millis(250));
+    let list = clients().unwrap_or_default();
+    let ours = |c: &Client| {
+        pids.contains(&(c.pid as u32))
+            || names.iter().any(|n| !n.is_empty() && belongs(&c.class, n))
+    };
+    if list.iter().any(|c| c.focus_history == 0 && ours(c)) {
+        return;
+    }
+    let same = list.iter().find(|c| Some(c.address.as_str()) == window);
+    if let Some(c) = same.or_else(|| app_window(pids, names, &list)) {
+        focus_window(&c.address);
+    }
 }
 
 /// The window of the first of these processes that has any. A process with

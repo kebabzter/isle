@@ -53,6 +53,8 @@ pub enum Target {
     List,
     /// The minutes of the timer.
     Timer,
+    /// The notifications in the inbox.
+    Notes,
 }
 
 /// Scroll events this close together belong to one gesture.

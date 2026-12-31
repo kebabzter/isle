@@ -97,6 +97,11 @@ fn xdg(var: &str, fallback: &str) -> PathBuf {
     .join("isle")
 }
 
+/// Do Not Disturb is on while this file is there.
+pub fn dnd_path() -> PathBuf {
+    xdg("XDG_STATE_HOME", ".local/state").join("dnd")
+}
+
 pub fn history_path() -> PathBuf {
     xdg("XDG_STATE_HOME", ".local/state").join("history.json")
 }

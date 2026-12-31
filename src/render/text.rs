@@ -81,6 +81,47 @@ pub fn fit(s: &str, max: usize) -> String {
     out
 }
 
+/// Break into lines of at most `width` cells, between words where possible. If
+/// there are more than `most` lines, the last one ends in an ellipsis.
+pub fn wrap(s: &str, width: usize, most: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for paragraph in s.lines() {
+        let mut line = String::new();
+        for word in paragraph.split_whitespace() {
+            let room = width.saturating_sub(cells(&line) + 1);
+            if !line.is_empty() && cells(word) <= room {
+                line.push(' ');
+                line.push_str(word);
+                continue;
+            }
+            if !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            // Longer than a line, such as an address.
+            for g in word.graphemes(true) {
+                if cells(&line) + grapheme_cells(g) > width.max(2) {
+                    lines.push(std::mem::take(&mut line));
+                }
+                line.push_str(g);
+            }
+        }
+        if !line.is_empty() {
+            lines.push(line);
+        }
+        if lines.len() > most {
+            break;
+        }
+    }
+    if lines.len() > most {
+        lines.truncate(most);
+        if let Some(last) = lines.last_mut() {
+            let cut = fit(last, width.saturating_sub(1));
+            *last = if cut.ends_with('…') { cut } else { cut + "…" };
+        }
+    }
+    lines
+}
+
 /// Shorten from the left, for paths where the end matters most.
 pub fn fit_left(s: &str, max: usize) -> String {
     if cells(s) <= max {
@@ -211,6 +252,25 @@ mod tests {
         assert_eq!(cells("日本"), 4);
         assert_eq!(cells("e\u{301}"), 1);
         assert_eq!(cells("\u{f028}"), 2);
+    }
+
+    #[test]
+    fn wraps_between_words() {
+        assert_eq!(wrap("one two three", 7, 9), ["one two", "three"]);
+        assert_eq!(wrap("one\ntwo", 7, 9), ["one", "two"]);
+        assert_eq!(wrap("a https://example.org b", 8, 9), ["a", "https://", "example.", "org b"]);
+        assert_eq!(wrap("one two three four", 7, 2), ["one two", "three…"]);
+        assert_eq!(wrap("one two 1234567 x", 7, 3), ["one two", "1234567", "x"]);
+        assert_eq!(wrap("one two 1234567 x", 7, 2), ["one two", "12345…"]);
+        assert_eq!(wrap("日本語日本語", 5, 9), ["日本", "語日", "本語"]);
+        assert_eq!(wrap("", 7, 2), Vec::<String>::new());
+        for width in 1..20 {
+            for most in 1..4 {
+                let lines = wrap("日本語 mixed Текст https://example.org/a/b", width, most);
+                assert!(lines.len() <= most);
+                assert!(lines.iter().all(|l| cells(l) <= width.max(2)), "{width}: {lines:?}");
+            }
+        }
     }
 
     #[test]

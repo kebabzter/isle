@@ -4,6 +4,7 @@ mod gesture;
 mod ipc;
 mod keys;
 mod launch;
+mod notes;
 mod preview;
 mod render;
 mod shell;
@@ -26,7 +27,7 @@ Without a command, isle runs the island. Commands talk to the running one:
   pdf      open or close the PDF launcher
   projects open or close the list of projects, which open in tmux
   panel    open or close the panel where it was last
-  music, sound, time, system
+  music, sound, time, system, inbox
            open the panel at this slide, or close it
   peek     show the bar for a moment
   hold     show the workspaces if no release follows shortly
@@ -36,6 +37,10 @@ Without a command, isle runs the island. Commands talk to the running one:
   mute, mic
            mute or unmute the sound or the microphone
   timer    start the timer, or pause it, or let it go on
+  open     open the notification on screen, or else the inbox
+  dismiss  put away the notification on screen
+  clear    put away all notifications
+  dnd      turn Do Not Disturb on or off
   radius PX
            try another corner radius, 0 is square
   border frame, edge, hairline or none

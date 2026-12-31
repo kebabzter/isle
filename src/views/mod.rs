@@ -2,18 +2,25 @@
 
 mod bar;
 mod flash;
+mod inbox;
 mod launcher;
+mod note;
 mod panel;
 mod workspaces;
 
 use crate::{
-    render::{Rgb, Scene, Theme},
-    state::{Audio, Battery, Model, Net, Slide, Ui, View},
+    gesture::Target,
+    render::{Rgb, Scene, Theme, cells},
+    state::{Action, Audio, Battery, Flash, Model, Net, Slide, Ui, View},
 };
 
 pub fn scene(ui: &Ui, model: &Model, theme: &Theme) -> Scene {
     match (ui.view(), ui.flash()) {
         (View::Hidden, _) => Scene::default(),
+        (View::Flash, Some(Flash::Note { id, .. })) => match model.note(*id) {
+            Some(note) => note::scene(note, ui, theme),
+            None => Scene::default(),
+        },
         (View::Flash, Some(f)) => flash::scene(f, model, theme),
         (View::Workspaces, _) => workspaces::scene(ui, model, theme),
         (View::Bar | View::Flash, _) => bar::scene(ui, model, theme),
@@ -28,7 +35,7 @@ pub fn animates(ui: &Ui, model: &Model) -> bool {
     match ui.view() {
         View::Bar => playing,
         View::Panel => playing && ui.slide() == Slide::Music,
-        View::Flash => ui.flash() == Some(&crate::state::Flash::Track),
+        View::Flash => ui.flash() == Some(&Flash::Track),
         View::Hidden | View::Workspaces | View::Launcher => false,
     }
 }
@@ -93,6 +100,12 @@ fn percent(a: &Audio) -> String {
 fn chip(s: &mut Scene, col: f32, row: f32, name: &str, on: bool, t: &Theme) -> f32 {
     let name = format!(" {name} ");
     if on { s.inverse(col, row, name, t.base, t.bright) } else { s.text(col, row, name, t.dim) }
+}
+
+/// A word that does what it says.
+fn word(s: &mut Scene, col: f32, row: f32, text: &str, action: Action, t: &Theme) {
+    s.text(col, row, text, t.dim);
+    s.click(col - 1.0, row, cells(text) as f32 + 2.0, action);
 }
 
 fn clock(seconds: i64) -> String {
