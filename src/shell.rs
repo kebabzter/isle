@@ -196,6 +196,9 @@ struct Strip {
     layer: LayerSurface,
     viewport: WpViewport,
     mapped: bool,
+    size: (i32, i32),
+    /// Part that lets input through, in island coordinates.
+    hole: Rect,
 }
 
 impl Drop for Strip {
@@ -480,6 +483,9 @@ impl App {
                 self.scene = Scene::default();
             }
         }
+        if let Err(e) = self.cut_scrim() {
+            eprintln!("isle: cannot set the input area: {e:#}");
+        }
     }
 
     fn change_slide(&mut self, now: Instant) {
@@ -540,7 +546,7 @@ impl App {
         layer.set_exclusive_zone(-1);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.commit();
-        Strip { layer, viewport, mapped: false }
+        Strip { layer, viewport, mapped: false, size: (0, 0), hole: Rect::default() }
     }
 
     /// Watch the top edge of every monitor, except below fullscreen windows.
@@ -566,10 +572,8 @@ impl App {
         if self.island.as_ref().is_some_and(|i| i.monitor == self.ui.monitor) {
             return;
         }
-        // Modal views need the scrim below the island, so it goes first.
         self.island = None;
         self.scrim = None;
-        self.sync_modal();
         let screen = self.screens.iter().find(|s| s.name == self.ui.monitor);
         let Some(output) = screen.or(self.screens.first()).map(|s| s.output.clone()) else {
             self.ui.close();
@@ -619,11 +623,6 @@ impl App {
             if let Some(output) = screen.map(|s| s.output.clone()) {
                 let all = Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT;
                 self.scrim = Some(self.strip(&output, (0, 0), all, "isle-scrim"));
-                // A new surface goes on top, so an existing island has to
-                // return above it.
-                if let Some(island) = &self.island {
-                    island.layer.set_layer(Layer::Overlay);
-                }
             }
         } else if !modal {
             self.scrim = None;
@@ -633,6 +632,25 @@ impl App {
             island.layer.set_keyboard_interactivity(interactivity(modal));
             island.layer.commit();
         }
+    }
+
+    /// The scrim may be above the island, so it must not take input there.
+    fn cut_scrim(&mut self) -> Result<()> {
+        let (w, _) = self.size();
+        let (Some(island), Some(scrim)) = (&self.island, &mut self.scrim) else {
+            return Ok(());
+        };
+        if !scrim.mapped || scrim.hole == island.input {
+            return Ok(());
+        }
+        let hole = island.input;
+        let region = Region::new(&self.compositor)?;
+        region.add(0, 0, scrim.size.0, scrim.size.1);
+        region.subtract((scrim.size.0 - w) / 2 + hole.x, hole.y, hole.w, hole.h);
+        scrim.layer.wl_surface().set_input_region(Some(region.wl_region()));
+        scrim.layer.commit();
+        scrim.hole = hole;
+        Ok(())
     }
 
     fn draw(&mut self, now: Instant) -> Result<()> {
@@ -1013,7 +1031,9 @@ impl LayerShellHandler for App {
         if let Some(strip) = edges.chain(self.scrim.as_mut()).find(|s| s.layer == *layer) {
             // One transparent pixel, stretched over the whole surface.
             let (w, h) = configure.new_size;
-            strip.viewport.set_destination(w.max(1) as i32, h.max(1) as i32);
+            strip.size = (w.max(1) as i32, h.max(1) as i32);
+            strip.hole = Rect::default();
+            strip.viewport.set_destination(strip.size.0, strip.size.1);
             if !strip.mapped {
                 strip.mapped = true;
                 let surface = strip.layer.wl_surface();
