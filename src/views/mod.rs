@@ -10,7 +10,7 @@ mod workspaces;
 
 use crate::{
     gesture::Target,
-    render::{Rgb, Scene, Theme, cells},
+    render::{Rgb, Scene, Theme, cells, icons},
     state::{Action, Audio, Battery, Flash, Model, Net, Slide, Ui, View},
 };
 
@@ -40,15 +40,12 @@ pub fn animates(ui: &Ui, model: &Model) -> bool {
     }
 }
 
-const WIFI: [&str; 4] = ["󰤟", "󰤢", "󰤥", "󰤨"];
-const BATTERY: [&str; 5] = ["\u{f244}", "\u{f243}", "\u{f242}", "\u{f241}", "\u{f240}"];
-
 fn net_icon(net: &Net) -> &'static str {
     match net {
-        Net::Offline => "󰤭",
-        Net::Wired => "󰈀",
-        Net::Wifi { strength, .. } => WIFI[(*strength as usize / 25).min(3)],
-        Net::Other(_) => "󰖟",
+        Net::Offline => icons::OFFLINE,
+        Net::Wired => icons::WIRED,
+        Net::Wifi { strength, .. } => icons::WIFI[(*strength as usize / 34).min(2)],
+        Net::Other(_) => icons::GLOBE,
     }
 }
 
@@ -62,12 +59,12 @@ fn net_label(net: &Net) -> &str {
 }
 
 fn battery_icon(b: &Battery) -> &'static str {
-    if b.plugged { "\u{f1e6}" } else { charge_icon(b.percent) }
+    if b.plugged { icons::PLUG } else { charge_icon(b.percent) }
 }
 
 /// The picture closest to the charge.
 fn charge_icon(percent: u8) -> &'static str {
-    BATTERY[((percent as usize + 12) / 25).min(4)]
+    icons::BATTERY[((percent as usize + 12) / 25).min(4)]
 }
 
 fn battery_color(b: &Battery, t: &Theme) -> Rgb {
@@ -76,10 +73,10 @@ fn battery_color(b: &Battery, t: &Theme) -> Rgb {
 
 fn volume_icon(volume: f32, muted: bool) -> &'static str {
     match volume {
-        _ if muted => "󰝟",
-        v if v < 0.34 => "󰕿",
-        v if v < 0.67 => "󰖀",
-        _ => "󰕾",
+        _ if muted => icons::SPEAKER[0],
+        v if v < 0.34 => icons::SPEAKER[1],
+        v if v < 0.67 => icons::SPEAKER[2],
+        _ => icons::SPEAKER[3],
     }
 }
 

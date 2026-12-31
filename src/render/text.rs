@@ -6,7 +6,7 @@ use cosmic_text::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use super::{canvas::Canvas, theme::Rgb};
+use super::{canvas::Canvas, icons, theme::Rgb};
 
 /// Size of one character cell in pixels.
 #[derive(Clone, Copy, Debug)]
@@ -36,11 +36,11 @@ pub struct Fonts {
     cache: HashMap<(Box<str>, bool), Rc<Vec<Image>>>,
 }
 
-/// Nerd Font icons live in the private use areas.
+/// Icons live in the private use areas: those of Nerd Fonts, which programs put
+/// into titles, and those of isle.
 fn is_icon(g: &str) -> bool {
-    g.chars()
-        .next()
-        .is_some_and(|c| matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}'))
+    icons::is_ours(g)
+        || g.starts_with(|c| matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}'))
 }
 
 /// Cells taken by a grapheme. Icons get two so they stay legible.
@@ -141,9 +141,6 @@ pub fn fit_left(s: &str, max: usize) -> String {
     out
 }
 
-/// Icons that take turns in the same place, by loudness.
-const SPEAKERS: [&str; 4] = ["󰝟", "󰕿", "󰖀", "󰕾"];
-
 impl Fonts {
     pub fn new(family: &str, icons: &str, size: f32) -> Self {
         let mut fonts = Fonts {
@@ -159,6 +156,7 @@ impl Fonts {
         let advance = buf.layout_runs().next().and_then(|r| r.glyphs.first().map(|g| g.w));
         buf.set_redraw(false);
         fonts.cell.w = advance.unwrap_or(size * 0.6).round().max(1.0) as i32;
+        fonts.system.db_mut().load_font_data(icons::FONT.to_vec());
         fonts
     }
 
@@ -166,13 +164,21 @@ impl Fonts {
         self.cell
     }
 
+    /// Side of the square that icons are drawn on. In whole pixels, as their
+    /// lines are thin.
+    fn icon_size(&self) -> f32 {
+        (self.size * 1.2).round()
+    }
+
     fn shape(&mut self, g: &str, bold: bool) -> Buffer {
-        let (family, size) = if is_icon(g) {
+        let (family, size) = if icons::is_ours(g) {
+            (icons::FAMILY, self.icon_size())
+        } else if is_icon(g) {
             (self.icons.as_str(), self.size * 1.05)
         } else {
             (self.family.as_str(), self.size)
         };
-        let weight = if bold { Weight::BOLD } else { Weight::NORMAL };
+        let weight = if bold && !icons::is_ours(g) { Weight::BOLD } else { Weight::NORMAL };
         let attrs = Attrs::new().family(Family::Name(family)).weight(weight);
         let mut buf = Buffer::new(&mut self.system, Metrics::new(size, self.cell.h as f32));
         buf.set_text(g, &attrs, Shaping::Advanced, None);
@@ -213,13 +219,23 @@ impl Fonts {
         let left = images.iter().map(|i| i.x).min().unwrap_or(0);
         let right = images.iter().map(|i| i.x + i.w).max().unwrap_or(0);
         if is_icon(g) || right > width + 1 {
-            let shift = if SPEAKERS.contains(&g) {
-                // Only the waves change with the volume, the speaker stays.
-                (self.size / 5.0).round() as i32 - left
+            let shift = if icons::is_ours(g) {
+                // All are drawn on the same square. So what they have in common
+                // stays in place when one turns into another.
+                (width - self.icon_size() as i32) / 2
             } else {
                 (width - (right - left)) / 2 - left
             };
             images.iter_mut().for_each(|i| i.x += shift);
+        }
+        if icons::is_ours(g) {
+            // The middle of the square belongs beside the middle of the digits.
+            let base = buf.layout_runs().next().map_or(0.0, |r| r.line_y.round());
+            let middle = base - self.icon_size() * icons::MIDDLE;
+            let digit =
+                self.glyph("0", false).first().map_or(middle, |d| d.y as f32 + d.h as f32 / 2.0);
+            let shift = (digit - middle).round() as i32;
+            images.iter_mut().for_each(|i| i.y += shift);
         }
         let images = Rc::new(images);
         self.cache.insert(key, images.clone());
@@ -252,6 +268,8 @@ mod tests {
         assert_eq!(cells("日本"), 4);
         assert_eq!(cells("e\u{301}"), 1);
         assert_eq!(cells("\u{f028}"), 2);
+        assert_eq!(cells(icons::BELL), 2);
+        assert!(icons::is_ours(icons::CROSS) && !icons::is_ours("\u{10001c}"));
     }
 
     #[test]
@@ -284,6 +302,55 @@ mod tests {
         for n in 1..12 {
             assert!(cells(&fit("日本語 mixed Текст", n)) <= n);
             assert!(cells(&fit_left("日本語 mixed Текст", n)) <= n);
+        }
+    }
+
+    #[test]
+    fn every_icon_is_drawn_inside_its_cells() {
+        for size in [8.0, 15.0, 22.0, 40.0] {
+            let mut fonts = Fonts::new("no such font", "no such font", size);
+            let (width, height) = (fonts.cell.w * 2, fonts.cell.h);
+            let mut seen = Vec::new();
+            for c in icons::ALL {
+                let images = fonts.glyph(&c.to_string(), false);
+                assert_eq!(images.len(), 1, "{c:?} at {size}");
+                let i = &images[0];
+                assert!(i.data.iter().any(|a| *a > 100), "{c:?} at {size} is empty");
+                assert!(i.x >= -1 && i.x + i.w <= width + 1, "{c:?} at {size}");
+                assert!(i.y >= 0 && i.y + i.h <= height, "{c:?} at {size}");
+                assert!(!seen.contains(&i.data), "{c:?} at {size} is there twice");
+                seen.push(i.data.clone());
+            }
+        }
+    }
+
+    /// Left and right edge, and top and bottom edge.
+    fn ink(fonts: &mut Fonts, g: &str) -> (i32, i32, i32, i32) {
+        let i = &fonts.glyph(g, false)[0];
+        (i.x, i.x + i.w, i.y, i.y + i.h)
+    }
+
+    #[test]
+    fn icons_that_take_turns_share_a_place() {
+        for size in [12.0, 15.0, 22.0, 40.0] {
+            let mut fonts = Fonts::new("no such font", "no such font", size);
+            let twice = icons::WIFI.map(|g| ink(&mut fonts, g)).map(|(l, r, ..)| l + r);
+            assert!(twice.iter().all(|m| (m - twice[2]).abs() <= 2), "{twice:?} at {size}");
+            let left = icons::SPEAKER.map(|g| ink(&mut fonts, g).0);
+            assert!(left.iter().all(|l| *l == left[0]), "{left:?} at {size}");
+            assert_eq!(ink(&mut fonts, icons::BELL).0, ink(&mut fonts, icons::BELL_OFF).0);
+        }
+    }
+
+    #[test]
+    fn icons_sit_beside_the_middle_of_the_digits() {
+        for size in [12.0, 15.0, 22.0, 40.0] {
+            let mut fonts = Fonts::new("no such font", "no such font", size);
+            let (.., top, bottom) = ink(&mut fonts, "0");
+            for g in [icons::BATTERY[0], icons::PAUSE, icons::GLOBE] {
+                let (.., t, b) = ink(&mut fonts, g);
+                assert!((t + b - top - bottom).abs() <= 2, "{g:?} at {size}");
+            }
         }
     }
 }

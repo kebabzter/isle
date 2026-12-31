@@ -48,10 +48,10 @@ fn with_track(ui: &Ui, model: &Model, t: &Theme, track: usize) -> Scene {
 
     let timer = match &model.timer {
         Some(Timer::Running(_)) => {
-            Some((format!("󰔛 {}", clock(model.timer_left().unwrap_or(0))), t.bright))
+            Some((format!("{} {}", icons::TIMER, clock(model.timer_left().unwrap_or(0))), t.bright))
         }
-        Some(Timer::Paused(left)) => Some((format!("󰏤 {}", clock(*left)), t.dim)),
-        Some(Timer::Done) => Some(("󰔛 time's up".into(), t.clay)),
+        Some(Timer::Paused(left)) => Some((format!("{} {}", icons::PAUSE, clock(*left)), t.dim)),
+        Some(Timer::Done) => Some((format!("{} time's up", icons::TIMER), t.clay)),
         None => None,
     };
     if let Some((text, color)) = timer {
@@ -126,8 +126,8 @@ fn status(
     let unseen = model.unseen();
     let count = (unseen > 0).then(|| unseen.to_string());
     let bell = match (model.dnd, &count) {
-        (Some(true), _) => Some(("󰂛", t.clay)),
-        (_, Some(_)) => Some(("󰂚", t.plum)),
+        (Some(true), _) => Some((icons::BELL_OFF, t.clay)),
+        (_, Some(_)) => Some((icons::BELL, t.plum)),
         _ => None,
     };
     let start = match bell {

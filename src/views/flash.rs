@@ -24,11 +24,11 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
         }
         Flash::Output => {
             title("out", t.aqua);
-            line(&mut s, "󰓃", &fit_left(&output(model), 32), t.aqua, t);
+            line(&mut s, icons::OUTPUT, &fit_left(&output(model), 32), t.aqua, t);
         }
         Flash::Mic(muted) => {
             let (icon, text, color) =
-                if *muted { ("󰍭", "off", t.dim) } else { ("󰍬", "on", t.aqua) };
+                if *muted { (icons::MIC_OFF, "off", t.dim) } else { (icons::MIC, "on", t.aqua) };
             title("mic", color);
             line(&mut s, icon, text, color, t);
         }
@@ -44,14 +44,14 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
         }
         Flash::Dnd(on) => {
             let (icon, text, color) =
-                if *on { ("󰂛", "on", t.clay) } else { ("󰂚", "off", t.dim) };
+                if *on { (icons::BELL_OFF, "on", t.clay) } else { (icons::BELL, "off", t.dim) };
             title("dnd", color);
             line(&mut s, icon, text, color, t);
         }
         Flash::Power { plugged, percent } => {
             title("battery", t.yellow);
             let text = format!("{} {percent}%", if *plugged { "plugged in" } else { "unplugged" });
-            let icon = if *plugged { "\u{f1e6}" } else { charge_icon(*percent) };
+            let icon = if *plugged { icons::PLUG } else { charge_icon(*percent) };
             line(&mut s, icon, &text, t.yellow, t);
         }
         Flash::BatteryLow(percent) => {
@@ -82,24 +82,31 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
         Flash::Timer => {
             title("timer", t.bright);
             let paused = matches!(model.timer, Some(Timer::Paused(_)));
-            let (icon, color) = if paused { ("󰏤", t.dim) } else { ("󰔛", t.bright) };
+            let (icon, color) =
+                if paused { (icons::PAUSE, t.dim) } else { (icons::TIMER, t.bright) };
             line(&mut s, icon, &clock(model.timer_left().unwrap_or(0)), color, t);
         }
         Flash::Urgent { app, workspace, more } => {
             title(&format!("workspace {}", fit(workspace, 12)), t.clay);
-            line(&mut s, "󰂞", &format!("{}{}", fit(app, 24), others(*more)), t.clay, t);
+            line(
+                &mut s,
+                icons::BELL_RINGS,
+                &format!("{}{}", fit(app, 24), others(*more)),
+                t.clay,
+                t,
+            );
         }
         Flash::TimerDone => {
             title("timer", t.clay);
             s.frame = Some(t.clay);
-            line(&mut s, "󰔛", "time's up, take a break", t.clay, t);
+            line(&mut s, icons::TIMER, "time's up, take a break", t.clay, t);
         }
         // It has a view of its own.
         Flash::Note { .. } => {}
         Flash::Failed(why) => {
             title("error", t.red);
             s.frame = Some(t.red);
-            line(&mut s, "󰅖", &fit(why, 60), t.red, t);
+            line(&mut s, icons::CROSS, &fit(why, 60), t.red, t);
         }
     }
     // The frame needs a cell on either side of the title.

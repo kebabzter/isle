@@ -82,8 +82,12 @@ fn music(s: &mut Scene, model: &Model, t: &Theme) -> f32 {
     }
 
     let row = 3.6;
-    let toggle = if p.playing { "󰏤" } else { "󰐊" };
-    let buttons = [("󰒮", Action::Previous), (toggle, Action::PlayPause), ("󰒭", Action::Next)];
+    let toggle = if p.playing { icons::PAUSE } else { icons::PLAY };
+    let buttons = [
+        (icons::BACK, Action::Previous),
+        (toggle, Action::PlayPause),
+        (icons::FORWARD, Action::Next),
+    ];
     for (i, (icon, action)) in buttons.into_iter().enumerate() {
         // Icons are two cells wide.
         let col = WIDTH as f32 / 2.0 - 7.0 + i as f32 * 6.0;
@@ -272,7 +276,13 @@ fn time(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
     let lower = |d: Date, format: &str| d.strftime(format).to_string().to_lowercase();
 
     let text = model.now.strftime("%H:%M").to_string();
-    s.ops.push(Op::Big { col: 0.0, row: 0.13, text, span: CALENDAR as u16 - 2, color: t.bright });
+    s.ops.push(Op::Matrix {
+        col: 0.0,
+        row: 0.13,
+        text,
+        span: CALENDAR as u16 - 2,
+        color: t.bright,
+    });
     s.bold(0.0, 1.5, lower(today, "%A"), t.plum);
     s.text(0.0, 2.5, lower(today, "%-d %b"), t.plum);
 
@@ -339,10 +349,10 @@ fn timer(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) {
     }
     let left = clock(model.timer_left().unwrap_or(ui.minutes as i64 * 60));
     let (icon, text, color, first) = match &model.timer {
-        Some(Timer::Running(_)) => ("󰔛", left, t.bright, "pause"),
-        Some(Timer::Paused(_)) => ("󰏤", left, t.text, "resume"),
-        Some(Timer::Done) => ("󰔛", "time's up".into(), t.clay, "start"),
-        None => ("󰔛", left, if focus { t.text } else { t.dim }, "start"),
+        Some(Timer::Running(_)) => (icons::TIMER, left, t.bright, "pause"),
+        Some(Timer::Paused(_)) => (icons::PAUSE, left, t.text, "resume"),
+        Some(Timer::Done) => (icons::TIMER, "time's up".into(), t.clay, "start"),
+        None => (icons::TIMER, left, if focus { t.text } else { t.dim }, "start"),
     };
     s.text(0.0, TIMER, icon, color);
     s.text(3.0, TIMER, text, color);

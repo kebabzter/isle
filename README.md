@@ -21,7 +21,7 @@ Parts without a source are left out: no battery means no battery glyph.
 
 ## Install
 
-You need Rust, `libpulse`, `libxkbcommon` and a Nerd Font (CaskaydiaCove by default).
+You need Rust, `libpulse`, `libxkbcommon` and a monospace font (CaskaydiaCove by default). The icons are built in.
 
 ```sh
 cargo build --release
@@ -179,7 +179,7 @@ With Do Not Disturb, notifications go to the inbox without appearing, apart from
 
 ```toml
 font = "CaskaydiaCove Nerd Font Mono"
-icon_font = "CaskaydiaCove Nerd Font"
+icon_font = "CaskaydiaCove Nerd Font"  # for icons in titles of windows and projects
 font_size = 15.0
 radius = 14.0          # 0 is square
 # border = "hairline"  # or edge, frame, none. By default hairline if round, frame if square
@@ -235,3 +235,5 @@ isle render all --out /tmp/isle   # every view with sample data, as PNG
 ```
 
 Sources in `src/sources` send events to the model in `src/state.rs`. Views in `src/views` are pure functions from the model to a list of drawing operations, so they can be rendered without Wayland. `src/shell.rs` owns the surfaces, input and animation.
+
+The icons are the bold ones of [Phosphor](https://phosphoricons.com) (MIT, `assets/LICENSE-phosphor`). To add one, put its name into `assets/icons.py`, run that, and add it to `src/render/icons.rs` in the same place.

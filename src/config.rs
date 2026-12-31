@@ -10,7 +10,8 @@ use crate::render::{Theme, scene::Border};
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub font: String,
-    /// Font for icons. The non-Mono variant draws them at a readable size.
+    /// Font for icons that programs put into titles. Those of isle itself are
+    /// built in. The non-Mono variant draws them at a readable size.
     pub icon_font: String,
     pub font_size: f32,
     /// Corner radius of the frame. 0 is square.
