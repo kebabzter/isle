@@ -1,5 +1,5 @@
 diff --git a/.config/hypr/hyprland.lua b/.config/hypr/hyprland.lua
-index 1f148ba..7c05a9f 100644
+index 1f148ba..39ea97c 100644
 --- a/.config/hypr/hyprland.lua
 +++ b/.config/hypr/hyprland.lua
 @@ -62,7 +62,8 @@ hl.monitor({
@@ -21,7 +21,7 @@ index 1f148ba..7c05a9f 100644
    hl.exec_cmd("pactl load-module module-combine-sink sink_name=combined_audio sink_properties=device.description=\"Simultaneous_Output\"")
  end)
  
-@@ -312,18 +313,36 @@ hl.bind(mainMod .. " + L", hl.dsp.focus({ direction = "right" }))
+@@ -312,18 +313,38 @@ hl.bind(mainMod .. " + L", hl.dsp.focus({ direction = "right" }))
  hl.bind(mainMod .. " + K",    hl.dsp.focus({ direction = "up" }))
  hl.bind(mainMod .. " + J",  hl.dsp.focus({ direction = "down" }))
  
@@ -44,6 +44,8 @@ index 1f148ba..7c05a9f 100644
 +hl.bind(mainMod .. "+ SHIFT + P", hl.dsp.exec_cmd(isle .. " pdf"))
 +-- Projects, each in its tmux session
 +hl.bind(mainMod .. " + G", hl.dsp.exec_cmd(isle .. " projects"))
++-- What was copied lately
++hl.bind(mainMod .. " + SHIFT + V", hl.dsp.exec_cmd(isle .. " clipboard"))
 +
 +-- Island
 +hl.bind(mainMod .. " + I", hl.dsp.exec_cmd(isle .. " panel")) -- where it was last
@@ -63,7 +65,7 @@ index 1f148ba..7c05a9f 100644
  
  hl.bind(mainMod .. " + ALT + R", hl.dsp.exec_cmd('hyprctl keyword monitor "HDMI-A-1,1920x1080@119.88Hz,auto,1"'))
  
-@@ -367,8 +386,11 @@ hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(),   { mouse = true })
+@@ -367,12 +388,17 @@ hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(),   { mouse = true })
  hl.bind(mainMod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
  
  -- Laptop multimedia keys for volume and LCD brightness
@@ -76,8 +78,16 @@ index 1f148ba..7c05a9f 100644
 +hl.bind("SHIFT + XF86AudioLowerVolume", hl.dsp.exec_cmd(isle .. " vol -1"), { locked = true, repeating = true })
  hl.bind("XF86AudioMute",        hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"),     { locked = true, repeating = true })
  hl.bind("XF86AudioMicMute",     hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"),   { locked = true, repeating = true })
- hl.bind("XF86MonBrightnessUp",  hl.dsp.exec_cmd("brightnessctl -e4 -n2 set 5%+"),                  { locked = true, repeating = true })
-@@ -428,6 +450,13 @@ hl.window_rule({
+-hl.bind("XF86MonBrightnessUp",  hl.dsp.exec_cmd("brightnessctl -e4 -n2 set 5%+"),                  { locked = true, repeating = true })
+-hl.bind("XF86MonBrightnessDown",hl.dsp.exec_cmd("brightnessctl -e4 -n2 set 5%-"),                  { locked = true, repeating = true })
++hl.bind("XF86MonBrightnessUp",  hl.dsp.exec_cmd(isle .. " light +5 || brightnessctl -e4 -n2 set 5%+"), { locked = true, repeating = true })
++hl.bind("XF86MonBrightnessDown",hl.dsp.exec_cmd(isle .. " light -5 || brightnessctl -e4 -n2 set 5%-"), { locked = true, repeating = true })
++hl.bind("SHIFT + XF86MonBrightnessUp",   hl.dsp.exec_cmd(isle .. " light +1"), { locked = true, repeating = true })
++hl.bind("SHIFT + XF86MonBrightnessDown", hl.dsp.exec_cmd(isle .. " light -1"), { locked = true, repeating = true })
+ 
+ -- Requires playerctl
+ hl.bind("XF86AudioNext",  hl.dsp.exec_cmd("playerctl next"),       { locked = true })
+@@ -428,6 +454,13 @@ hl.window_rule({
      no_focus = true,
  })
  

@@ -158,7 +158,8 @@ fn system(s: &mut Scene, focus: Option<PanelItem>, model: &Model, t: &Theme) -> 
     }
     let settings = layouts.is_some() || model.dnd.is_some();
     if model.net.is_none() && model.battery.is_none() {
-        return 1.0;
+        let top = if settings { 1.4 } else { 0.0 };
+        return devices(s, top, focus, model, t).max(1.0);
     }
 
     // A lone reading gets the full width.
@@ -188,7 +189,26 @@ fn system(s: &mut Scene, focus: Option<PanelItem>, model: &Model, t: &Theme) -> 
         s.text(tile.0 as f32 + 3.0, row, format!("{}%", b.percent), t.text);
         right(s, tile.1, row, &time_left(b), t.dim);
     }
-    row + 1.0
+    devices(s, row + 1.4, focus, model, t).max(row + 1.0)
+}
+
+/// Paired Bluetooth devices from this row on. Returns where they end.
+fn devices(s: &mut Scene, top: f32, focus: Option<PanelItem>, model: &Model, t: &Theme) -> f32 {
+    let mut row = top;
+    for (at, device) in model.devices.iter().enumerate() {
+        let item = PanelItem::Device(at);
+        s.item(-1.0, WIDTH as f32 + 1.0, row, item, Some(Action::ToggleDevice(at)));
+        label(s, 0.0, row, &fit(&device.name, 22), focus == Some(item), t);
+        match device.busy {
+            true => right(s, WIDTH, row, "..", t.dim),
+            false => switch(s, WIDTH, row, device.connected, t.blue, t),
+        }
+        if let Some(percent) = device.battery.filter(|_| device.connected) {
+            right(s, WIDTH - 5, row, &format!("{percent}%"), t.text);
+        }
+        row += 1.0;
+    }
+    if model.devices.is_empty() { 0.0 } else { row }
 }
 
 /// Time until the battery is empty, or full when plugged in.

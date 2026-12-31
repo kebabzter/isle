@@ -52,7 +52,7 @@ use crate::{
     config::{Config, history_path},
     gesture::{Drag, Gesture, Scroll, Target},
     ipc, keys,
-    launch::{self, History, Launcher, Target as Launch},
+    launch::{self, Clips, History, Launcher, Mode, Target as Launch},
     notes::Note,
     render::{
         Canvas, Fonts, Frame, Rect, Scene,
@@ -60,7 +60,7 @@ use crate::{
         text::Cell,
     },
     sources::{Controls, Reason},
-    state::{Action, Command, Event, Flash, Model, PanelItem, Slide, Timer, Ui, View},
+    state::{Action, Clip, Command, Event, Flash, Model, PanelItem, Slide, Timer, Ui, View},
     views,
 };
 
@@ -278,6 +278,7 @@ struct App {
     controls: Controls,
     model: Model,
     ui: Ui,
+    clips: Clips,
 
     screens: Vec<Screen>,
     /// Catch clicks next to an open launcher or panel, one per monitor.
@@ -361,6 +362,7 @@ pub fn run(config: Config, problem: Option<String>) -> Result<()> {
         controls: Controls::start(tx, &config)?,
         model: Model::new(now.datetime(), now.timestamp().as_second()),
         ui: Ui::new(Launcher::new(History::load(history_path()))),
+        clips: Clips::default(),
         config,
         screens: Vec::new(),
         scrims: Vec::new(),
@@ -420,6 +422,12 @@ impl App {
                 // the answer to the key.
                 self.ui.show_flash(Flash::Volume, &self.model, now);
             }
+            Event::Command(Command::Light(by)) => {
+                self.controls.step_light(by);
+                if let Some(light) = self.model.brightness {
+                    self.ui.show_flash(Flash::Brightness(light), &self.model, now);
+                }
+            }
             Event::Command(Command::ToggleMute) => self.act(Action::ToggleMute),
             Event::Command(Command::ToggleMic) => self.act(Action::ToggleMic),
             Event::Command(Command::ToggleTimer) => self.act(Action::ToggleTimer),
@@ -444,11 +452,22 @@ impl App {
                 self.ui.launcher.set_now(self.model.unix);
                 self.ui.command(command, &self.model, now);
                 if let Command::Launch(mode) = command {
-                    self.controls.scan(mode);
+                    self.scan(mode);
                 }
                 self.typed_at = now;
             }
             Event::Entries(mode, entries) => self.ui.launcher.set_entries(mode, entries),
+            Event::Clip(clip) => {
+                self.touch_clock(now);
+                match clip {
+                    Clip::Text(text) => self.clips.add(text, self.model.unix),
+                    Clip::Other => self.clips.pass(),
+                    Clip::Blank => self.clips.blank(),
+                }
+                if self.ui.view() == View::Launcher {
+                    self.scan(Mode::Clipboard);
+                }
+            }
             event => {
                 self.model.instant = now;
                 let hypr = matches!(event, Event::Hypr(_));
@@ -1004,11 +1023,20 @@ impl App {
             Action::OpenTool => self.open_tool(now),
             Action::Pick(at) => {
                 self.ui.launcher.select(*at);
-                self.launch(now);
+                self.launch(self.modifiers.shift, now);
             }
             Action::SwitchMode(mode) => {
                 self.ui.launcher.switch(*mode);
-                self.controls.scan(*mode);
+                self.scan(*mode);
+            }
+            Action::ToggleDevice(at) => {
+                let device = self.model.devices.get_mut(*at).filter(|d| !d.busy);
+                if let Some(device) = device {
+                    device.busy = true;
+                    let device = device.clone();
+                    let on = !device.connected;
+                    self.controls.connect(device, on);
+                }
             }
             Action::OpenNote(id) => self.open_note(*id, None, now),
             Action::Offer(id, at) => self.open_note(*id, Some(*at), now),
@@ -1023,18 +1051,53 @@ impl App {
         }
     }
 
-    fn launch(&mut self, now: Instant) {
+    /// Bring the list for the launcher up to date.
+    fn scan(&mut self, mode: Mode) {
+        match mode {
+            Mode::Clipboard => {
+                let entries = self.clips.entries(self.model.unix);
+                self.ui.launcher.set_entries(mode, entries);
+            }
+            _ => self.controls.scan(mode),
+        }
+    }
+
+    /// Open what is selected. An app that is open already comes to the front,
+    /// unless another window of it is wanted.
+    fn launch(&mut self, another: bool, now: Instant) {
         let Some(entry) = self.ui.launcher.selected().cloned() else {
             return;
         };
-        self.ui.close(now);
-        if let Launch::Project(dir) = entry.target {
-            self.ui.launcher.record(&entry.key);
-            return self.controls.enter_project(dir);
+        if !self.ui.launcher.confirm(now) {
+            return;
         }
-        match launch::run(&entry, &self.config) {
-            Ok(()) => self.ui.launcher.record(&entry.key),
-            Err(e) => self.fail(format!("{e:#}"), now),
+        self.ui.close(now);
+        // What was copied is nobody's business, and windows do not last.
+        if !matches!(entry.target, Launch::Copy(_) | Launch::Window) {
+            self.ui.launcher.record(&entry.key);
+        }
+        let result = match entry.target {
+            Launch::Project(dir) => return self.controls.enter_project(dir),
+            Launch::Hyprland(requests) => return self.controls.ask_hyprland(requests),
+            Launch::Copy(text) => {
+                self.clips.add(text.clone(), self.model.unix);
+                self.controls.copy(text)
+            }
+            _ if entry.window.is_some() && !another => return self.controls.go_to(entry),
+            Launch::Window => return self.controls.go_to(entry),
+            _ => launch::run(&entry, &self.config),
+        };
+        if let Err(e) = result {
+            self.fail(format!("{e:#}"), now);
+        }
+    }
+
+    /// Take the selected text out of the list of what was copied.
+    fn forget_clip(&mut self) {
+        if self.ui.launcher.mode() == Mode::Clipboard
+            && let Some(entry) = self.ui.launcher.remove()
+        {
+            self.clips.remove(&entry.key);
         }
     }
 
@@ -1373,7 +1436,8 @@ impl App {
                 Some('w') => return l.delete_word(),
                 Some('h') => return l.backspace(),
                 Some('c' | 'g' | '[') => return self.ui.close(now),
-                Some('m') if !repeated => return self.launch(now),
+                Some('m') if !repeated => return self.launch(self.modifiers.shift, now),
+                Some('x') => return self.forget_clip(),
                 _ if event.keysym == Keysym::BackSpace => return l.delete_word(),
                 // Ctrl may still be down from the key before.
                 _ => {}
@@ -1386,7 +1450,10 @@ impl App {
             Keysym::Page_Up => l.step_page(-1),
             Keysym::BackSpace => l.backspace(),
             Keysym::Escape => self.ui.close(now),
-            Keysym::Return | Keysym::KP_Enter if !repeated => self.launch(now),
+            Keysym::Delete => self.forget_clip(),
+            Keysym::Return | Keysym::KP_Enter if !repeated => {
+                self.launch(self.modifiers.shift, now);
+            }
             Keysym::Tab | Keysym::ISO_Left_Tab if !repeated => {
                 let back = event.keysym == Keysym::ISO_Left_Tab;
                 let mode = l.mode().turn(if back { -1 } else { 1 });
@@ -1507,6 +1574,7 @@ impl App {
             Some(PanelItem::Mic) => Action::ToggleMic,
             Some(PanelItem::Layout) => Action::CycleLayout,
             Some(PanelItem::Dnd) => Action::ToggleDnd,
+            Some(PanelItem::Device(at)) => Action::ToggleDevice(at),
             Some(PanelItem::Note(id)) => Action::OpenNote(id),
             Some(PanelItem::NoteAction(id, at)) => Action::Offer(id, at),
         };

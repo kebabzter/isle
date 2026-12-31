@@ -15,6 +15,7 @@ use serde::Deserialize;
 use super::{Tx, watch};
 use crate::{
     ipc,
+    launch::{Window, belongs},
     state::{Call, Command, Event, Hypr, Monitor, Workspace},
 };
 
@@ -33,18 +34,21 @@ fn request(command: &str) -> Result<String> {
     Ok(reply)
 }
 
-/// Ask Hyprland for something without waiting for it.
-fn send(commands: Vec<String>) {
-    thread::spawn(move || {
-        // The first form that works wins.
-        for command in &commands {
-            match request(command) {
-                Ok(reply) if reply.trim() == "ok" => return,
-                Ok(reply) => eprintln!("isle: hyprland: {command}: {}", reply.trim()),
-                Err(e) => eprintln!("isle: hyprland: {e:#}"),
-            }
+/// Ask Hyprland for something. The first form that works wins.
+pub fn ask(commands: &[String]) -> Result<()> {
+    for command in commands {
+        match request(command) {
+            Ok(reply) if reply.trim() == "ok" => return Ok(()),
+            Ok(reply) => eprintln!("isle: hyprland: {command}: {}", reply.trim()),
+            Err(e) => eprintln!("isle: hyprland: {e:#}"),
         }
-    });
+    }
+    bail!("Hyprland did not do that")
+}
+
+/// The same, without waiting for it.
+fn send(commands: Vec<String>) {
+    thread::spawn(move || ask(&commands));
 }
 
 pub fn focus_workspace(name: &str) {
@@ -92,7 +96,7 @@ fn app_window<'a>(pids: &[u32], names: &[&str], list: &'a [Client]) -> Option<&'
     let latest = |of: &dyn Fn(&Client) -> bool| {
         list.iter().filter(|c| of(c)).min_by_key(|c| c.focus_history)
     };
-    let named = |c: &Client| names.iter().any(|n| !n.is_empty() && belongs(&c.class, n));
+    let named = |c: &Client| names.iter().any(|n| belongs(&c.class, n));
     // The nearest process with a window, as further up there may be the terminal
     // that the app was started from.
     pids.iter().find_map(|pid| latest(&|c| c.pid == *pid as i64)).or_else(|| latest(&named))
@@ -137,6 +141,27 @@ fn window_of(pids: impl Iterator<Item = u32>, list: &[Client]) -> Option<&Client
     windows.next().filter(|_| windows.next().is_none())
 }
 
+/// All open windows, the one used last first.
+pub fn windows() -> Vec<Window> {
+    let mut list = clients().unwrap_or_default();
+    list.sort_by_key(|c| c.focus_history);
+    let convert = |c: Client| Window {
+        place: match c.workspace.name.strip_prefix(SPECIAL) {
+            Some(_) => format!("{} on the scratchpad", short(&c.class)),
+            None => format!("{} on {}", short(&c.class), c.workspace.name),
+        },
+        address: c.address,
+        class: c.class,
+        title: c.title,
+    };
+    list.into_iter().filter(|c| c.mapped).map(convert).collect()
+}
+
+/// What Hyprland says about the monitors.
+pub fn monitors() -> String {
+    request("j/monitors").unwrap_or_default()
+}
+
 fn clients() -> Result<Vec<Client>> {
     serde_json::from_str(&request("j/clients")?).context("clients")
 }
@@ -148,21 +173,13 @@ fn parent(pid: u32) -> Option<u32> {
     (parent > 1).then_some(parent)
 }
 
-/// `org.pulseaudio.pavucontrol` belongs to `pavucontrol`, and
-/// `org.gnome.Calendar` to `gnome-calendar`.
-fn belongs(class: &str, program: &str) -> bool {
-    let plain = |name: &str| name.to_lowercase().replace('-', ".");
-    let (class, program) = (plain(class), plain(program));
-    class == program || class.ends_with(&format!(".{program}"))
-}
-
 /// The address of the window with the keyboard. Empty on an empty workspace.
 fn active_window() -> String {
     let active = request("j/activewindow").unwrap_or_default();
-    serde_json::from_str(&active).map_or(String::new(), |w: Window| w.address)
+    serde_json::from_str(&active).map_or(String::new(), |w: ActiveWindow| w.address)
 }
 
-fn focus_window(address: &str) -> bool {
+pub fn focus_window(address: &str) -> bool {
     // Hyprland refuses while the panel still has the keyboard, which it gives
     // back at about the same time. So ask until it worked.
     for _ in 0..20 {
@@ -299,7 +316,7 @@ struct RawWorkspace {
 }
 
 #[derive(Deserialize)]
-struct Window {
+struct ActiveWindow {
     #[serde(default)]
     address: String,
 }
@@ -316,9 +333,17 @@ struct Client {
     workspace: Active,
     #[serde(default)]
     class: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default = "yes")]
+    mapped: bool,
     /// 1 is maximized, which leaves room for bars. 2 is truly fullscreen.
     #[serde(default)]
     fullscreen: i32,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Deserialize, Default, PartialEq)]
@@ -535,6 +560,8 @@ mod tests {
             focus_history: 0,
             workspace: Active::default(),
             class: String::new(),
+            title: String::new(),
+            mapped: true,
             fullscreen: 0,
         };
         let list = [client(7, "a"), client(8, "b"), client(8, "c")];

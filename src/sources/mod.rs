@@ -1,6 +1,8 @@
 //! Threads that watch the system and report to the main loop.
 
 mod audio;
+mod bluetooth;
+mod clipboard;
 mod dnd;
 mod hyprland;
 mod mpris;
@@ -11,7 +13,7 @@ mod timer;
 
 use std::{
     path::PathBuf,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -21,9 +23,9 @@ use calloop::channel::Sender;
 
 use crate::{
     config::{Config, dnd_path},
-    launch::{self, Mode},
+    launch::{self, Entry, Mode, Target},
     notes::Note,
-    state::{Action, Event, Timer},
+    state::{Action, Device, Event, Timer},
 };
 pub use notify::Reason;
 
@@ -65,6 +67,7 @@ fn call_bus() -> Result<zbus::blocking::Connection> {
 pub struct Controls {
     audio: audio::Handle,
     notes: notify::Handle,
+    clipboard: clipboard::Handle,
     bus: mpsc::Sender<BusCall>,
     tx: Tx,
     config: Config,
@@ -76,12 +79,16 @@ enum BusCall {
     Seek(String, Duration),
     SetDnd(bool),
     ReadNetwork,
+    /// By this many percent.
+    Light(i32),
 }
 
 impl Controls {
     pub fn start(tx: Tx, config: &Config) -> Result<Controls> {
         hyprland::start(tx.clone());
         network::start(tx.clone());
+        bluetooth::start(tx.clone());
+        let clipboard = clipboard::start(tx.clone());
         dnd::start(tx.clone());
         let notes = notify::start(tx.clone(), dnd_path())?;
         mpris::start(tx.clone(), config.players.clone());
@@ -98,23 +105,39 @@ impl Controls {
                     BusCall::Seek(id, to) => mpris::seek(&players, &id, to),
                     BusCall::SetDnd(on) => dnd::set(on),
                     BusCall::ReadNetwork => network::report(&net),
+                    BusCall::Light(by) => {
+                        let event = power::step_light(by)
+                            .map_or_else(|e| Event::Failed(format!("{e:#}")), Event::Brightness);
+                        net.send(event).map_err(Into::into)
+                    }
                 };
                 if let Err(e) = result {
                     eprintln!("isle: {e:#}");
                 }
             }
         })?;
-        let controls = Controls { audio, notes, bus, tx, config: config.clone() };
+        let controls = Controls { audio, notes, clipboard, bus, tx, config: config.clone() };
         Mode::ALL.into_iter().for_each(|mode| controls.scan(mode));
         Ok(controls)
     }
 
     /// Look for apps, PDFs or projects again in the background.
     pub fn scan(&self, mode: Mode) {
+        if mode == Mode::Clipboard {
+            // It tells by itself.
+            return;
+        }
         let (tx, config) = (self.tx.clone(), self.config.clone());
         thread::spawn(move || {
             let entries = match mode {
-                Mode::Apps => launch::scan_apps(),
+                Mode::Apps => {
+                    let mut all = launch::scan_apps();
+                    launch::add_windows(&mut all, hyprland::windows());
+                    all.extend(launch::commands(&config.commands));
+                    all.extend(launch::modes(&hyprland::monitors()));
+                    all
+                }
+                Mode::Clipboard => return,
                 Mode::Pdf => launch::scan_pdfs(&config.pdf_dirs, &config.home),
                 Mode::Projects => launch::scan_projects(&config.project_dirs, &config.home),
             };
@@ -129,6 +152,38 @@ impl Controls {
             if let Err(e) = what(&config) {
                 let _ = tx.send(Event::Failed(format!("{e:#}")));
             }
+        });
+    }
+
+    /// Go to the window of an entry. If it has none any more, start it.
+    pub fn go_to(&self, entry: Entry) {
+        self.attempt(move |config| match &entry.window {
+            Some(address) if hyprland::focus_window(address) => Ok(()),
+            _ if entry.target == Target::Window => bail!("that window is gone"),
+            _ => launch::run(&entry, config),
+        });
+    }
+
+    pub fn ask_hyprland(&self, requests: Vec<String>) {
+        self.attempt(move |_| hyprland::ask(&requests));
+    }
+
+    pub fn copy(&self, text: Arc<str>) -> Result<()> {
+        self.clipboard.copy(text)
+    }
+
+    /// Make the screen brighter or darker.
+    pub fn step_light(&self, by: i32) {
+        let _ = self.bus.send(BusCall::Light(by));
+    }
+
+    /// Connect to a Bluetooth device, or let go of it.
+    pub fn connect(&self, device: Device, on: bool) {
+        let tx = self.tx.clone();
+        self.attempt(move |_| {
+            let result = bluetooth::connect(&device, on);
+            let _ = tx.send(Event::DeviceDone(device.path));
+            result
         });
     }
 

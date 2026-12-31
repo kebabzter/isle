@@ -23,9 +23,11 @@ const USAGE: &str = "\
 usage: isle [COMMAND]
 
 Without a command, isle runs the island. Commands talk to the running one:
-  apps     open or close the app launcher
+  apps     open or close the launcher for apps, windows, commands and sums
   pdf      open or close the PDF launcher
   projects open or close the list of projects, which open in tmux
+  clipboard
+           open or close the list of what was copied lately
   panel    open or close the panel where it was last
   music, sound, time, system, inbox
            open the panel at this slide, or close it
@@ -34,6 +36,8 @@ Without a command, isle runs the island. Commands talk to the running one:
   release  hide the workspaces again
   vol +N, vol -N
            change the volume by this many percent
+  light +N, light -N
+           make the screen brighter or darker by this many percent
   mute, mic
            mute or unmute the sound or the microphone
   timer    start the timer, or pause it, or let it go on

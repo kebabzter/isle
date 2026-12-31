@@ -1,16 +1,26 @@
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
 use nucleo_matcher::{
     Config, Matcher, Utf32Str,
     pattern::{AtomKind, CaseMatching, Normalization, Pattern},
 };
 
-use super::{Entry, History, Mode};
+use super::{Entry, History, Mode, Target, calc};
 
 /// Results visible at once.
 pub const PAGE: usize = 9;
+/// A second press sooner than this was no answer to the question.
+const THINK: Duration = Duration::from_millis(300);
+/// Windows and commands give way to apps that match about as well.
+const QUIET: f64 = 15.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
-    index: usize,
+    /// In the list. `None` is the result of the sum that was typed.
+    index: Option<usize>,
     /// Characters of the title that matched.
     pub matched: Vec<u32>,
 }
@@ -28,9 +38,12 @@ pub struct Launcher {
     lists: [Vec<Entry>; Mode::ALL.len()],
     strokes: Vec<Stroke>,
     found: Vec<Found>,
+    sum: Option<Entry>,
     selected: usize,
     /// Whether the selection was moved since the last search.
     moved: bool,
+    /// When the selected entry asked whether it is meant.
+    asked: Option<Instant>,
     top: usize,
     history: History,
     now: i64,
@@ -52,8 +65,10 @@ impl Launcher {
             lists: Default::default(),
             strokes: Vec::new(),
             found: Vec::new(),
+            sum: None,
             selected: 0,
             moved: false,
+            asked: None,
             top: 0,
             history,
             now: 0,
@@ -73,8 +88,13 @@ impl Launcher {
         &self.lists[self.mode as usize]
     }
 
+    fn entry(&self, found: &Found) -> &Entry {
+        let listed = found.index.map(|at| &self.entries()[at]);
+        listed.or(self.sum.as_ref()).expect("a sum has a result")
+    }
+
     pub fn total(&self) -> usize {
-        self.entries().len()
+        self.entries().iter().filter(|e| !e.quiet).count().max(self.found.len())
     }
 
     pub fn matches(&self) -> usize {
@@ -83,10 +103,9 @@ impl Launcher {
 
     /// The visible results, and whether each is selected.
     pub fn page(&self) -> impl Iterator<Item = (usize, &Entry, &Found, bool)> {
-        let entries = self.entries();
         (self.top..self.found.len())
             .take(PAGE)
-            .map(move |i| (i, &entries[self.found[i].index], &self.found[i], i == self.selected))
+            .map(move |i| (i, self.entry(&self.found[i]), &self.found[i], i == self.selected))
     }
 
     pub fn set_now(&mut self, unix: i64) {
@@ -105,8 +124,7 @@ impl Launcher {
             return;
         }
         self.refresh();
-        let entries = self.entries();
-        let same = |f: &Found| Some(&entries[f.index].key) == key.as_ref();
+        let same = |f: &Found| Some(&self.entry(f).key) == key.as_ref();
         if let Some(at) = self.found.iter().position(same) {
             self.select(at);
         }
@@ -177,12 +195,41 @@ impl Launcher {
 
     pub fn select(&mut self, at: usize) {
         self.moved = true;
-        self.selected = at.min(self.found.len().saturating_sub(1));
+        let at = at.min(self.found.len().saturating_sub(1));
+        if at != self.selected {
+            self.asked = None;
+        }
+        self.selected = at;
         self.top = self.top.clamp((self.selected + 1).saturating_sub(PAGE), self.selected);
     }
 
     pub fn selected(&self) -> Option<&Entry> {
-        self.found.get(self.selected).map(|f| &self.entries()[f.index])
+        self.found.get(self.selected).map(|f| self.entry(f))
+    }
+
+    /// Whether the selected entry may start. Those without a way back ask
+    /// first, and may when they are picked once more.
+    pub fn confirm(&mut self, now: Instant) -> bool {
+        if !self.selected().is_some_and(Entry::asks) {
+            return true;
+        }
+        let asked = *self.asked.get_or_insert(now);
+        now.saturating_duration_since(asked) >= THINK
+    }
+
+    pub fn is_asking(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    /// Take out the selected entry. The next one moves into its place.
+    pub fn remove(&mut self) -> Option<Entry> {
+        let index = self.found.get(self.selected)?.index?;
+        let (at, top) = (self.selected, self.top);
+        let entry = self.lists[self.mode as usize].remove(index);
+        self.refresh();
+        self.top = top.min(self.found.len().saturating_sub(PAGE));
+        self.select(at);
+        Some(entry)
     }
 
     pub fn record(&mut self, key: &str) {
@@ -192,6 +239,13 @@ impl Launcher {
     fn refresh(&mut self) {
         let typed = self.query();
         let us: String = self.strokes.iter().map(|s| s.us.as_str()).collect();
+        let result = calc::answer(&typed).filter(|_| self.mode == Mode::Apps);
+        self.sum = result.map(|result| Entry {
+            title: format!("= {result}"),
+            detail: "enter copies".into(),
+            target: Target::Copy(Arc::from(result)),
+            ..Entry::default()
+        });
         let entries = &self.lists[self.mode as usize];
         let mut scored: Vec<(f64, Found)> = Vec::new();
         let queries: Vec<Query> = match (typed.trim(), us.trim()) {
@@ -201,7 +255,11 @@ impl Launcher {
         };
         for (index, entry) in entries.iter().enumerate() {
             let used = self.history.weight(&entry.key, self.now);
+            let index = Some(index);
             if queries.is_empty() {
+                if entry.quiet {
+                    continue;
+                }
                 // Apps are a habit. Files and projects matter while they are
                 // new, or were just opened.
                 let rank = match self.mode {
@@ -218,14 +276,19 @@ impl Launcher {
             if let Some((score, matched)) = best {
                 // Habit breaks near ties but cannot outrank a much better match.
                 let habit = 40.0 * (1.0 - 0.5f64.powf(used / 2.0));
-                scored.push((score + habit, Found { index, matched }));
+                let quiet = if entry.quiet { QUIET } else { 0.0 };
+                scored.push((score + habit - quiet, Found { index, matched }));
             }
+        }
+        if self.sum.is_some() {
+            scored.push((f64::INFINITY, Found { index: None, matched: Vec::new() }));
         }
         // The sort is stable, so equal scores stay in the order of the list.
         scored.sort_by(|a, b| b.0.total_cmp(&a.0));
         self.found = scored.into_iter().map(|(_, f)| f).collect();
         self.selected = 0;
         self.moved = false;
+        self.asked = None;
         self.top = 0;
     }
 }
@@ -263,7 +326,6 @@ impl Query {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::launch::Target;
 
     fn entry(title: &str, detail: &str, keywords: &str) -> Entry {
         Entry {
@@ -271,9 +333,7 @@ mod tests {
             title: title.to_owned(),
             detail: detail.to_owned(),
             keywords: keywords.to_owned(),
-            at: 0,
-            open: false,
-            target: Target::Pdf("/".into()),
+            ..Entry::default()
         }
     }
 
@@ -383,6 +443,44 @@ mod tests {
     }
 
     #[test]
+    fn sums_are_answered_on_top() {
+        let mut l = launcher();
+        type_us(&mut l, "2*21");
+        assert_eq!(titles(&l), ["= 42"]);
+        assert_eq!(l.selected().unwrap().target, Target::Copy("42".into()));
+        assert_eq!((l.matches(), l.total()), (1, 5));
+        l.open(Mode::Pdf);
+        type_us(&mut l, "2*21");
+        assert!(l.selected().is_none());
+    }
+
+    #[test]
+    fn quiet_entries_wait_for_a_query_and_some_ask() {
+        let mut l = launcher();
+        let command = |title: &str, ask| Entry {
+            quiet: true,
+            target: Target::Command { line: "true".into(), ask },
+            ..entry(title, "", "")
+        };
+        let apps =
+            vec![entry("Restaurant", "", ""), command("restart", true), command("rest", false)];
+        l.set_entries(Mode::Apps, apps);
+        assert_eq!((titles(&l), l.total()), (vec!["Restaurant"], 1));
+        let t = Instant::now();
+        type_us(&mut l, "rest");
+        assert_eq!(titles(&l)[0], "Restaurant");
+        assert!(l.confirm(t));
+        type_us(&mut l, "art");
+        assert_eq!(l.selected().unwrap().title, "restart");
+        assert!(!l.is_asking() && !l.confirm(t) && l.is_asking());
+        // One press can arrive as two.
+        assert!(!l.confirm(t + Duration::from_millis(80)));
+        assert!(l.confirm(t + Duration::from_millis(900)));
+        l.backspace();
+        assert!(!l.is_asking());
+    }
+
+    #[test]
     fn selection_wraps_scrolls_and_survives_rescans() {
         let mut l = Launcher::new(History::default());
         let many = |n| (0..n).map(|i| entry(&format!("app{i:02}"), "", "")).collect::<Vec<_>>();
@@ -398,8 +496,13 @@ mod tests {
         assert_eq!(l.selected().unwrap().title, "app09");
         l.set_entries(Mode::Apps, many(30));
         assert_eq!(l.selected().unwrap().title, "app09");
+        l.select(29);
+        l.select(25);
+        assert_eq!(l.remove().unwrap().title, "app25");
+        assert_eq!(l.selected().unwrap().title, "app26");
+        assert_eq!(titles(&l)[0], "app20");
         l.set_entries(Mode::Apps, Vec::new());
-        assert!(l.selected().is_none());
+        assert!(l.selected().is_none() && l.remove().is_none());
         l.step(1);
         l.step_page(-1);
     }

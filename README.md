@@ -12,10 +12,10 @@ It looks like a terminal: one font, few colours, no gradients. One box grows and
 | Music | Track, progress, controls | `isle music` |
 | Sound | Volume, output device, microphone | `isle sound` |
 | Time | Clock, calendar, timer with controls | `isle time` |
-| System | Layout, DND, network, battery | `isle system` |
+| System | Layout, DND, network, battery, Bluetooth devices | `isle system` |
 | Notification | App, title and the first two lines. More of it, and what the app offers, below the pointer | By itself, until you read it |
 | Inbox | Notifications you have not dealt with | `isle inbox` |
-| Launcher | Apps, PDFs and projects | `isle apps`, `isle pdf`, `isle projects` |
+| Launcher | Apps, PDFs, projects and what you copied. Also finds windows and commands, and does sums | `isle apps`, `isle pdf`, `isle projects`, `isle clipboard` |
 
 Parts without a source are left out: no battery means no battery glyph.
 
@@ -32,7 +32,7 @@ Try it next to your current bar with `~/.local/bin/isle`, and stop it with `~/.l
 
 ## Switch over
 
-`contrib/dotfiles.patch` changes `.config/hypr/hyprland.lua` only. It starts isle instead of waybar and swaync, points the launcher and volume keys at isle, and adds the shortcuts below.
+`contrib/dotfiles.patch` changes `.config/hypr/hyprland.lua` only. It starts isle instead of waybar and swaync, points the launcher, volume and brightness keys at isle, and adds the shortcuts below.
 
 ```sh
 cd ~/dotfiles
@@ -66,6 +66,7 @@ Anywhere, after the switch-over:
 | `SUPER+SPACE`, `SUPER+R` | Apps |
 | `SUPER+SHIFT+P` | PDFs |
 | `SUPER+G` | Projects |
+| `SUPER+SHIFT+V` | What you copied |
 | `SUPER+I` | Panel, at the slide you used last |
 | `SUPER+N` / `A` / `T` / `Y` | Music (now playing) / sound (audio) / time / system |
 | `SUPER+B` | Bar for three seconds |
@@ -74,7 +75,7 @@ Anywhere, after the switch-over:
 | `SUPER+D` | Do Not Disturb |
 | `SUPER+SHIFT+T` | Start, pause or resume the timer |
 | `SUPER+U` | Go to the window that wants attention, or else to the last one |
-| volume keys | 5%, with `Shift` 1% |
+| volume keys, brightness keys | 5%, with `Shift` 1% |
 | `SUPER+SHIFT+W` | Restart isle |
 
 The same shortcut closes what it opened. Letters below work in any keyboard layout.
@@ -89,7 +90,7 @@ In the panel:
 | `h` `l` on a slider | Volume by 5%, song by 5 s. With `Shift`: 1% or 1 s |
 | `h` `l` on the timer | Shorter, longer by 5 minutes. With `Shift`: 1 minute |
 | `h` `l` on the calendar | Previous, next month. `Space` goes back to today |
-| `Space`, `Enter` | Toggle or switch the item: play, mute, output, timer, DND, layout |
+| `Space`, `Enter` | Toggle or switch the item: play, mute, output, timer, DND, layout, Bluetooth device |
 | `x` on the time slide | Stop the timer |
 | `j` `k` in the inbox | Next, previous notification |
 | `h` `l` in the inbox | Choose among what the app offers, such as a reply |
@@ -109,7 +110,9 @@ In the launcher:
 |---|---|
 | `Tab`, `Shift+Tab` | Next, previous list |
 | `Down` `Up`, `Ctrl+N` `Ctrl+P`, `Ctrl+J` `Ctrl+K` | Move |
-| `Enter` | Open |
+| `Enter` | Open, or copy |
+| `Shift+Enter` | Open another window of an app that is open already |
+| `Ctrl+X`, `Delete` | Take a text out of the clipboard list |
 | `Page Down` `Page Up`, `Ctrl+D` `Ctrl+B` | Move by a page |
 | `Ctrl+U`, `Ctrl+W` | Clear, delete a word |
 | `Esc`, `Ctrl+C` | Close |
@@ -117,6 +120,15 @@ In the launcher:
 Text typed in the Bulgarian layout also matches by its US keys. What you open often moves up. Before you type, PDFs and projects are listed by when they were added, changed or opened last.
 
 A project opens in its tmux session, which gets the name that `tmux-sessionizer` would give it. If a terminal with tmux is open, it switches to the session. If not, a new one opens. A dot marks projects that have a session.
+
+The first list has more than apps, but only shows the rest once you type:
+
+- **Windows.** A dot marks apps that are open. `Enter` goes to their window instead of starting them again. Every window can also be found by its title.
+- **Sums.** `1200*0.2`, `80*15%`, `sqrt(2)`, `2^10`. `Enter` copies the result.
+- **Commands.** `lock`, `sleep`, `restart`, `shut down`, `log out`. The last three ask for a second `Enter`. Sleep locks first.
+- **Monitor modes.** `165` or `1080` finds the modes of your monitors. A mode lasts until Hyprland reads its settings again.
+
+The clipboard list holds the last 100 texts in memory only, so it is empty after a restart. It leaves out what a password manager marks as secret. Browser extensions cannot mark anything, but if one empties the clipboard later, as most do, the password leaves the list too. `Ctrl+X` does the same by hand.
 
 ## Pointer
 
@@ -188,6 +200,11 @@ sound = "pavucontrol"
 time = "gnome-calendar"
 system = "kitty --class nmtui nmtui"  # a class tells it apart from other terminals
 
+[commands]             # more of them for the launcher, or other lines for its own
+# backup = "~/.local/bin/backup"
+# sleep = "systemctl suspend"
+# restart = ""         # nothing takes it away
+
 [colors]
 base = "#181712"
 bright = "#E8DDB5"
@@ -201,10 +218,12 @@ bright = "#E8DDB5"
 - Notifications show no pictures. Very long ones end in `…`.
 - A mistake in `config.toml` is shown on the island, which then runs with the defaults.
 - `project_dirs` are searched one level deep, and two for folders that only hold other projects.
-- There is no Wi-Fi picker, Bluetooth, tray or album art.
+- Bluetooth is for devices that are paired already, four at most. New ones need a tool such as blueman.
+- What you copy from isle is on the clipboard for as long as isle runs.
+- There is no Wi-Fi picker, tray or album art.
 - On a monitor with a scale above 1, isle is drawn at scale 1 and enlarged.
 - Over a fullscreen window, hovering does nothing. What you call by key still appears, and so do its effects and warnings.
-- The brightness flash follows the backlight. The brightness keys need `brightnessctl`.
+- Brightness is that of the laptop screen. It is shown as the eye sees it, so 50% is far less than half the light.
 
 ## Development
 

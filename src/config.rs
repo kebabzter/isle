@@ -1,4 +1,4 @@
-use std::{env, fs, path::PathBuf};
+use std::{collections::BTreeMap, env, fs, path::PathBuf};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -35,6 +35,8 @@ pub struct Config {
     /// How long a new timer runs, unless changed on the slide.
     pub timer_minutes: u32,
     pub open: Open,
+    /// Lines for the shell to have in the launcher, by name.
+    pub commands: BTreeMap<String, String>,
     pub colors: Theme,
     #[serde(skip)]
     pub home: PathBuf,
@@ -83,6 +85,7 @@ impl Default for Config {
             timer: "~/.local/bin/scripts/timer".into(),
             timer_minutes: 60,
             open: Open::default(),
+            commands: BTreeMap::new(),
             colors: Theme::default(),
             home: env::var_os("HOME").map_or_else(|| "/".into(), PathBuf::from),
         }

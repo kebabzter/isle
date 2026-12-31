@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -15,11 +15,15 @@ use rustix::{
     },
 };
 
+use zbus::blocking::Connection;
+
 use super::{Tx, watch};
 use crate::state::{Battery, Event};
 
 const POWER: &str = "/sys/class/power_supply";
 const BACKLIGHT: &str = "/sys/class/backlight";
+/// The usual exponent between light and how bright it looks.
+const CURVE: f64 = 4.0;
 /// The kernel does not announce every percent, so look now and then as well.
 const POLL: Duration = Duration::from_secs(60);
 
@@ -131,7 +135,46 @@ fn read_battery(dir: &Path) -> Option<Battery> {
 fn read_backlight(dir: &Path) -> Option<f32> {
     let device = devices(dir).into_iter().next()?;
     let max = number(&device, "max_brightness").filter(|m| *m > 0.0)?;
-    Some((number(&device, "brightness")? / max) as f32)
+    Some(seen(number(&device, "brightness")?, max) as f32)
+}
+
+/// How bright a level looks. Eyes tell dark levels apart better than bright
+/// ones, so half as bright is far less than half the light.
+fn seen(level: f64, max: f64) -> f64 {
+    (level / max).clamp(0.0, 1.0).powf(1.0 / CURVE)
+}
+
+/// The level that looks this many percent brighter or darker.
+fn stepped(level: f64, max: f64, by: i32) -> f64 {
+    let wanted = (seen(level, max) + by as f64 / 100.0).clamp(0.0, 1.0).powf(CURVE) * max;
+    // Near the dark end a small step is less than one level.
+    let one = level + by.signum() as f64;
+    let to = if by > 0 { wanted.round().max(one) } else { wanted.round().min(one) };
+    // Never all the way to black.
+    let darkest = (max * 0.02).ceil().min(level);
+    to.clamp(darkest, max)
+}
+
+/// Make the screen of the laptop brighter or darker by this many percent.
+/// Returns how bright it is then.
+pub fn step_light(by: i32) -> Result<f32> {
+    let device = devices(Path::new(BACKLIGHT)).into_iter().next();
+    let device = device.context("no screen with a backlight")?;
+    let read = |file| number(&device, file).context("cannot read the backlight");
+    let (level, max) = (read("brightness")?, read("max_brightness")?.max(1.0));
+    let to = stepped(level, max, by);
+    if to != level {
+        let name = device.file_name().unwrap_or_default().to_string_lossy();
+        // logind lets whoever sits at the screen do this without being root.
+        Connection::system()?.call_method(
+            Some("org.freedesktop.login1"),
+            "/org/freedesktop/login1/session/auto",
+            Some("org.freedesktop.login1.Session"),
+            "SetBrightness",
+            &("backlight", &*name, to as u32),
+        )?;
+    }
+    Ok(seen(to, max) as f32)
 }
 
 #[cfg(test)]
@@ -144,6 +187,18 @@ mod tests {
         for (file, value) in files {
             fs::write(path.join(file), format!("{value}\n")).unwrap();
         }
+    }
+
+    #[test]
+    fn light_changes_in_even_steps() {
+        // The same as `brightnessctl -e4 -n2 set 5%+`.
+        assert_eq!((stepped(30.0, 100.0, 5), stepped(30.0, 100.0, -5)), (39.0, 23.0));
+        assert_eq!((stepped(100.0, 100.0, 5), stepped(95.0, 100.0, 5)), (100.0, 100.0));
+        // It never goes out, and never gets stuck on the way back.
+        assert_eq!((stepped(2.0, 100.0, -5), stepped(3.0, 100.0, -50)), (2.0, 2.0));
+        assert_eq!((stepped(2.0, 100.0, 1), stepped(0.0, 100.0, 5)), (3.0, 1.0));
+        assert_eq!((stepped(0.0, 100.0, -5), stepped(1.0, 255.0, -5)), (0.0, 1.0));
+        assert!((seen(6.25, 100.0) - 0.5).abs() < 1e-9);
     }
 
     #[test]

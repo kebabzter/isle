@@ -42,22 +42,33 @@ fn convert(e: &DesktopEntry, locales: &[String], desktop: &str) -> Option<Entry>
     let title = e.name(locales)?.into_owned();
     let generic = e.generic_name(locales).map(|s| s.into_owned()).unwrap_or_default();
     let argv = strip_codes(e.parse_exec().ok()?);
+    let program = argv.first().and_then(|a| a.rsplit('/').next()).unwrap_or_default().to_owned();
+    // In a terminal, the window is that of the terminal.
+    let names = match e.terminal() {
+        true => Vec::new(),
+        false => {
+            let class = e.startup_wm_class().unwrap_or_default().to_owned();
+            // With arguments it can be something else, as in `steam steam://run/440`.
+            let alone = if argv.len() == 1 { program.clone() } else { String::new() };
+            vec![class, e.id().to_owned(), alone]
+        }
+    };
     let mut keywords: Vec<String> =
         e.keywords(locales).unwrap_or_default().iter().map(|k| k.to_string()).collect();
     keywords.push(e.id().to_owned());
-    keywords.extend(argv.first().and_then(|a| a.rsplit('/').next()).map(str::to_owned));
+    keywords.push(program);
     Some(Entry {
         key: format!("app:{}", e.id()),
         detail: if generic.eq_ignore_ascii_case(&title) { String::new() } else { generic },
         title,
         keywords: keywords.join(" "),
-        at: 0,
-        open: false,
+        names,
         target: Target::App {
             argv,
             dir: e.path().filter(|p| !p.is_empty()).map(PathBuf::from),
             terminal: e.terminal(),
         },
+        ..Entry::default()
     })
 }
 

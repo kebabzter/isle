@@ -31,8 +31,9 @@ fn command_line(entry: &Entry, config: &Config) -> Vec<String> {
         Target::Pdf(path) => {
             vec![config.pdf_viewer.clone(), path.to_string_lossy().into_owned()]
         }
-        // These open in tmux instead.
-        Target::Project(_) => Vec::new(),
+        Target::Command { line, .. } => vec!["sh".into(), "-c".into(), line.clone()],
+        // These have nothing to start.
+        Target::Project(_) | Target::Window | Target::Copy(_) | Target::Hyprland(_) => Vec::new(),
     }
 }
 
@@ -43,13 +44,9 @@ pub fn tool(line: &str) -> Option<(Entry, String)> {
     let class = argv.iter().skip_while(|a| *a != "--class").nth(1).or(argv.first())?;
     let class = class.rsplit('/').next().unwrap_or_default().to_owned();
     let entry = Entry {
-        key: String::new(),
         title: class.clone(),
-        detail: String::new(),
-        keywords: String::new(),
-        at: 0,
-        open: false,
         target: Target::App { argv, dir: None, terminal: false },
+        ..Entry::default()
     };
     Some((entry, class))
 }
@@ -87,17 +84,12 @@ mod tests {
 
     fn app(argv: &[&str], terminal: bool) -> Entry {
         Entry {
-            key: String::new(),
-            title: String::new(),
-            detail: String::new(),
-            keywords: String::new(),
-            at: 0,
-            open: false,
             target: Target::App {
                 argv: argv.iter().map(|s| s.to_string()).collect(),
                 dir: None,
                 terminal,
             },
+            ..Entry::default()
         }
     }
 

@@ -85,8 +85,8 @@ fn convert(dir: PathBuf, home: &Path, sessions: &[Session]) -> Entry {
         detail: short_path(dir.parent().unwrap_or(Path::new("/")), home),
         at: touched.max(session.map_or(0, |s| s.at)),
         open: session.is_some(),
-        keywords: String::new(),
         target: Target::Project(dir),
+        ..Entry::default()
     }
 }
 

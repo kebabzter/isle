@@ -1,7 +1,10 @@
 //! Everything the island knows (`Model`) and what it is showing (`Ui`).
 //! Neither touches Wayland or the clock directly, so both can be tested.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use jiff::{
     ToSpan,
@@ -28,6 +31,8 @@ pub enum Action {
     CycleSink(i32),
     ToggleMic,
     ToggleDnd,
+    /// Connect to this Bluetooth device, or let go of it.
+    ToggleDevice(usize),
     CycleLayout,
     /// Switch to this layout.
     Layout(usize),
@@ -106,6 +111,28 @@ impl Hypr {
     pub fn fullscreen_on(&self, monitor: &str) -> bool {
         self.monitors.iter().any(|m| m.name == monitor && m.fullscreen)
     }
+}
+
+/// A paired Bluetooth device.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Device {
+    /// Its name on the bus.
+    pub path: String,
+    pub name: String,
+    pub battery: Option<u8>,
+    pub connected: bool,
+    /// On the way to being connected, or the other way.
+    pub busy: bool,
+}
+
+/// What was copied.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Clip {
+    Text(Arc<str>),
+    /// Nothing to keep, such as a picture or a password.
+    Other,
+    /// Empty text, as password managers put there to clean up.
+    Blank,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -365,6 +392,10 @@ pub enum Event {
     Brightness(f32),
     Net(Option<Net>),
     Dnd(Option<bool>),
+    Devices(Vec<Device>),
+    /// Connecting to the device with this path worked, or did not.
+    DeviceDone(String),
+    Clip(Clip),
     Timer(Option<Timer>),
     Player(Option<Player>),
     /// A notification came in, or changed.
@@ -393,6 +424,8 @@ pub enum Command {
     ToggleMic,
     ToggleTimer,
     ToggleDnd,
+    /// Make the screen brighter by this many percent.
+    Light(i32),
     /// Open the notification on screen, or else the inbox.
     Open,
     /// Put away the notification on screen.
@@ -439,6 +472,7 @@ pub struct Model {
     pub brightness: Option<f32>,
     pub net: Option<Net>,
     pub dnd: Option<bool>,
+    pub devices: Vec<Device>,
     pub timer: Option<Timer>,
     pub player: Option<Player>,
     /// Open notifications, the newest last.
@@ -467,6 +501,7 @@ impl Model {
             brightness: None,
             net: None,
             dnd: None,
+            devices: Vec::new(),
             timer: None,
             player: None,
             notes: Vec::new(),
@@ -636,6 +671,18 @@ impl Model {
                 let (old, new) = (old?, new?);
                 (old != new).then_some(Flash::Dnd(new))
             }
+            Event::Devices(mut new) => {
+                for device in &mut new {
+                    let old = self.devices.iter().find(|d| d.path == device.path);
+                    device.busy = old.is_some_and(|d| d.busy && d.connected == device.connected);
+                }
+                self.devices = new;
+                None
+            }
+            Event::DeviceDone(path) => {
+                self.devices.iter_mut().filter(|d| d.path == path).for_each(|d| d.busy = false);
+                None
+            }
             Event::Timer(new) => {
                 let old = std::mem::replace(&mut self.timer, new);
                 (self.timer == Some(Timer::Done) && matches!(old, Some(Timer::Running(_))))
@@ -655,7 +702,7 @@ impl Model {
                 None
             }
             // Up to the shell, which has to answer some of them.
-            Event::Note(_) | Event::NoteGone(_) => None,
+            Event::Note(_) | Event::NoteGone(_) | Event::Clip(_) => None,
             Event::Entries(..) | Event::Command(_) | Event::Failed(_) => None,
         }
     }
@@ -714,7 +761,9 @@ impl Slide {
             Slide::System => {
                 let layout = (model.hypr.layouts.len() > 1).then_some(PanelItem::Layout);
                 let dnd = model.dnd.map(|_| PanelItem::Dnd);
-                vec![[layout, dnd].into_iter().flatten().collect()]
+                let mut rows = vec![[layout, dnd].into_iter().flatten().collect()];
+                rows.extend((0..model.devices.len()).map(|at| vec![PanelItem::Device(at)]));
+                rows
             }
             Slide::Inbox => {
                 let row = |note: &Note| {
@@ -739,6 +788,8 @@ pub enum PanelItem {
     Timer,
     Layout,
     Dnd,
+    /// A Bluetooth device, by its place in the list.
+    Device(usize),
     /// A notification by its id, and one of the things it offers.
     Note(u32),
     NoteAction(u32, usize),

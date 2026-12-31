@@ -13,14 +13,14 @@ use jiff::civil::date;
 use crate::{
     anim::Spring,
     config::Config,
-    launch::{Entry, History, Launcher, Mode, Target},
+    launch::{self, Clips, Entry, History, Launcher, Mode, Window},
     notes::{Note, Urgency},
     render::{Canvas, Fonts, scene::Paint},
     state::*,
     views,
 };
 
-pub const SAMPLES: [&str; 65] = [
+pub const SAMPLES: [&str; 71] = [
     "bar",
     "ws",
     "ws-many",
@@ -47,6 +47,12 @@ pub const SAMPLES: [&str; 65] = [
     "sound",
     "time",
     "system",
+    "system-bt",
+    "system-bt-only",
+    "sum",
+    "windows",
+    "restart",
+    "clipboard",
     "bar-vol",
     "bar-quiet-vol",
     "bar-bare-vol",
@@ -139,15 +145,7 @@ fn notes(now: i64) -> Vec<Note> {
 }
 
 fn entry(title: &str, detail: &str) -> Entry {
-    Entry {
-        key: title.into(),
-        title: title.into(),
-        detail: detail.into(),
-        keywords: String::new(),
-        at: 0,
-        open: false,
-        target: Target::Pdf("/".into()),
-    }
+    Entry { key: title.into(), title: title.into(), detail: detail.into(), ..Entry::default() }
 }
 
 fn model() -> Model {
@@ -366,6 +364,70 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
             ui.command(Command::Panel(Some(Slide::Time)), &m, now);
             ui.turn_month(2);
             ui.focus(PanelItem::Timer);
+        }
+        "system-bt" | "system-bt-only" => {
+            let device = |name: &str, battery, connected| Device {
+                path: name.into(),
+                name: name.into(),
+                battery,
+                connected,
+                busy: false,
+            };
+            m.devices = vec![
+                device("Keychron K3", Some(64), true),
+                device("Kitchen speaker with a long name", None, false),
+                device("WH-1000XM4", Some(100), true),
+            ];
+            m.devices[1].busy = true;
+            if name == "system-bt-only" {
+                (m.battery, m.net, m.dnd) = (None, None, None);
+                m.hypr.layouts.pop();
+            }
+            ui.command(Command::Panel(Some(Slide::System)), &m, now);
+            ui.focus(PanelItem::Device(0));
+        }
+        "sum" | "windows" | "restart" => {
+            let mut apps = vec![
+                Entry { names: vec!["zen".into()], ..entry("Zen Browser", "Web Browser") },
+                entry("Files", "File Manager"),
+            ];
+            let window = |title: &str, place: &str| Window {
+                address: title.into(),
+                class: "zen".into(),
+                title: title.into(),
+                place: place.into(),
+            };
+            let open = vec![
+                window("layer-shell protocol — Zen Browser", "zen on 3"),
+                window("Timetable 2026/27 — Zen Browser", "zen on 1"),
+            ];
+            launch::add_windows(&mut apps, open);
+            apps.extend(launch::commands(&Config::default().commands));
+            ui.launcher.set_entries(Mode::Apps, apps);
+            ui.command(Command::Launch(Mode::Apps), &m, now);
+            let typed = match name {
+                "sum" => "1200*0.2",
+                "windows" => "zen",
+                _ => "rest",
+            };
+            typed.chars().for_each(|c| ui.launcher.insert(&c.to_string(), None));
+            if name == "restart" {
+                ui.launcher.confirm(now);
+            }
+        }
+        "clipboard" => {
+            let mut clips = Clips::default();
+            for (text, ago) in [
+                ("https://wayland.app/protocols/ext-data-control-v1", 86400),
+                ("    fn total(&self) -> usize {\n        self.found.len()\n    }\n", 7300),
+                ("Среща в четвъртък, 14:00, зала 325", 640),
+                ("git log --oneline --graph --decorate --all --since='two weeks ago' -- src", 190),
+                ("240", 5),
+            ] {
+                clips.add(text.into(), m.unix - ago);
+            }
+            ui.launcher.set_entries(Mode::Clipboard, clips.entries(m.unix));
+            ui.command(Command::Launch(Mode::Clipboard), &m, now);
         }
         "system-dnd" => {
             (m.dnd, m.hypr.layout) = (Some(true), 1);

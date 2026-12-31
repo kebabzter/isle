@@ -25,10 +25,14 @@ pub fn parse(line: &str) -> Option<Command> {
     if let Some(name) = line.strip_prefix("border ") {
         return Border::parse(name.trim()).map(Command::Border);
     }
-    if let Some(by) = line.strip_prefix("vol ") {
-        // `+5` or `-5`.
-        let by = by.trim().parse().ok().filter(|by| (-100..=100).contains(by) && *by != 0);
-        return by.map(Command::Volume);
+    for (name, command) in
+        [("vol ", Command::Volume as fn(i32) -> Command), ("light ", Command::Light)]
+    {
+        if let Some(by) = line.strip_prefix(name) {
+            // `+5` or `-5`.
+            let by = by.trim().parse().ok().filter(|by| (-100..=100).contains(by) && *by != 0);
+            return by.map(command);
+        }
     }
     if let Some(mode) = Mode::parse(line) {
         return Some(Command::Launch(mode));
@@ -121,7 +125,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_volume_steps() {
+    fn reads_steps() {
+        assert_eq!(parse("light +5"), Some(Command::Light(5)));
+        assert_eq!(parse("clipboard"), Some(Command::Launch(Mode::Clipboard)));
         assert_eq!(parse("vol +5"), Some(Command::Volume(5)));
         assert_eq!(parse("vol -1"), Some(Command::Volume(-1)));
         for wrong in ["vol", "vol 0", "vol up", "vol 500", "volume +5"] {

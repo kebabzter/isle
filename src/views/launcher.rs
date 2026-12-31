@@ -10,7 +10,7 @@ use crate::{
 
 const COLS: u16 = 64;
 
-/// The launcher for apps, PDFs and projects.
+/// The launcher for apps, PDFs, projects and what was copied.
 pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
     let l = &ui.launcher;
     let mode = l.mode();
@@ -45,6 +45,7 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
             Mode::Apps => "time to search huh..",
             Mode::Pdf => "open a pdf..",
             Mode::Projects => "get to work..",
+            Mode::Clipboard => "what was it again..",
         };
         s.text(end + 2.0, 0.0, hint, t.dim);
     }
@@ -56,8 +57,10 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
             s.ops.push(Op::Select { col: 0.0, row, cells: COLS });
         }
         let room = COLS as usize - 3;
+        let asks = selected && l.is_asking();
         let detail = match mode {
-            Mode::Apps => fit(&entry.detail, 22),
+            _ if asks => "enter again if you mean it".into(),
+            Mode::Apps | Mode::Clipboard => fit(&entry.detail, 22),
             Mode::Pdf | Mode::Projects => fit_left(&entry.detail, 26),
         };
         let title = fit(&entry.title, room - cells(&detail) - 2);
@@ -69,7 +72,7 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
             (COLS - 1) as f32 - cells(&detail) as f32,
             row,
             detail,
-            if selected { t.text } else { t.dim },
+            if asks { t.clay } else { [t.dim, t.text][selected as usize] },
         );
         s.click(0.0, row, COLS as f32, Action::Pick(at));
         row += 1.0;
@@ -79,6 +82,7 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
             (0, Mode::Apps) => "looking for apps..",
             (0, Mode::Pdf) => "no pdfs in the configured folders",
             (0, Mode::Projects) => "no projects in the configured folders",
+            (0, Mode::Clipboard) => "nothing copied yet",
             _ => "nothing matches",
         };
         s.text(2.0, row, text, t.dim);

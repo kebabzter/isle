@@ -46,9 +46,8 @@ fn convert(path: PathBuf, home: &Path) -> Entry {
         title: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
         detail: short_path(parent, home),
         at: touched_at(&path),
-        open: false,
-        keywords: String::new(),
         target: Target::Pdf(path),
+        ..Entry::default()
     }
 }
 
