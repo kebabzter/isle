@@ -45,7 +45,7 @@ fn watch(name: &'static str, mut run: impl FnMut() -> Result<()> + Send + 'stati
                 wait = Duration::from_secs(1);
             }
             thread::sleep(wait);
-            wait = (wait * 2).min(Duration::from_secs(60));
+            wait = (wait * 2).min(Duration::from_secs(15));
         }
     };
     thread::Builder::new().name(name.into()).spawn(body).expect("cannot start a thread");
@@ -129,8 +129,7 @@ impl Controls {
             Action::PlayPause => bus(BusCall::Player("PlayPause")),
             Action::Next => bus(BusCall::Player("Next")),
             Action::Previous => bus(BusCall::Player("Previous")),
-            Action::TogglePanel | Action::StartPlayer | Action::Pick(_) | Action::SwitchMode(_) => {
-            }
+            Action::TogglePanel | Action::Show(_) | Action::Pick(_) | Action::SwitchMode(_) => {}
         }
     }
 }

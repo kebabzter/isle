@@ -19,7 +19,7 @@ use crate::{
     views,
 };
 
-pub const SAMPLES: [&str; 21] = [
+pub const SAMPLES: [&str; 23] = [
     "bar",
     "ws",
     "ws-many",
@@ -36,8 +36,10 @@ pub const SAMPLES: [&str; 21] = [
     "net",
     "track",
     "timer",
-    "panel",
-    "panel-bare",
+    "music",
+    "sound",
+    "time",
+    "system",
     "apps",
     "pdf",
     "empty",
@@ -188,19 +190,11 @@ fn sample(name: &str) -> Result<(Model, Ui)> {
         "net" => flash(&m, Flash::Net),
         "track" => flash(&m, Flash::Track),
         "timer" => flash(&m, Flash::TimerDone),
-        "panel" => {
+        "time" => {
             m.timer = Some(Timer::Running(m.unix + 5077));
-            ui.command(Command::Panel, &m, now);
+            ui.command(Command::Panel(Some(Slide::Time)), &m, now);
         }
-        "panel-bare" => {
-            m.player = None;
-            m.battery = None;
-            m.net = Some(Net::Offline);
-            m.audio.as_mut().unwrap().muted = true;
-            m.dnd = Some(true);
-            ui.command(Command::Panel, &m, now);
-            ui.row = PanelRow::Player;
-        }
+        "music" | "sound" | "system" => ui.command(Command::Panel(Slide::parse(name)), &m, now),
         "apps" => {
             ui.launcher = launcher(Mode::Apps, "");
             ui.command(Command::Launch(Mode::Apps), &m, now);
@@ -246,6 +240,7 @@ fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) 
         centre: W / 2,
         top: top as i32,
         reveal,
+        shift: 0,
         cursor_on: true,
         radius: config.radius,
         opacity: 1.0,

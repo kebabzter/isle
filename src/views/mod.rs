@@ -8,7 +8,7 @@ mod workspaces;
 
 use crate::{
     render::{Rgb, Scene, Theme},
-    state::{Battery, Model, Net, Ui, View},
+    state::{Battery, Model, Net, Slide, Ui, View},
 };
 
 pub fn scene(ui: &Ui, model: &Model, theme: &Theme) -> Scene {
@@ -26,7 +26,8 @@ pub fn scene(ui: &Ui, model: &Model, theme: &Theme) -> Scene {
 pub fn animates(ui: &Ui, model: &Model) -> bool {
     let playing = model.player.as_ref().is_some_and(|p| p.playing);
     match ui.view() {
-        View::Bar | View::Panel => playing,
+        View::Bar => playing,
+        View::Panel => playing && ui.slide(model) == Slide::Music,
         View::Flash => ui.flash() == Some(&crate::state::Flash::Track),
         View::Hidden | View::Workspaces | View::Launcher => false,
     }

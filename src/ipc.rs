@@ -14,17 +14,20 @@ use anyhow::{Context, Result, bail};
 use crate::{
     launch::Mode,
     sources::Tx,
-    state::{Command, Event},
+    state::{Command, Event, Slide},
 };
 
 pub fn parse(line: &str) -> Option<Command> {
     if let Some(px) = line.strip_prefix("radius ") {
         return px.trim().parse().ok().map(|px: f32| Command::Radius(px.clamp(0.0, 40.0)));
     }
+    if let Some(slide) = Slide::parse(line) {
+        return Some(Command::Panel(Some(slide)));
+    }
     Some(match line {
         "apps" => Command::Launch(Mode::Apps),
         "pdf" => Command::Launch(Mode::Pdf),
-        "panel" => Command::Panel,
+        "panel" => Command::Panel(None),
         "peek" => Command::Peek,
         "hold" => Command::Hold,
         "release" => Command::Release,

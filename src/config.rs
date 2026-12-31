@@ -23,8 +23,6 @@ pub struct Config {
     pub top: i32,
     /// Media players to show, by MPRIS name.
     pub players: Vec<String>,
-    /// Program that starts the player from the panel.
-    pub player_command: String,
     pub terminal: String,
     pub pdf_viewer: String,
     pub pdf_dirs: Vec<PathBuf>,
@@ -39,12 +37,11 @@ impl Default for Config {
             font: "CaskaydiaCove Nerd Font Mono".into(),
             icon_font: "CaskaydiaCove Nerd Font".into(),
             font_size: 15.0,
-            radius: 0.0,
+            radius: 14.0,
             motion: true,
             edge_width: 480,
             top: 4,
             players: vec!["spotify".into()],
-            player_command: "spotify".into(),
             terminal: "kitty".into(),
             pdf_viewer: "zathura".into(),
             pdf_dirs: vec!["~/Documents".into(), "~/books".into()],

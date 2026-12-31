@@ -98,6 +98,8 @@ pub struct Scene {
     pub title: Vec<(String, Rgb)>,
     /// Label set into the top frame line, right aligned.
     pub note: Option<(String, Rgb)>,
+    /// Page dots in the bottom frame line: which one is lit, out of how many.
+    pub dots: Option<(usize, usize)>,
     /// Frame colour, if not the usual one.
     pub frame: Option<Rgb>,
     pub pad_y: i32,
@@ -139,6 +141,16 @@ impl Scene {
     pub fn click(&mut self, col: f32, row: f32, cols: f32, action: Action) {
         let click = Some(action);
         self.hits.push(Hit { col, row, cols, rows: 1.0, click, scroll: None });
+    }
+
+    /// Page dots that go to these slides. Call this once the size is known.
+    pub fn page_dots(&mut self, lit: usize, actions: Vec<Action>) {
+        let count = actions.len();
+        self.dots = Some((lit, count));
+        let start = self.cols as f32 / 2.0 - count as f32;
+        for (i, action) in actions.into_iter().enumerate() {
+            self.click(start + 2.0 * i as f32, self.rows, 2.0, action);
+        }
     }
 
     fn titled(&self) -> bool {
@@ -207,6 +219,8 @@ pub struct Paint<'a> {
     /// Horizontal centre and top of the box in pixels.
     pub centre: i32,
     pub top: i32,
+    /// Sideways offset of the content while slides change.
+    pub shift: i32,
     /// How much of the content has been typed out, from 0 to 1.
     pub reveal: f32,
     pub cursor_on: bool,
@@ -284,6 +298,7 @@ impl Paint<'_> {
 
         canvas.set_clip(line.inset(LINE).intersect(&outer));
         let (ox, oy) = self.scene.origin(cell, self.centre, self.top);
+        let ox = ox + self.shift;
         let px = |col: f32| ox + (col * cell.w as f32).round() as i32;
         let py = |row: f32| oy + (row * cell.h as f32).round() as i32;
 
@@ -398,14 +413,30 @@ impl Paint<'_> {
     fn finish(&self, canvas: &mut Canvas, fonts: &mut Fonts, outer: Rect, line: Rect) {
         let t = self.theme;
         let color = self.scene.frame.unwrap_or(t.bright);
+        let cell_w = fonts.cell().w;
         canvas.set_clip(outer);
         let shape = Rounded::new(line, self.radius);
         canvas.rounded_frame(&shape, LINE, color, t.base);
         self.labels(canvas, fonts, outer, line);
+        self.dots(canvas, cell_w, line);
         if self.radius > 0.0 {
             canvas.cut(&Rounded::new(outer, self.radius + MARGIN as f32));
         }
         canvas.fade(outer, self.opacity);
+    }
+
+    /// Page dots, two cells apart. `Scene::page_dots` places their hits.
+    fn dots(&self, canvas: &mut Canvas, cell_w: i32, line: Rect) {
+        let Some((lit, count)) = self.scene.dots else { return };
+        let pitch = 2 * cell_w;
+        let x = self.centre - count as i32 * cell_w;
+        let y = line.y + line.h - LINE / 2 - 2;
+        canvas
+            .fill(Rect::new(x - cell_w, y, count as i32 * pitch + 2 * cell_w, 4), self.theme.base);
+        for i in 0..count {
+            let (w, color) = if i == lit { (12, self.theme.bright) } else { (4, self.theme.dim) };
+            canvas.fill(Rect::new(x + i as i32 * pitch + (pitch - w) / 2, y, w, 4), color);
+        }
     }
 
     /// Labels interrupt the top frame line, as in terminal box drawing.

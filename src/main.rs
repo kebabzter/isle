@@ -22,7 +22,9 @@ usage: isle [COMMAND]
 Without a command, isle runs the island. Commands talk to the running one:
   apps     open or close the app launcher
   pdf      open or close the PDF launcher
-  panel    open or close the controls
+  panel    open or close the panel where it was last
+  music, sound, time, system
+           open the panel at this slide, or close it
   peek     show the bar for a moment
   hold     show the workspaces if no release follows shortly
   release  hide the workspaces again

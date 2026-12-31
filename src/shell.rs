@@ -4,10 +4,7 @@
 //! pointer. The island itself is one surface that exists only while something
 //! is shown, so a hidden island costs the compositor nothing.
 
-use std::{
-    process::Command as Process,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use calloop::{EventLoop, LoopHandle, channel};
@@ -60,7 +57,7 @@ use crate::{
         text::Cell,
     },
     sources::Controls,
-    state::{Action, Command, Event, Flash, Model, PanelRow, Ui, View},
+    state::{Action, Command, Event, Flash, Model, PanelRow, Slide, Ui, View},
     views,
 };
 
@@ -75,6 +72,9 @@ const BLINKS_FOR: Duration = Duration::from_secs(10);
 const BEAT: Duration = Duration::from_millis(125);
 const LEFT_BUTTON: u32 = 0x110;
 const RIGHT_BUTTON: u32 = 0x111;
+
+/// Ignore the tail of a swipe for this long.
+const SWIPE_REST: Duration = Duration::from_millis(280);
 
 /// The small box the island grows out of and shrinks back into.
 pub fn closed_frame(cell: Cell) -> Frame {
@@ -94,6 +94,8 @@ struct Motion {
     inset: Spring,
     /// From 0 to 255, in the same range as pixels so it settles alike.
     opacity: Spring,
+    /// Sideways offset of the content.
+    shift: Spring,
     stepped: Instant,
 }
 
@@ -106,6 +108,7 @@ impl Motion {
             top: Spring::at(-f.h as f32),
             inset: Spring::at(f.inset as f32),
             opacity: Spring::at(255.0),
+            shift: Spring::at(0.0),
             stepped: now,
         }
     }
@@ -118,16 +121,26 @@ impl Motion {
             top: Spring::at(top as f32),
             inset: Spring::at(frame.inset as f32),
             opacity: Spring::at(0.0),
+            shift: Spring::at(0.0),
             stepped: now,
         }
     }
 
-    fn springs(&mut self) -> [&mut Spring; 5] {
-        [&mut self.w, &mut self.h, &mut self.top, &mut self.inset, &mut self.opacity]
+    fn springs(&mut self) -> [&mut Spring; 6] {
+        [
+            &mut self.w,
+            &mut self.h,
+            &mut self.top,
+            &mut self.inset,
+            &mut self.opacity,
+            &mut self.shift,
+        ]
     }
 
     fn settled(&self) -> bool {
-        [&self.w, &self.h, &self.top, &self.inset, &self.opacity].iter().all(|s| s.settled())
+        [&self.w, &self.h, &self.top, &self.inset, &self.opacity, &self.shift]
+            .iter()
+            .all(|s| s.settled())
     }
 
     fn aim(&mut self, frame: Frame, top: i32, now: Instant) {
@@ -140,6 +153,15 @@ impl Motion {
         self.top.aim(top as f32);
         self.inset.aim(frame.inset as f32);
         self.opacity.aim(255.0);
+    }
+
+    /// Let the content come in from the side.
+    fn push(&mut self, from: f32, now: Instant) {
+        if self.settled() {
+            self.stepped = now;
+        }
+        self.shift = Spring::at(from);
+        self.shift.aim(0.0);
     }
 
     fn fade_out(&mut self, now: Instant) {
@@ -220,6 +242,7 @@ struct App {
 
     scene: Scene,
     shown: View,
+    slide: Slide,
     shown_at: Instant,
     motion: Motion,
     dirty: bool,
@@ -232,6 +255,8 @@ struct App {
     /// The slider being dragged.
     drag: Option<Hit>,
     scrolled: f64,
+    swiped: f64,
+    swiped_at: Instant,
     exit: bool,
 }
 
@@ -287,6 +312,7 @@ pub fn run(config: Config) -> Result<()> {
         clear,
         scene: Scene::default(),
         shown: View::Hidden,
+        slide: Slide::Time,
         shown_at: started,
         dirty: false,
         typed_at: started,
@@ -296,6 +322,8 @@ pub fn run(config: Config) -> Result<()> {
         modifiers: Modifiers::default(),
         drag: None,
         scrolled: 0.0,
+        swiped: 0.0,
+        swiped_at: Instant::now(),
         exit: false,
     };
 
@@ -422,6 +450,7 @@ impl App {
         if view != View::Hidden {
             self.ensure_island(now);
             self.touch_clock(now);
+            self.change_slide(now);
             let scene = views::scene(&self.ui, &self.model, &self.config.colors);
             if scene != self.scene {
                 if view == View::Workspaces && self.scene.cols == 0 {
@@ -451,6 +480,21 @@ impl App {
                 self.scene = Scene::default();
             }
         }
+    }
+
+    fn change_slide(&mut self, now: Instant) {
+        let slide = self.ui.slide(&self.model);
+        if slide == self.slide {
+            return;
+        }
+        if self.shown == View::Panel && self.scene.dots.is_some() {
+            let forward = slide as u8 > self.slide as u8;
+            let distance = 5.0 * self.fonts.cell().w as f32;
+            self.motion.push(if forward { distance } else { -distance }, now);
+            self.shown_at = now;
+            self.drag = None;
+        }
+        self.slide = slide;
     }
 
     fn change_view(&mut self, view: View, now: Instant) {
@@ -602,6 +646,7 @@ impl App {
             frame: self.motion.frame(),
             centre: w / 2,
             top: self.motion.top.px(),
+            shift: self.motion.shift.px(),
             reveal: self.typed_out(now),
             cursor_on: self.cursor_on(now),
             radius: self.config.radius,
@@ -649,6 +694,7 @@ impl App {
         let now = Instant::now();
         match &action {
             Action::TogglePanel => self.ui.toggle_panel(),
+            Action::Show(slide) => self.ui.show_slide(*slide),
             Action::Pick(at) => {
                 self.ui.launcher.select(*at);
                 self.launch(now);
@@ -656,13 +702,6 @@ impl App {
             Action::SwitchMode(mode) => {
                 self.ui.launcher.switch(*mode);
                 self.controls.scan(*mode);
-            }
-            Action::StartPlayer => {
-                let command = self.config.player_command.clone();
-                self.ui.close();
-                if let Err(e) = start(&command) {
-                    self.fail(format!("{e:#}"), now);
-                }
             }
             system => self.controls.perform(system, self.model.dnd == Some(true)),
         }
@@ -733,6 +772,22 @@ impl App {
             for _ in 0..notches.abs().min(4.0) as u32 {
                 self.act(action.clone());
             }
+        } else {
+            self.swipe(notches * 15.0);
+        }
+    }
+
+    /// Turn the panel's slides. One swipe turns one, however far it goes.
+    fn swipe(&mut self, amount: f64) {
+        let now = Instant::now();
+        if self.shown != View::Panel || now < self.swiped_at + SWIPE_REST {
+            return;
+        }
+        self.swiped += amount;
+        if self.swiped.abs() >= 15.0 {
+            self.ui.turn(self.swiped.signum() as i32, &self.model);
+            self.swiped = 0.0;
+            self.swiped_at = now;
         }
     }
 
@@ -785,52 +840,67 @@ impl App {
     fn panel_key(&mut self, event: KeyEvent) {
         let us = keys::us(event.raw_code);
         let key = event.keysym;
-        match (us, key) {
-            (_, Keysym::Escape) | (Some('q'), _) => self.ui.close(),
-            (Some('j'), _) | (_, Keysym::Down | Keysym::Tab) => self.ui.row = self.ui.row.offset(1),
-            (Some('k'), _) | (_, Keysym::Up | Keysym::ISO_Left_Tab) => {
-                self.ui.row = self.ui.row.offset(-1)
+        // The first few keys act on the slide, the rest work on any of them.
+        let action = match (us, key) {
+            (_, Keysym::Escape) | (Some('q'), _) => return self.ui.close(),
+            (_, Keysym::Tab) => return self.ui.turn(1, &self.model),
+            (_, Keysym::ISO_Left_Tab) => return self.ui.turn(-1, &self.model),
+            (Some(n @ '1'..='9'), _) => {
+                let slides = Slide::available(&self.model);
+                if let Some(slide) = slides.get(n as usize - '1' as usize) {
+                    self.ui.show_slide(*slide);
+                }
+                return;
             }
-            (Some('h'), _) | (_, Keysym::Left) => self.adjust(-1),
-            (Some('l'), _) | (_, Keysym::Right) => self.adjust(1),
-            (Some(' '), _) | (_, Keysym::Return | Keysym::KP_Enter) => self.toggle(),
-            _ => {}
-        }
+            (Some('j'), _) | (_, Keysym::Down) => return self.ui.step_row(1, &self.model),
+            (Some('k'), _) | (_, Keysym::Up) => return self.ui.step_row(-1, &self.model),
+            (Some('h'), _) | (_, Keysym::Left) => return self.adjust(-1),
+            (Some('l'), _) | (_, Keysym::Right) => return self.adjust(1),
+            (Some(' '), _) | (_, Keysym::Return | Keysym::KP_Enter) => return self.toggle(),
+            (Some('n'), _) => Action::Next,
+            (Some('p'), _) => Action::Previous,
+            (Some('m'), _) => Action::ToggleMute,
+            (Some('i'), _) => Action::ToggleMic,
+            (Some('o'), _) => Action::CycleSink(1),
+            (Some('d'), _) => Action::ToggleDnd,
+            (Some('-'), _) => Action::VolumeStep(-0.05),
+            (Some('='), _) => Action::VolumeStep(0.05),
+            _ => return,
+        };
+        self.act(action);
     }
 
     fn adjust(&mut self, by: i32) {
-        self.act(match self.ui.row {
-            PanelRow::Player if by > 0 => Action::Next,
-            PanelRow::Player => Action::Previous,
-            PanelRow::Volume => Action::VolumeStep(0.05 * by as f32),
-            PanelRow::Output => Action::CycleSink(by),
-            PanelRow::Mic => Action::ToggleMic,
-            PanelRow::Layout => Action::CycleLayout,
-            PanelRow::Dnd => Action::ToggleDnd,
-        });
+        let action = match self.ui.row(&self.model) {
+            // Nothing to adjust, so the keys turn the page.
+            None => return self.ui.turn(by, &self.model),
+            Some(PanelRow::Player) if by > 0 => Action::Next,
+            Some(PanelRow::Player) => Action::Previous,
+            Some(PanelRow::Volume) => Action::VolumeStep(0.05 * by as f32),
+            Some(PanelRow::Output) => Action::CycleSink(by),
+            Some(PanelRow::Mic) => Action::ToggleMic,
+            Some(PanelRow::Layout) => Action::CycleLayout,
+            Some(PanelRow::Dnd) => Action::ToggleDnd,
+        };
+        self.act(action);
     }
 
     fn toggle(&mut self) {
-        self.act(match self.ui.row {
-            PanelRow::Player if self.model.player.is_none() => Action::StartPlayer,
-            PanelRow::Player => Action::PlayPause,
-            PanelRow::Volume => Action::ToggleMute,
-            PanelRow::Output => Action::CycleSink(1),
-            PanelRow::Mic => Action::ToggleMic,
-            PanelRow::Layout => Action::CycleLayout,
-            PanelRow::Dnd => Action::ToggleDnd,
-        });
+        let action = match self.ui.row(&self.model) {
+            None => return,
+            Some(PanelRow::Player) => Action::PlayPause,
+            Some(PanelRow::Volume) => Action::ToggleMute,
+            Some(PanelRow::Output) => Action::CycleSink(1),
+            Some(PanelRow::Mic) => Action::ToggleMic,
+            Some(PanelRow::Layout) => Action::CycleLayout,
+            Some(PanelRow::Dnd) => Action::ToggleDnd,
+        };
+        self.act(action);
     }
 }
 
 fn interactivity(modal: bool) -> KeyboardInteractivity {
     if modal { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None }
-}
-
-fn start(command: &str) -> Result<()> {
-    let status = Process::new("setsid").args(["--fork", "sh", "-c", command]).status()?;
-    anyhow::ensure!(status.success(), "could not start {command}");
-    Ok(())
 }
 
 impl CompositorHandler for App {
@@ -1116,7 +1186,10 @@ impl PointerHandler for App {
                     }
                     PointerEventKind::Press { button, .. } => self.press(button, x, y),
                     PointerEventKind::Release { .. } => self.drag = None,
-                    PointerEventKind::Axis { vertical, .. } => self.scroll(vertical.absolute, x, y),
+                    PointerEventKind::Axis { horizontal, vertical, .. } => {
+                        self.swipe(horizontal.absolute);
+                        self.scroll(vertical.absolute, x, y);
+                    }
                 }
             } else {
                 let edge = |s: &&Screen| s.edge.as_ref().is_some_and(|e| is(&e.layer));

@@ -11,6 +11,7 @@ use crate::launch::{Entry, Launcher, Mode};
 pub enum Action {
     Workspace(i64),
     TogglePanel,
+    Show(Slide),
     Volume(f32),
     VolumeStep(f32),
     ToggleMute,
@@ -21,7 +22,6 @@ pub enum Action {
     PlayPause,
     Next,
     Previous,
-    StartPlayer,
     Pick(usize),
     SwitchMode(Mode),
 }
@@ -196,7 +196,7 @@ pub enum Event {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
     Launch(Mode),
-    Panel,
+    Panel(Option<Slide>),
     Peek,
     /// The main key went down or up.
     Hold,
@@ -333,7 +333,60 @@ impl Model {
     }
 }
 
-/// Rows of the panel that react to the keyboard.
+/// The panel shows one of these at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slide {
+    Music,
+    Sound,
+    Time,
+    System,
+}
+
+impl Slide {
+    const ALL: [Slide; 4] = [Slide::Music, Slide::Sound, Slide::Time, Slide::System];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Slide::Music => "music",
+            Slide::Sound => "sound",
+            Slide::Time => "time",
+            Slide::System => "system",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Slide> {
+        Self::ALL.into_iter().find(|s| s.name() == name)
+    }
+
+    /// The slides that have something to show.
+    pub fn available(model: &Model) -> Vec<Slide> {
+        let shown = |s: &Slide| match s {
+            Slide::Music => model.player.is_some(),
+            Slide::Sound => model.audio.is_some(),
+            Slide::Time | Slide::System => true,
+        };
+        Self::ALL.into_iter().filter(shown).collect()
+    }
+
+    /// Rows that react to the keyboard.
+    pub fn rows(self, model: &Model) -> Vec<PanelRow> {
+        match self {
+            Slide::Music => vec![PanelRow::Player],
+            Slide::Sound => {
+                let mic = model.audio.as_ref().and_then(|a| a.mic_muted);
+                let mut rows = vec![PanelRow::Volume, PanelRow::Output];
+                rows.extend(mic.map(|_| PanelRow::Mic));
+                rows
+            }
+            Slide::Time => vec![],
+            Slide::System => {
+                let layout = (!model.hypr.layouts.is_empty()).then_some(PanelRow::Layout);
+                layout.into_iter().chain(model.dnd.map(|_| PanelRow::Dnd)).collect()
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelRow {
     Player,
@@ -342,22 +395,6 @@ pub enum PanelRow {
     Mic,
     Layout,
     Dnd,
-}
-
-impl PanelRow {
-    pub const ALL: [PanelRow; 6] = [
-        PanelRow::Player,
-        PanelRow::Volume,
-        PanelRow::Output,
-        PanelRow::Mic,
-        PanelRow::Layout,
-        PanelRow::Dnd,
-    ];
-
-    pub fn offset(self, by: i32) -> PanelRow {
-        let at = Self::ALL.iter().position(|r| *r == self).unwrap_or(0) as i32;
-        Self::ALL[(at + by).rem_euclid(Self::ALL.len() as i32) as usize]
-    }
 }
 
 /// What is on screen right now.
@@ -386,7 +423,9 @@ pub struct Ui {
     /// Name of the monitor the island is on.
     pub monitor: String,
     pub launcher: Launcher,
-    pub row: PanelRow,
+    /// The last slide shown. It may be unavailable, see `slide()`.
+    slide: Slide,
+    row: usize,
     page: View,
     flash: Option<(Flash, Instant)>,
     /// The pointer rests on the screen edge since then.
@@ -405,7 +444,8 @@ impl Ui {
         Ui {
             monitor: String::new(),
             launcher,
-            row: PanelRow::Volume,
+            slide: Slide::Time,
+            row: 0,
             page: View::Hidden,
             flash: None,
             edge: None,
@@ -479,11 +519,15 @@ impl Ui {
                 self.open(View::Launcher, monitor);
                 self.launcher.open(mode);
             }
-            Command::Panel => {
-                if self.page == View::Panel {
+            Command::Panel(slide) => {
+                let slide = slide.unwrap_or(self.slide(model));
+                if self.page == View::Panel && self.slide(model) == slide {
                     return self.close();
                 }
-                self.open(View::Panel, monitor);
+                if self.page != View::Panel {
+                    self.open(View::Panel, monitor);
+                }
+                self.show_slide(slide);
             }
             Command::Peek => {
                 if self.page == View::Bar {
@@ -538,7 +582,43 @@ impl Ui {
         self.flash = None;
         self.hide_at = None;
         self.edge = None;
-        self.row = PanelRow::Volume;
+        self.row = 0;
+    }
+
+    /// The slide on show, or the clock if the wanted one has nothing to show.
+    pub fn slide(&self, model: &Model) -> Slide {
+        let there = Slide::available(model).contains(&self.slide);
+        if there { self.slide } else { Slide::Time }
+    }
+
+    /// The focused row of the slide.
+    pub fn row(&self, model: &Model) -> Option<PanelRow> {
+        let rows = self.slide(model).rows(model);
+        rows.get(self.row.min(rows.len().saturating_sub(1))).copied()
+    }
+
+    /// Open the panel at a slide, or go there.
+    pub fn show_slide(&mut self, slide: Slide) {
+        if self.page != View::Panel {
+            self.open(View::Panel, self.monitor.clone());
+        }
+        self.slide = slide;
+        self.row = 0;
+    }
+
+    /// Go some slides forwards or backwards, around the end.
+    pub fn turn(&mut self, by: i32, model: &Model) {
+        let slides = Slide::available(model);
+        let at = slides.iter().position(|s| *s == self.slide(model)).unwrap_or(0);
+        self.show_slide(slides[(at as i32 + by).rem_euclid(slides.len() as i32) as usize]);
+    }
+
+    pub fn step_row(&mut self, by: i32, model: &Model) {
+        let rows = self.slide(model).rows(model).len();
+        if rows > 0 {
+            let at = self.row.min(rows - 1) as i32;
+            self.row = (at + by).rem_euclid(rows as i32) as usize;
+        }
     }
 
     pub fn toggle_panel(&mut self) {
@@ -717,6 +797,43 @@ mod tests {
         assert_eq!(ui.view(), View::Workspaces);
         ui.tick(&m, t + MS(6000));
         assert_eq!(ui.view(), View::Hidden);
+    }
+
+    #[test]
+    fn slides_skip_what_is_missing() {
+        let (mut ui, t) = ui();
+        let mut m = model(false);
+        ui.command(Command::Panel(None), &m, t);
+        assert_eq!((ui.view(), ui.slide(&m), ui.row(&m)), (View::Panel, Slide::Time, None));
+        ui.turn(1, &m);
+        assert_eq!(ui.slide(&m), Slide::System);
+        ui.turn(1, &m);
+        assert_eq!(ui.slide(&m), Slide::Time, "no player and no audio yet");
+        m.audio = Some(audio(0.5));
+        ui.turn(-1, &m);
+        assert_eq!((ui.slide(&m), ui.row(&m)), (Slide::Sound, Some(PanelRow::Volume)));
+        ui.step_row(-1, &m);
+        assert_eq!(ui.row(&m), Some(PanelRow::Mic));
+        // The microphone is unplugged, then all audio goes away.
+        m.audio.as_mut().unwrap().mic_muted = None;
+        assert_eq!(ui.row(&m), Some(PanelRow::Output));
+        m.audio = None;
+        assert_eq!((ui.slide(&m), ui.row(&m)), (Slide::Time, None));
+    }
+
+    #[test]
+    fn slide_commands_open_switch_and_close() {
+        let (mut ui, t) = ui();
+        let mut m = model(false);
+        m.audio = Some(audio(0.5));
+        ui.command(Command::Panel(Some(Slide::Sound)), &m, t);
+        ui.command(Command::Panel(Some(Slide::System)), &m, t);
+        assert_eq!((ui.view(), ui.slide(&m)), (View::Panel, Slide::System));
+        ui.command(Command::Panel(Some(Slide::System)), &m, t);
+        assert_eq!(ui.view(), View::Hidden);
+        // It reopens where it was.
+        ui.command(Command::Panel(None), &m, t);
+        assert_eq!((ui.view(), ui.slide(&m)), (View::Panel, Slide::System));
     }
 
     #[test]

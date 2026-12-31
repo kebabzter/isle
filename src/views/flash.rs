@@ -91,7 +91,13 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
         }
     }
     s.cols = s.cols.max(12);
-    s.click(0.0, 0.0, s.cols as f32, Action::TogglePanel);
+    let slide = match flash {
+        Flash::Volume | Flash::Mic(_) => Slide::Sound,
+        Flash::Track => Slide::Music,
+        Flash::TimerDone => Slide::Time,
+        _ => Slide::System,
+    };
+    s.click(0.0, 0.0, s.cols as f32, Action::Show(slide));
     s
 }
 
