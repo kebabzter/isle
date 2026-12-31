@@ -1,5 +1,5 @@
 diff --git a/.config/hypr/hyprland.lua b/.config/hypr/hyprland.lua
-index 1f148ba..272b123 100644
+index 1f148ba..ee8ad02 100644
 --- a/.config/hypr/hyprland.lua
 +++ b/.config/hypr/hyprland.lua
 @@ -62,7 +62,8 @@ hl.monitor({
@@ -33,7 +33,7 @@ index 1f148ba..272b123 100644
  hl.bind(mainMod .. " + D", hl.dsp.exec_cmd("swaync-client -d")) -- toggle Do Not Disturb
  
  hl.bind("PRINT", hl.dsp.exec_cmd("hyprshot -m window"))
-@@ -322,8 +323,19 @@ hl.bind("SHIFT + PRINT", hl.dsp.exec_cmd("hyprshot --clipboard-only -m region"))
+@@ -322,8 +323,24 @@ hl.bind("SHIFT + PRINT", hl.dsp.exec_cmd("hyprshot --clipboard-only -m region"))
  hl.bind(mainMod .. "+ SHIFT + PRINT", hl.dsp.exec_cmd("hyprshot -m region"))
  hl.bind(mainMod .. "+ SHIFT + L", hl.dsp.exec_cmd("gtklock"))
  
@@ -41,6 +41,8 @@ index 1f148ba..272b123 100644
 -hl.bind(mainMod .. "+ SHIFT + P", hl.dsp.exec_cmd("$HOME/.local/bin/scripts/open-pdf.sh"))
 +-- Open pdf with isle 
 +hl.bind(mainMod .. "+ SHIFT + P", hl.dsp.exec_cmd(isle .. " pdf"))
++-- Projects, each in its tmux session
++hl.bind(mainMod .. " + G", hl.dsp.exec_cmd(isle .. " projects"))
 +
 +-- Island
 +hl.bind(mainMod .. " + I", hl.dsp.exec_cmd(isle .. " panel")) -- where it was last
@@ -49,13 +51,16 @@ index 1f148ba..272b123 100644
 +hl.bind(mainMod .. " + T", hl.dsp.exec_cmd(isle .. " time"))
 +hl.bind(mainMod .. " + Y", hl.dsp.exec_cmd(isle .. " system"))
 +hl.bind(mainMod .. " + B", hl.dsp.exec_cmd(isle .. " peek")) -- the bar, for a moment
++hl.bind(mainMod .. " + SHIFT + T", hl.dsp.exec_cmd(isle .. " timer")) -- start, pause, resume
++-- The window that wants attention, or else the last one
++hl.bind(mainMod .. " + U", hl.dsp.focus({ urgent_or_last = true }))
 +-- Holding the main key shows the workspaces
 +hl.bind("SUPER_L", hl.dsp.event("isle hold"), { non_consuming = true })
 +hl.bind("SUPER + SUPER_L", hl.dsp.event("isle release"), { release = true, non_consuming = true, transparent = true, ignore_mods = true })
  
  hl.bind(mainMod .. " + ALT + R", hl.dsp.exec_cmd('hyprctl keyword monitor "HDMI-A-1,1920x1080@119.88Hz,auto,1"'))
  
-@@ -367,8 +379,11 @@ hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(),   { mouse = true })
+@@ -367,8 +384,11 @@ hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(),   { mouse = true })
  hl.bind(mainMod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
  
  -- Laptop multimedia keys for volume and LCD brightness
@@ -69,7 +74,7 @@ index 1f148ba..272b123 100644
  hl.bind("XF86AudioMute",        hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"),     { locked = true, repeating = true })
  hl.bind("XF86AudioMicMute",     hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"),   { locked = true, repeating = true })
  hl.bind("XF86MonBrightnessUp",  hl.dsp.exec_cmd("brightnessctl -e4 -n2 set 5%+"),                  { locked = true, repeating = true })
-@@ -428,6 +443,13 @@ hl.window_rule({
+@@ -428,6 +448,13 @@ hl.window_rule({
      no_focus = true,
  })
  

@@ -9,18 +9,19 @@ mod swaync;
 mod timer;
 
 use std::{
+    path::PathBuf,
     sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use calloop::channel::Sender;
 
 use crate::{
     config::Config,
     launch::{self, Mode},
-    state::{Action, Event},
+    state::{Action, Event, Timer},
 };
 
 pub type Tx = Sender<Event>;
@@ -99,21 +100,66 @@ impl Controls {
             }
         })?;
         let controls = Controls { audio, bus, tx, config: config.clone() };
-        controls.scan(Mode::Apps);
-        controls.scan(Mode::Pdf);
+        Mode::ALL.into_iter().for_each(|mode| controls.scan(mode));
         Ok(controls)
     }
 
-    /// Look for apps or PDFs again in the background.
+    /// Look for apps, PDFs or projects again in the background.
     pub fn scan(&self, mode: Mode) {
         let (tx, config) = (self.tx.clone(), self.config.clone());
         thread::spawn(move || {
             let entries = match mode {
                 Mode::Apps => launch::scan_apps(),
                 Mode::Pdf => launch::scan_pdfs(&config.pdf_dirs, &config.home),
+                Mode::Projects => launch::scan_projects(&config.project_dirs, &config.home),
             };
             let _ = tx.send(Event::Entries(mode, entries));
         });
+    }
+
+    /// Do something that takes a moment, and report it if it fails.
+    fn attempt(&self, what: impl FnOnce(&Config) -> Result<()> + Send + 'static) {
+        let (tx, config) = (self.tx.clone(), self.config.clone());
+        thread::spawn(move || {
+            if let Err(e) = what(&config) {
+                let _ = tx.send(Event::Failed(format!("{e:#}")));
+            }
+        });
+    }
+
+    /// Go to the tmux session of a project.
+    pub fn enter_project(&self, dir: PathBuf) {
+        self.attempt(move |config| {
+            launch::enter_project(&dir, &config.terminal, hyprland::focus_process)
+        });
+    }
+
+    /// Go to a tool, or start it if it has no window yet.
+    pub fn open_tool(&self, line: String) {
+        self.attempt(move |config| match launch::tool(&line) {
+            Some((entry, class)) if !hyprland::focus_class(&class) => launch::run(&entry, config),
+            _ => Ok(()),
+        });
+    }
+
+    /// Start a timer that ends at this Unix time.
+    pub fn start_timer(&self, end: i64) {
+        let tx = self.tx.clone();
+        self.attempt(move |config| {
+            let script = &config.timer;
+            if !script.to_str().is_some_and(launch::in_path) {
+                let _ = tx.send(Event::Timer(None));
+                bail!("{} is not installed", script.display());
+            }
+            timer::begin(script, end).inspect_err(|_| {
+                let _ = tx.send(Event::Timer(None));
+            })
+        });
+    }
+
+    /// Change the timer. Returns what it is now.
+    pub fn change_timer(to: impl FnOnce(Timer) -> Option<Timer>) -> Result<Option<Timer>> {
+        timer::change(to)
     }
 
     /// Signal strength is only read while someone is looking.

@@ -51,6 +51,8 @@ pub enum Target {
     Slides,
     /// The entries of the launcher.
     List,
+    /// The minutes of the timer.
+    Timer,
 }
 
 /// Scroll events this close together belong to one gesture.

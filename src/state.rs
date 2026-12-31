@@ -36,6 +36,15 @@ pub enum Action {
     SeekSlider,
     /// By this many seconds.
     SeekStep(i64),
+    /// Start, pause or continue the timer.
+    ToggleTimer,
+    /// Make it longer or shorter by this many minutes.
+    TimerStep(i32),
+    StopTimer,
+    /// Turn the calendar by this many months.
+    TurnMonth(i32),
+    /// Start the full tool behind the slide.
+    OpenTool,
     Pick(usize),
     SwitchMode(Mode),
 }
@@ -47,6 +56,8 @@ pub struct Workspace {
     pub monitor: String,
     /// Short names of the apps on it, each once.
     pub apps: Vec<String>,
+    /// An app here that wants attention, while nobody is looking.
+    pub urgent: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -150,6 +161,42 @@ pub enum Timer {
     Done,
 }
 
+/// A timer can be shortened to this many seconds, and no further.
+const TIMER_MIN: i64 = 60;
+const TIMER_MAX: i64 = 24 * 3600 - 1;
+
+impl Timer {
+    /// Seconds left at a Unix time.
+    pub fn left(&self, unix: i64) -> Option<i64> {
+        match self {
+            Timer::Running(end) => Some((end - unix).max(0)),
+            Timer::Paused(left) => Some(*left),
+            Timer::Done => None,
+        }
+    }
+
+    /// Paused if it was running, and the other way round.
+    pub fn toggled(&self, unix: i64) -> Timer {
+        match self {
+            Timer::Running(end) => Timer::Paused((end - unix).max(0)),
+            Timer::Paused(left) => Timer::Running(unix + left),
+            Timer::Done => Timer::Done,
+        }
+    }
+
+    /// Longer or shorter by some minutes.
+    pub fn stepped(&self, minutes: i32, unix: i64) -> Timer {
+        let Some(left) = self.left(unix) else { return self.clone() };
+        // One that is almost over does not get longer by making it shorter.
+        let least = TIMER_MIN.min(left);
+        let to = (left + minutes as i64 * 60).clamp(least, TIMER_MAX.max(left));
+        match self {
+            Timer::Paused(_) => Timer::Paused(to),
+            _ => Timer::Running(unix + to),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Player {
     /// What the player calls this track. Empty if it cannot seek.
@@ -193,7 +240,14 @@ pub enum Flash {
     BatteryLow(u8),
     Net,
     Track,
+    /// Started, paused or continued from here.
+    Timer,
     TimerDone,
+    /// An app on a workspace that is not on screen wants attention.
+    Urgent {
+        app: String,
+        workspace: String,
+    },
     /// Something could not be started.
     Failed(String),
 }
@@ -203,7 +257,8 @@ impl Flash {
         Duration::from_millis(match self {
             Flash::Volume | Flash::Brightness(_) | Flash::Mic(_) | Flash::Layout => 1300,
             Flash::Output | Flash::Dnd(_) | Flash::Power { .. } | Flash::Net => 1800,
-            Flash::Track => 2800,
+            Flash::Timer => 1800,
+            Flash::Track | Flash::Urgent { .. } => 2800,
             Flash::BatteryLow(_) | Flash::TimerDone | Flash::Failed(_) => 6000,
         })
     }
@@ -219,12 +274,16 @@ impl Flash {
                 | Flash::Power { .. }
                 | Flash::Net
                 | Flash::Track
+                | Flash::Timer
         )
     }
 
     /// Only answers to a key press and warnings may cover a fullscreen window.
     fn over_fullscreen(&self) -> bool {
-        !matches!(self, Flash::Track | Flash::Net | Flash::Power { .. } | Flash::Output)
+        !matches!(
+            self,
+            Flash::Track | Flash::Net | Flash::Power { .. } | Flash::Output | Flash::Urgent { .. }
+        )
     }
 
     /// Warnings wait for their turn instead of getting lost.
@@ -248,6 +307,7 @@ impl Flash {
             Flash::Layout | Flash::Dnd(_) => slide == Slide::System,
             Flash::Net | Flash::Power { .. } => slide == Slide::System,
             Flash::Track => slide == Slide::Music,
+            Flash::Timer => slide == Slide::Time,
             _ => false,
         }
     }
@@ -256,7 +316,12 @@ impl Flash {
     fn is_answer(&self) -> bool {
         matches!(
             self,
-            Flash::Volume | Flash::Mic(_) | Flash::Brightness(_) | Flash::Layout | Flash::Dnd(_)
+            Flash::Volume
+                | Flash::Mic(_)
+                | Flash::Brightness(_)
+                | Flash::Layout
+                | Flash::Dnd(_)
+                | Flash::Timer
         )
     }
 }
@@ -273,6 +338,8 @@ pub enum Event {
     Timer(Option<Timer>),
     Player(Option<Player>),
     Entries(Mode, Vec<Entry>),
+    /// Something that was asked for did not work.
+    Failed(String),
     Command(Command),
 }
 
@@ -288,6 +355,7 @@ pub enum Command {
     Volume(i32),
     ToggleMute,
     ToggleMic,
+    ToggleTimer,
     /// Try another corner radius until the next start.
     Radius(f32),
     /// Try another outline until the next start.
@@ -362,11 +430,7 @@ impl Model {
     }
 
     pub fn timer_left(&self) -> Option<i64> {
-        match self.timer {
-            Some(Timer::Running(end)) => Some((end - self.unix).max(0)),
-            Some(Timer::Paused(left)) => Some(left),
-            _ => None,
-        }
+        self.timer.as_ref()?.left(self.unix)
     }
 
     /// Set the volume here at once, before the sound server knows.
@@ -418,8 +482,20 @@ impl Model {
                 let changed = !self.hypr.layouts.is_empty()
                     && self.hypr.layouts == new.layouts
                     && self.hypr.layout != new.layout;
-                self.hypr = new;
-                changed.then_some(Flash::Layout)
+                let old = std::mem::replace(&mut self.hypr, new);
+                if changed {
+                    return Some(Flash::Layout);
+                }
+                // Quiet means quiet. The workspaces still show it.
+                if self.dnd == Some(true) {
+                    return None;
+                }
+                let known = |w: &Workspace| {
+                    old.workspaces.iter().any(|o| o.id == w.id && o.urgent == w.urgent)
+                };
+                let calling = |w: &&Workspace| w.urgent.is_some() && !known(w);
+                let w = self.hypr.workspaces.iter().find(calling)?;
+                Some(Flash::Urgent { app: w.urgent.clone()?, workspace: w.name.clone() })
             }
             Event::Audio(new) => {
                 let new = new.map(|a| self.reconcile(a));
@@ -487,7 +563,7 @@ impl Model {
                 };
                 (news && new.playing && !new.title.is_empty()).then_some(Flash::Track)
             }
-            Event::Entries(..) | Event::Command(_) => None,
+            Event::Entries(..) | Event::Command(_) | Event::Failed(_) => None,
         }
     }
 }
@@ -537,7 +613,7 @@ impl Slide {
                 let below = [Some(PanelItem::Output), mic].into_iter().flatten().collect();
                 vec![vec![PanelItem::Volume], below]
             }
-            Slide::Time => vec![],
+            Slide::Time => vec![vec![PanelItem::Calendar], vec![PanelItem::Timer]],
             Slide::System => {
                 let layout = (model.hypr.layouts.len() > 1).then_some(PanelItem::Layout);
                 let dnd = model.dnd.map(|_| PanelItem::Dnd);
@@ -554,6 +630,8 @@ pub enum PanelItem {
     Volume,
     Output,
     Mic,
+    Calendar,
+    Timer,
     Layout,
     Dnd,
 }
@@ -591,6 +669,8 @@ pub struct Ui {
     item: Option<PanelItem>,
     /// Months the calendar is away from today.
     months: i32,
+    /// Minutes that the next timer will run.
+    pub minutes: u32,
     page: View,
     flash: Option<(Flash, Instant)>,
     /// Warnings that wait until they can be seen.
@@ -622,6 +702,7 @@ impl Ui {
             slide: Slide::Time,
             item: None,
             months: 0,
+            minutes: 60,
             page: View::Hidden,
             flash: None,
             waiting: Vec::new(),
@@ -969,6 +1050,14 @@ impl Ui {
         self.months = if by == 0 { 0 } else { self.months + by };
     }
 
+    /// Change how long the next timer will run. Larger steps land on multiples
+    /// of themselves, as for the volume.
+    pub fn step_minutes(&mut self, by: i32) {
+        let (at, size) = (self.minutes as i32, by.abs().max(1));
+        let to = if by > 0 { (at / size + 1) * size } else { (at - 1).div_euclid(size) * size };
+        self.minutes = to.clamp(1, 24 * 60 - 1) as u32;
+    }
+
     // ---- Time ----
 
     /// Let time pass. Returns whether anything visible changed.
@@ -1156,7 +1245,8 @@ mod tests {
         let (mut ui, t) = ui();
         let mut m = model(false);
         ui.command(Command::Panel(None), &m, t);
-        assert_eq!((ui.view(), ui.slide(), ui.item(&m)), (View::Panel, Slide::Time, None));
+        let calendar = Some(PanelItem::Calendar);
+        assert_eq!((ui.view(), ui.slide(), ui.item(&m)), (View::Panel, Slide::Time, calendar));
         ui.turn(1, &m);
         assert_eq!(ui.slide(), Slide::System);
         ui.turn(1, &m);
@@ -1418,6 +1508,55 @@ mod tests {
         assert_eq!(ui.month(&m), date(2026, 12, 1));
         ui.turn_month(-12);
         assert_eq!(ui.month(&m), date(2025, 12, 1));
+    }
+
+    #[test]
+    fn timers_stretch_pause_and_go_on() {
+        let running = Timer::Running(1000 + 600);
+        assert_eq!(running.left(1000), Some(600));
+        assert_eq!(running.toggled(1000), Timer::Paused(600));
+        assert_eq!(Timer::Paused(600).toggled(5000), Timer::Running(5600));
+        assert_eq!(running.stepped(5, 1000), Timer::Running(1000 + 900));
+        assert_eq!(Timer::Paused(600).stepped(-5, 0), Timer::Paused(300));
+        // It stops at a minute, and never grows from being shortened.
+        assert_eq!(Timer::Paused(200).stepped(-5, 0), Timer::Paused(60));
+        assert_eq!(Timer::Paused(20).stepped(-5, 0), Timer::Paused(20));
+        assert_eq!(Timer::Done.stepped(5, 0), Timer::Done);
+    }
+
+    #[test]
+    fn the_next_timer_moves_in_round_steps() {
+        let (mut ui, _) = ui();
+        let mut step = |by| {
+            ui.step_minutes(by);
+            ui.minutes
+        };
+        assert_eq!([step(5), step(1), step(5), step(-5), step(-1)], [65, 66, 70, 65, 64]);
+        for _ in 0..30 {
+            step(-5);
+        }
+        assert_eq!([step(-5), step(5), step(-1)], [1, 5, 4]);
+    }
+
+    #[test]
+    fn attention_is_called_for_once() {
+        let mut m = model(false);
+        let hypr = |urgent: Option<&str>| {
+            let mut h = model(false).hypr;
+            let urgent = urgent.map(str::to_owned);
+            h.workspaces =
+                vec![Workspace { id: 3, name: "3".into(), urgent, ..Default::default() }];
+            Event::Hypr(h)
+        };
+        let call = |app: &str| Some(Flash::Urgent { app: app.into(), workspace: "3".into() });
+        assert_eq!(m.apply(hypr(None)), None);
+        assert_eq!(m.apply(hypr(Some("zen"))), call("zen"));
+        assert_eq!(m.apply(hypr(Some("zen"))), None);
+        assert_eq!(m.apply(hypr(Some("kitty"))), call("kitty"));
+        assert_eq!(m.apply(hypr(None)), None);
+        m.dnd = Some(true);
+        assert_eq!(m.apply(hypr(Some("zen"))), None);
+        assert!(m.hypr.workspaces[0].urgent.is_some());
     }
 
     #[test]

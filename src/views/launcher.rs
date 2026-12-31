@@ -10,15 +10,15 @@ use crate::{
 
 const COLS: u16 = 64;
 
-/// The app and PDF launcher.
+/// The launcher for apps, PDFs and projects.
 pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
     let l = &ui.launcher;
     let mode = l.mode();
-    let tab = |m, name: &str| (name.to_owned(), if m == mode { t.bright } else { t.dim });
+    let tab = |m: Mode| (m.name().to_owned(), if m == mode { t.bright } else { t.dim });
     let mut s = Scene {
         cols: COLS,
         pad_y: 6,
-        title: vec![tab(Mode::Apps, "apps"), tab(Mode::Pdf, "pdf")],
+        title: Mode::ALL.map(tab).to_vec(),
         note: Some(match ui.echo() {
             Some(flash) => flash::echo(flash, model, t),
             None => (format!("{}/{}", l.matches(), l.total()), t.dim),
@@ -27,9 +27,12 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
     };
     // The labels in the frame are tabs. Where they start depends a little on
     // the corners, so the areas meet halfway.
-    for (col, cols, mode) in [(-1.0, 6.5, Mode::Apps), (5.5, 5.5, Mode::Pdf)] {
+    let (mut col, mut next) = (-1.0, -0.5);
+    for mode in Mode::ALL {
+        next += cells(mode.name()) as f32 + 2.0;
         let click = Some(Action::SwitchMode(mode));
-        s.hits.push(Hit { col, row: -1.2, cols, rows: 1.1, click, ..Hit::default() });
+        s.hits.push(Hit { col, row: -1.2, cols: next - col, rows: 1.1, click, ..Hit::default() });
+        col = next;
     }
 
     let prompt = s.bold(0.0, 0.0, "> ", t.green);
@@ -41,6 +44,7 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
         let hint = match mode {
             Mode::Apps => "time to search huh..",
             Mode::Pdf => "open a pdf..",
+            Mode::Projects => "get to work..",
         };
         s.text(end + 2.0, 0.0, hint, t.dim);
     }
@@ -54,9 +58,12 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
         let room = COLS as usize - 3;
         let detail = match mode {
             Mode::Apps => fit(&entry.detail, 22),
-            Mode::Pdf => fit_left(&entry.detail, 26),
+            Mode::Pdf | Mode::Projects => fit_left(&entry.detail, 26),
         };
         let title = fit(&entry.title, room - cells(&detail) - 2);
+        if entry.open {
+            s.text(0.0, row, "•", t.green);
+        }
         title_spans(&mut s, 2.0, row, &title, &found.matched, selected, t);
         s.text(
             (COLS - 1) as f32 - cells(&detail) as f32,
@@ -71,6 +78,7 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
         let text = match (l.total(), mode) {
             (0, Mode::Apps) => "looking for apps..",
             (0, Mode::Pdf) => "no pdfs in the configured folders",
+            (0, Mode::Projects) => "no projects in the configured folders",
             _ => "nothing matches",
         };
         s.text(2.0, row, text, t.dim);

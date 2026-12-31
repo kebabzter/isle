@@ -24,6 +24,7 @@ usage: isle [COMMAND]
 Without a command, isle runs the island. Commands talk to the running one:
   apps     open or close the app launcher
   pdf      open or close the PDF launcher
+  projects open or close the list of projects, which open in tmux
   panel    open or close the panel where it was last
   music, sound, time, system
            open the panel at this slide, or close it
@@ -34,6 +35,7 @@ Without a command, isle runs the island. Commands talk to the running one:
            change the volume by this many percent
   mute, mic
            mute or unmute the sound or the microphone
+  timer    start the timer, or pause it, or let it go on
   radius PX
            try another corner radius, 0 is square
   border frame, edge, hairline or none

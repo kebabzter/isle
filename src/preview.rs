@@ -19,10 +19,13 @@ use crate::{
     views,
 };
 
-pub const SAMPLES: [&str; 38] = [
+pub const SAMPLES: [&str; 42] = [
     "bar",
     "ws",
     "ws-many",
+    "ws-call",
+    "call",
+    "timer-on",
     "bar-quiet",
     "bar-long",
     "bar-bare",
@@ -57,6 +60,7 @@ pub const SAMPLES: [&str; 38] = [
     "echo",
     "apps",
     "pdf",
+    "projects",
     "empty",
 ];
 
@@ -69,6 +73,8 @@ fn entry(title: &str, detail: &str) -> Entry {
         title: title.into(),
         detail: detail.into(),
         keywords: String::new(),
+        at: 0,
+        open: false,
         target: Target::Pdf("/".into()),
     }
 }
@@ -80,6 +86,7 @@ fn model() -> Model {
         name: id.to_string(),
         monitor: monitor.into(),
         apps: apps.iter().map(|a| a.to_string()).collect(),
+        urgent: None,
     };
     m.hypr = Hypr {
         workspaces: vec![
@@ -144,6 +151,10 @@ fn launcher(mode: Mode, query: &str) -> Launcher {
     ];
     l.set_entries(Mode::Apps, apps.map(|(a, b)| entry(a, b)).to_vec());
     l.set_entries(Mode::Pdf, pdfs.map(|(a, b)| entry(a, b)).to_vec());
+    let projects = [("the-food-app", "~/dev/work"), ("rusty-rails", "~/dev/uni/year-2")];
+    let mut projects = projects.map(|(a, b)| entry(a, b));
+    projects[0].open = true;
+    l.set_entries(Mode::Projects, projects.to_vec());
     l.open(mode);
     query.chars().for_each(|c| l.insert(&c.to_string(), None));
     l
@@ -161,13 +172,18 @@ fn sample(name: &str) -> Result<(Model, Ui)> {
             ui.command(Command::Peek, &m, now);
             ui.volume_changed(now);
         }
-        "ws" | "ws-many" => {
+        "ws" | "ws-many" | "ws-call" => {
+            if name == "ws-call" {
+                m.hypr.workspaces[3].urgent = Some("discord".into());
+                m.battery.as_mut().unwrap().percent = 14;
+            }
             if name == "ws-many" {
                 m.hypr.workspaces.extend((6..=10).map(|id| Workspace {
                     id,
                     name: id.to_string(),
                     monitor: "eDP-1".into(),
                     apps: vec!["some-long-app-name".into()],
+                    urgent: None,
                 }));
             }
             ui.command(Command::Hold, &m, now);
@@ -222,6 +238,11 @@ fn sample(name: &str) -> Result<(Model, Ui)> {
         "net" => flash(&m, Flash::Net),
         "track" => flash(&m, Flash::Track),
         "timer" => flash(&m, Flash::TimerDone),
+        "timer-on" => {
+            m.timer = Some(Timer::Paused(2232));
+            flash(&m, Flash::Timer);
+        }
+        "call" => flash(&m, Flash::Urgent { app: "discord".into(), workspace: "5".into() }),
         "time" => {
             m.timer = Some(Timer::Running(m.unix + 5077));
             ui.command(Command::Panel(Some(Slide::Time)), &m, now);
@@ -242,6 +263,7 @@ fn sample(name: &str) -> Result<(Model, Ui)> {
         "time-month" => {
             ui.command(Command::Panel(Some(Slide::Time)), &m, now);
             ui.turn_month(2);
+            ui.focus(PanelItem::Timer);
         }
         "system-dnd" => {
             (m.dnd, m.hypr.layout) = (Some(true), 1);
@@ -281,7 +303,8 @@ fn sample(name: &str) -> Result<(Model, Ui)> {
             ui.command(Command::Panel(Some(Slide::System)), &m, now);
         }
         "time-early" => {
-            m.now = date(2027, 1, 3).at(9, 5, 0, 0);
+            m.now = date(2027, 2, 3).at(9, 5, 0, 0);
+            m.timer = Some(Timer::Paused(2232));
             ui.command(Command::Panel(Some(Slide::Time)), &m, now);
         }
         "echo" => {
@@ -295,6 +318,7 @@ fn sample(name: &str) -> Result<(Model, Ui)> {
             "fi".chars().for_each(|c| ui.launcher.insert(&c.to_string(), None));
         }
         "pdf" => ui.command(Command::Launch(Mode::Pdf), &m, now),
+        "projects" => ui.command(Command::Launch(Mode::Projects), &m, now),
         "empty" => {
             ui.command(Command::Launch(Mode::Apps), &m, now);
             "zzz".chars().for_each(|c| ui.launcher.insert(&c.to_string(), None));

@@ -7,13 +7,13 @@ It looks like a terminal: one font, few colours, no gradients. One box grows and
 | View | Shows | Opens with |
 |---|---|---|
 | Bar | Playing track, timer, sound, DND, network, battery, layout, clock | Pointer at the top edge, or `isle peek` |
-| Workspaces | Each workspace and its apps | Holding `SUPER` |
-| Flash | What just changed: volume, layout, track, charger, low battery, network | By itself, for a moment |
+| Workspaces | Each workspace and its apps, the time, a low battery | Holding `SUPER` |
+| Flash | What just changed: volume, layout, track, charger, low battery, network, an app that wants attention | By itself, for a moment |
 | Music | Track, progress, controls | `isle music` |
 | Sound | Volume, output device, microphone | `isle sound` |
-| Time | Clock, timer, calendar | `isle time` |
+| Time | Clock, calendar, timer with controls | `isle time` |
 | System | Layout, DND, network, battery | `isle system` |
-| Launcher | Apps and PDFs | `isle apps`, `isle pdf` |
+| Launcher | Apps, PDFs and projects | `isle apps`, `isle pdf`, `isle projects` |
 
 Parts without a source are left out: no battery means no battery glyph.
 
@@ -61,9 +61,12 @@ Anywhere, after the switch-over:
 | hold `SUPER` | Workspaces |
 | `SUPER+SPACE`, `SUPER+R` | Apps |
 | `SUPER+SHIFT+P` | PDFs |
+| `SUPER+G` | Projects |
 | `SUPER+I` | Panel, at the slide you used last |
 | `SUPER+N` / `A` / `T` / `Y` | Music (now playing) / sound (audio) / time / system |
 | `SUPER+B` | Bar for three seconds |
+| `SUPER+SHIFT+T` | Start, pause or resume the timer |
+| `SUPER+U` | Go to the window that wants attention, or else to the last one |
 | volume keys | 5%, with `Shift` 1% |
 | `SUPER+SHIFT+W` | Restart isle |
 
@@ -77,27 +80,32 @@ In the panel:
 | `1` `2` `3` `4` | Music, sound, time, system |
 | `h` `j` `k` `l`, arrows | Move between items |
 | `h` `l` on a slider | Volume by 5%, song by 5 s. With `Shift`: 1% or 1 s |
+| `h` `l` on the timer | Shorter, longer by 5 minutes. With `Shift`: 1 minute |
 | `h` `l` on the calendar | Previous, next month. `Space` goes back to today |
-| `Space`, `Enter` | Toggle or switch the item: play, mute, output, DND, layout |
+| `Space`, `Enter` | Toggle or switch the item: play, mute, output, timer, DND, layout |
+| `x` on the time slide | Stop the timer |
+| `e` | Open the full tool: Spotify, pavucontrol, the calendar or nmtui |
 | `n` `p` | Next, previous track |
-| `-` `=` | Volume down, up |
-| `m` `i` `o` `d` | Mute, mute microphone, next output, Do Not Disturb |
+| `-` `=` | Volume down, up by 5%, with `Shift` 1% |
+| `m` `i` `o` `d` `t` | Mute, mute microphone, next output, Do Not Disturb, timer |
 | `q`, `Esc` | Close |
 
-The last four rows work on every slide. What changed shows up in the corner if the slide does not show it.
+The last five rows work on every slide. What changed shows up in the corner if the slide does not show it.
 
 In the launcher:
 
 | Key | Does |
 |---|---|
-| `Tab` | Switch between apps and PDFs |
+| `Tab`, `Shift+Tab` | Next, previous list |
 | `Down` `Up`, `Ctrl+N` `Ctrl+P`, `Ctrl+J` `Ctrl+K` | Move |
 | `Enter` | Open |
-| `Ctrl+D` `Ctrl+B` | Move by a page |
+| `Page Down` `Page Up`, `Ctrl+D` `Ctrl+B` | Move by a page |
 | `Ctrl+U`, `Ctrl+W` | Clear, delete a word |
 | `Esc`, `Ctrl+C` | Close |
 
-Text typed in the Bulgarian layout also matches by its US keys. What you open often moves up.
+Text typed in the Bulgarian layout also matches by its US keys. What you open often moves up. Before you type, PDFs and projects are listed by when they were added, changed or opened last.
+
+A project opens in its tmux session, which gets the name that `tmux-sessionizer` would give it. If a terminal with tmux is open, it switches to the session. If not, a new one opens. A dot marks projects that have a session.
 
 ## Pointer
 
@@ -106,12 +114,26 @@ Text typed in the Bulgarian layout also matches by its US keys. What you open of
 | Bar | Scroll anywhere | Volume, 2% for each notch |
 | Bar | Middle-click | Mute |
 | Bar | Click a glyph | Open its slide |
+| Workspaces | Click one | Go there |
 | Volume, song position | Drag | Set it. With `Shift` it moves five times slower |
-| Volume on the sound slide | Scroll | Volume, with `Shift` 1% for each notch |
+| Volume on the sound slide | Scroll, middle-click | Volume, with `Shift` 1% for each notch. Mute |
+| Timer | Scroll, click the words below it | A minute for each notch. Start, pause, resume, stop |
+| Calendar | Click a day of another month | Go to that month |
+| Panel | Click the name of the slide | Open the full tool |
 | Panel | Scroll elsewhere, swipe sideways, click a dot | Change slide |
-| Anywhere | Right-click, click outside | Close |
+| Launcher | Click a name at the top | Change the list |
+| Panel, launcher | Click outside | Close |
+| Anywhere | Right-click | Close |
 
 A scroll keeps acting on what it started on, even if the box changes below the pointer. `Shift` has no effect on the bar, because Hyprland tells only the window with the keyboard about it, and the bar never takes the keyboard. Notices let clicks through to the window below.
+
+## Timer
+
+isle has no timer of its own. It runs the `timer` script in the background and shares its state file, `$XDG_RUNTIME_DIR/timer-state`. So a timer started in a terminal shows up on the island, both can pause it, and it survives a restart of isle.
+
+## Attention
+
+When a window asks for the focus on a workspace you cannot see, a notice names it, and the workspaces show it in red until you go there. Examples are a link that opens in a browser elsewhere, or a terminal bell. With Do Not Disturb there is no notice, only the colour.
 
 ## Settings
 
@@ -129,7 +151,16 @@ top = 4                # gap above the island, in pixels
 players = ["spotify"]  # MPRIS names
 terminal = "kitty"     # for terminal apps
 pdf_viewer = "zathura"
-pdf_dirs = ["~/Documents", "~/books"]
+pdf_dirs = ["~/Documents", "~/books", "~/Downloads", "~/Zotero"]
+project_dirs = ["~/dev", "~/dev/uni/year-1", "~/dev/uni/year-2", "~/dev/work"]
+timer = "~/.local/bin/scripts/timer"
+timer_minutes = 60     # length of a new timer
+
+[open]                 # what `e` starts, or goes to if it is open already
+music = "spotify"
+sound = "pavucontrol"
+time = "gnome-calendar"
+system = "kitty --class nmtui nmtui"  # a class tells it apart from other terminals
 
 [colors]
 base = "#181712"
@@ -143,6 +174,7 @@ bright = "#E8DDB5"
 
 - swaync still shows notifications. isle only toggles its DND.
 - A mistake in `config.toml` is shown on the island, which then runs with the defaults.
+- `project_dirs` are searched one level deep, and two for folders that only hold other projects.
 - There is no Wi-Fi picker, Bluetooth, tray or album art.
 - On a monitor with a scale above 1, isle is drawn at scale 1 and enlarged.
 - Over a fullscreen window, hovering does nothing. What you call by key still appears, and so do its effects and warnings.

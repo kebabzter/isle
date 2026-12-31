@@ -31,27 +31,52 @@ fn command_line(entry: &Entry, config: &Config) -> Vec<String> {
         Target::Pdf(path) => {
             vec![config.pdf_viewer.clone(), path.to_string_lossy().into_owned()]
         }
+        // These open in tmux instead.
+        Target::Project(_) => Vec::new(),
     }
+}
+
+/// A command line from the settings, and the class that its window will have.
+pub fn tool(line: &str) -> Option<(Entry, String)> {
+    let argv: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+    // Something in a terminal can only be told apart by a class of its own.
+    let class = argv.iter().skip_while(|a| *a != "--class").nth(1).or(argv.first())?;
+    let class = class.rsplit('/').next().unwrap_or_default().to_owned();
+    let entry = Entry {
+        key: String::new(),
+        title: class.clone(),
+        detail: String::new(),
+        keywords: String::new(),
+        at: 0,
+        open: false,
+        target: Target::App { argv, dir: None, terminal: false },
+    };
+    Some((entry, class))
 }
 
 /// Start an entry in its own session, so it outlives the island.
 pub fn run(entry: &Entry, config: &Config) -> Result<()> {
     let argv = command_line(entry, config);
     let bin = argv.first().context("empty command")?;
-    if !in_path(bin) {
-        bail!("{bin} is not installed");
-    }
-    let mut cmd = Command::new("setsid");
-    cmd.arg("--fork").args(&argv);
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let dir = match &entry.target {
         Target::App { dir: Some(dir), .. } if dir.is_dir() => dir.clone(),
         _ => config.home.clone(),
     };
+    if !in_path(bin) {
+        bail!("{bin} is not installed");
+    }
+    detach(&argv.iter().map(String::as_str).collect::<Vec<_>>(), &dir)
+}
+
+/// Start a command line in its own session.
+pub fn detach(argv: &[&str], dir: &Path) -> Result<()> {
+    let mut cmd = Command::new("setsid");
+    cmd.arg("--fork").args(argv);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     // `setsid --fork` returns at once, so waiting for it leaves no zombie.
     let status = cmd.current_dir(dir).status().context("cannot run setsid")?;
     if !status.success() {
-        bail!("could not start {bin}");
+        bail!("could not start {}", argv.first().unwrap_or(&""));
     }
     Ok(())
 }
@@ -66,6 +91,8 @@ mod tests {
             title: String::new(),
             detail: String::new(),
             keywords: String::new(),
+            at: 0,
+            open: false,
             target: Target::App {
                 argv: argv.iter().map(|s| s.to_string()).collect(),
                 dir: None,
@@ -81,6 +108,15 @@ mod tests {
         assert_eq!(command_line(&app(&["zen", "-P"], false), &config), ["zen", "-P"]);
         let pdf = Entry { target: Target::Pdf("/a b/c.pdf".into()), ..app(&[], false) };
         assert_eq!(command_line(&pdf, &config), ["zathura", "/a b/c.pdf"]);
+    }
+
+    #[test]
+    fn tools_have_a_window_class() {
+        let class = |line| tool(line).map(|(_, class)| class);
+        assert_eq!(class("pavucontrol"), Some("pavucontrol".into()));
+        assert_eq!(class("/usr/bin/gnome-calendar -d"), Some("gnome-calendar".into()));
+        assert_eq!(class("kitty --class nmtui nmtui"), Some("nmtui".into()));
+        assert_eq!(class("  "), None);
     }
 
     #[test]

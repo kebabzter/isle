@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     render::{cells, fit, fit_left, scene::Op},
-    state::Flash,
+    state::{Flash, Timer},
 };
 
 /// Narrower boxes look lost.
@@ -79,6 +79,16 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
             }
             s.cols = col as u16;
         }
+        Flash::Timer => {
+            title("timer", t.bright);
+            let paused = matches!(model.timer, Some(Timer::Paused(_)));
+            let (icon, color) = if paused { ("󰏤", t.dim) } else { ("󰔛", t.bright) };
+            line(&mut s, icon, &clock(model.timer_left().unwrap_or(0)), color, t);
+        }
+        Flash::Urgent { app, workspace } => {
+            title(&format!("workspace {}", fit(workspace, 12)), t.clay);
+            line(&mut s, "󰂞", &fit(app, 24), t.clay, t);
+        }
         Flash::TimerDone => {
             title("timer", t.clay);
             s.frame = Some(t.clay);
@@ -115,6 +125,12 @@ pub fn echo(flash: &Flash, model: &Model, t: &Theme) -> (String, Rgb) {
         }
         Flash::Net => (net_label(model.net.as_ref().unwrap_or(&Net::Offline)).into(), t.blue),
         Flash::Track => (model.player.as_ref().map_or("", |p| &p.title).into(), t.green),
+        Flash::Timer => {
+            let paused = matches!(model.timer, Some(Timer::Paused(_)));
+            let left = clock(model.timer_left().unwrap_or(0));
+            (format!("{} {left}", if paused { "paused" } else { "timer" }), t.bright)
+        }
+        Flash::Urgent { app, workspace } => (format!("{app} on {workspace}"), t.clay),
         // Warnings wait until they can be shown in full.
         Flash::BatteryLow(_) | Flash::TimerDone | Flash::Failed(_) => (String::new(), t.red),
     };

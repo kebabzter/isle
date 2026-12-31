@@ -28,9 +28,38 @@ pub struct Config {
     pub terminal: String,
     pub pdf_viewer: String,
     pub pdf_dirs: Vec<PathBuf>,
+    /// Folders with projects, or with folders of projects.
+    pub project_dirs: Vec<PathBuf>,
+    /// The script that runs the timer in the background.
+    pub timer: PathBuf,
+    /// How long a new timer runs, unless changed on the slide.
+    pub timer_minutes: u32,
+    pub open: Open,
     pub colors: Theme,
     #[serde(skip)]
     pub home: PathBuf,
+}
+
+/// Command lines of the full tools behind the slides. Empty for none.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Open {
+    pub music: String,
+    pub sound: String,
+    pub time: String,
+    pub system: String,
+}
+
+impl Default for Open {
+    fn default() -> Self {
+        Open {
+            music: "spotify".into(),
+            sound: "pavucontrol".into(),
+            time: "gnome-calendar".into(),
+            // The class gives the window a name, so it can be found again.
+            system: "kitty --class nmtui nmtui".into(),
+        }
+    }
 }
 
 impl Default for Config {
@@ -47,7 +76,13 @@ impl Default for Config {
             players: vec!["spotify".into()],
             terminal: "kitty".into(),
             pdf_viewer: "zathura".into(),
-            pdf_dirs: vec!["~/Documents".into(), "~/books".into()],
+            pdf_dirs: ["~/Documents", "~/books", "~/Downloads", "~/Zotero"].map(Into::into).into(),
+            project_dirs: ["~/dev", "~/dev/uni/year-1", "~/dev/uni/year-2", "~/dev/work"]
+                .map(Into::into)
+                .into(),
+            timer: "~/.local/bin/scripts/timer".into(),
+            timer_minutes: 60,
+            open: Open::default(),
             colors: Theme::default(),
             home: env::var_os("HOME").map_or_else(|| "/".into(), PathBuf::from),
         }
@@ -93,9 +128,11 @@ impl Config {
         self.font_size = self.font_size.clamp(8.0, 40.0);
         self.edge_width = self.edge_width.clamp(16, 4000);
         self.top = self.top.clamp(0, 200);
-        for dir in &mut self.pdf_dirs {
-            if let Ok(rest) = dir.strip_prefix("~") {
-                *dir = self.home.join(rest);
+        self.timer_minutes = self.timer_minutes.clamp(1, 24 * 60);
+        let paths = self.pdf_dirs.iter_mut().chain(&mut self.project_dirs);
+        for path in paths.chain([&mut self.timer]) {
+            if let Ok(rest) = path.strip_prefix("~") {
+                *path = self.home.join(rest);
             }
         }
         self
@@ -110,13 +147,15 @@ mod tests {
     #[test]
     fn missing_keys_use_defaults() {
         let c =
-            Config::parse("motion = false\npdf_dirs = ['~/x', '/y']\n[colors]\nbase = '#000000'")
+            Config::parse("motion = false\npdf_dirs = ['~/x', '/y']\n[colors]\nbase = '#000000'\n[open]\nsound = 'pulsemixer'")
                 .unwrap();
         assert!(!c.motion);
         assert_eq!(c.pdf_dirs, [c.home.join("x"), PathBuf::from("/y")]);
         assert_eq!(c.colors.base, Rgb(0, 0, 0));
         assert_eq!(c.colors.bright, Theme::default().bright);
         assert_eq!(c.terminal, "kitty");
+        assert_eq!((c.open.sound.as_str(), c.open.music.as_str()), ("pulsemixer", "spotify"));
+        assert_eq!(c.timer, c.home.join(".local/bin/scripts/timer"));
         assert_eq!(c.border(), Border::Hairline);
         assert_eq!(Config::parse("radius = 0").unwrap().border(), Border::Frame);
         assert_eq!(Config::parse("border = 'edge'").unwrap().border(), Border::Edge);

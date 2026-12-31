@@ -38,6 +38,11 @@ impl History {
         })
     }
 
+    /// Unix time when something was last launched, or 0.
+    pub fn last(&self, key: &str) -> i64 {
+        self.uses.get(key).map_or(0, |u| u.at)
+    }
+
     pub fn record(&mut self, key: &str, now: i64) {
         let weight = self.weight(key, now) + 1.0;
         self.uses.insert(key.to_owned(), Use { weight, at: now });

@@ -3,7 +3,10 @@ use jiff::{ToSpan, civil::Date};
 use super::*;
 use crate::{
     gesture::Target,
-    render::{cells, fit, fit_left, scene::Op},
+    render::{
+        cells, fit, fit_left,
+        scene::{Hit, Op},
+    },
     state::{Action, PanelItem, Slide, Timer},
 };
 
@@ -15,6 +18,8 @@ const BLOCKS: u16 = 20;
 const VALUE: f32 = 5.0;
 /// Where the calendar starts.
 const CALENDAR: f32 = 14.0;
+/// The row of the timer, below the date.
+const TIMER: f32 = 4.0;
 
 /// One slide of the panel.
 pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
@@ -26,10 +31,12 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
         ..Scene::default()
     };
     let focus = ui.item(model);
+    let (cols, click) = (cells(slide.name()) as f32 + 1.0, Some(Action::OpenTool));
+    s.hits.push(Hit { col: -0.5, row: -1.2, cols, rows: 1.1, click, ..Hit::default() });
     s.rows = match slide {
         Slide::Music => music(&mut s, model, t),
         Slide::Sound => sound(&mut s, focus, model, t),
-        Slide::Time => time(&mut s, ui.month(model), model, t),
+        Slide::Time => time(&mut s, ui, model, t),
         Slide::System => system(&mut s, focus, model, t),
     };
     if let Some(flash) = ui.echo() {
@@ -44,6 +51,7 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
 fn music(s: &mut Scene, model: &Model, t: &Theme) -> f32 {
     let Some(p) = &model.player else {
         s.text(0.0, 0.0, "nothing playing", t.dim);
+        word(s, WIDTH as f32 - 4.0, 0.0, "open", Action::OpenTool, t);
         return 1.0;
     };
     s.ops.push(Op::Bars {
@@ -229,8 +237,8 @@ fn chips(
     }
 }
 
-fn time(s: &mut Scene, month: Date, model: &Model, t: &Theme) -> f32 {
-    let today = model.now.date();
+fn time(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
+    let (today, month) = (model.now.date(), ui.month(model));
     let lower = |d: Date, format: &str| d.strftime(format).to_string().to_lowercase();
 
     let text = model.now.strftime("%H:%M").to_string();
@@ -245,8 +253,18 @@ fn time(s: &mut Scene, month: Date, model: &Model, t: &Theme) -> f32 {
     if elsewhere {
         s.note = Some((lower(month, "%B %Y"), t.plum));
     }
-    // Leafing through the months must not make the box jump.
-    let weeks = if elsewhere { 6 } else { weeks(month) };
+    // Leafing through the months must not make the box jump, and the timer needs
+    // room in the shortest one.
+    let weeks = if elsewhere { 6 } else { weeks(month).max(5) };
+    let rows = 1.0 + weeks as f32;
+    s.hits.push(Hit {
+        col: CALENDAR - 1.0,
+        row: -0.5,
+        cols: WIDTH as f32 + 2.0 - CALENDAR,
+        rows: rows + 0.5,
+        focus: Some(PanelItem::Calendar),
+        ..Hit::default()
+    });
     for (at, day) in days(month).take(weeks * 7).enumerate() {
         let x = CALENDAR + (at % 7) as f32 * 3.0;
         let y = 1.0 + (at / 7) as f32;
@@ -256,20 +274,57 @@ fn time(s: &mut Scene, month: Date, model: &Model, t: &Theme) -> f32 {
             continue;
         }
         let color = match day {
-            _ if day.first_of_month() != month => t.dim.mix(t.base, 0.5),
+            _ if day.first_of_month() != month => {
+                let way = if day < month { -1 } else { 1 };
+                s.click(x - 0.5, y, 3.0, Action::TurnMonth(way));
+                t.dim.mix(t.base, 0.5)
+            }
             _ if day < today => t.dim,
             _ => t.text,
         };
         s.text(x, y, text, color);
     }
-    let rows = 1.0 + weeks as f32;
-    if let Some(left) = model.timer_left() {
-        let paused = matches!(model.timer, Some(Timer::Paused(_)));
-        let (icon, color) = if paused { ("󰏤", t.dim) } else { ("󰔛", t.bright) };
-        s.text(0.0, rows - 1.0, icon, color);
-        s.text(3.0, rows - 1.0, clock(left), color);
-    }
+    timer(s, ui, model, t);
     rows
+}
+
+/// What is left on the timer, or how long the next one will run, and below it
+/// what can be done about that.
+fn timer(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) {
+    /// Both words stay where they are when the first one changes.
+    const SECOND: f32 = 8.0;
+    let focus = ui.item(model) == Some(PanelItem::Timer);
+    s.hits.push(Hit {
+        col: -1.0,
+        row: TIMER - 0.25,
+        cols: CALENDAR,
+        rows: 2.5,
+        focus: Some(PanelItem::Timer),
+        scroll: Some(Target::Timer),
+        ..Hit::default()
+    });
+    if focus {
+        s.ops.push(Op::Mark { col: 0.0, row: TIMER });
+    }
+    let left = clock(model.timer_left().unwrap_or(ui.minutes as i64 * 60));
+    let (icon, text, color, first) = match &model.timer {
+        Some(Timer::Running(_)) => ("󰔛", left, t.bright, "pause"),
+        Some(Timer::Paused(_)) => ("󰏤", left, t.text, "resume"),
+        Some(Timer::Done) => ("󰔛", "time's up".into(), t.clay, "start"),
+        None => ("󰔛", left, if focus { t.text } else { t.dim }, "start"),
+    };
+    s.text(0.0, TIMER, icon, color);
+    s.text(3.0, TIMER, text, color);
+    word(s, 0.0, TIMER + 1.0, first, Action::ToggleTimer, t);
+    if model.timer_left().is_some() {
+        word(s, SECOND, TIMER + 1.0, "stop", Action::StopTimer, t);
+    }
+}
+
+/// A word that does what it says.
+fn word(s: &mut Scene, col: f32, row: f32, text: &str, action: Action, t: &Theme) {
+    s.text(col, row, text, t.dim);
+    s.click(col - 1.0, row, cells(text) as f32 + 2.0, action);
 }
 
 /// Days before the first of the month in its first week, from Monday.

@@ -30,18 +30,20 @@ pub fn parse(line: &str) -> Option<Command> {
         let by = by.trim().parse().ok().filter(|by| (-100..=100).contains(by) && *by != 0);
         return by.map(Command::Volume);
     }
+    if let Some(mode) = Mode::parse(line) {
+        return Some(Command::Launch(mode));
+    }
     if let Some(slide) = Slide::parse(line) {
         return Some(Command::Panel(Some(slide)));
     }
     Some(match line {
-        "apps" => Command::Launch(Mode::Apps),
-        "pdf" => Command::Launch(Mode::Pdf),
         "panel" => Command::Panel(None),
         "peek" => Command::Peek,
         "hold" => Command::Hold,
         "release" => Command::Release,
         "mute" => Command::ToggleMute,
         "mic" => Command::ToggleMic,
+        "timer" => Command::ToggleTimer,
         "quit" => Command::Quit,
         _ => return None,
     })

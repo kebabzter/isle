@@ -5,6 +5,7 @@ use std::{
     os::unix::net::UnixStream,
     path::PathBuf,
     thread,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
@@ -53,6 +54,60 @@ pub fn focus_workspace(id: i64) {
     ]);
 }
 
+/// Go to a window of a program. Returns whether it has one.
+pub fn focus_class(program: &str) -> bool {
+    let list = clients().unwrap_or_default();
+    let found = list.iter().filter(|c| belongs(&c.class, program));
+    // The one used last.
+    found.min_by_key(|c| c.focus_history).is_some_and(|c| focus_window(&c.address))
+}
+
+/// Go to the window that a process runs in, such as a shell in a terminal.
+pub fn focus_process(pid: u32) -> bool {
+    let list = clients().unwrap_or_default();
+    // Up through its parents until one has a window.
+    let parents = std::iter::successors(Some(pid), |pid| parent(*pid));
+    let mut windows = parents.filter_map(|pid| list.iter().find(|c| c.pid == pid as i64));
+    windows.next().is_some_and(|c| focus_window(&c.address))
+}
+
+fn clients() -> Result<Vec<Client>> {
+    serde_json::from_str(&request("j/clients")?).context("clients")
+}
+
+fn parent(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The name in brackets may contain anything, so read on after it.
+    let parent = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()?;
+    (parent > 1).then_some(parent)
+}
+
+/// `org.pulseaudio.pavucontrol` belongs to `pavucontrol`, and
+/// `org.gnome.Calendar` to `gnome-calendar`.
+fn belongs(class: &str, program: &str) -> bool {
+    let plain = |name: &str| name.to_lowercase().replace('-', ".");
+    let (class, program) = (plain(class), plain(program));
+    class == program || class.ends_with(&format!(".{program}"))
+}
+
+fn focus_window(address: &str) -> bool {
+    // Hyprland refuses while the panel still has the keyboard, which it gives
+    // back at about the same time. So ask until it worked.
+    for _ in 0..20 {
+        let lua = format!("dispatch hl.dsp.focus({{ window = \"address:{address}\" }})");
+        if !request(&lua).is_ok_and(|reply| reply.trim() == "ok") {
+            // For setups still on hyprland.conf.
+            let _ = request(&format!("dispatch focuswindow address:{address}"));
+        }
+        thread::sleep(Duration::from_millis(15));
+        let active = request("j/activewindow").unwrap_or_default();
+        if serde_json::from_str::<Window>(&active).is_ok_and(|w| w.address == address) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Switch to a keyboard layout by number, or to the next one.
 pub fn set_layout(at: Option<usize>) {
     let which = at.map_or("next".into(), |at| at.to_string());
@@ -64,7 +119,8 @@ pub fn start(tx: Tx) {
 }
 
 /// Events after which workspaces, monitors or layouts may differ.
-const RELEVANT: [&str; 14] = [
+const RELEVANT: [&str; 15] = [
+    "urgent",
     "workspace",
     "createworkspace",
     "destroyworkspace",
@@ -84,8 +140,8 @@ const RELEVANT: [&str; 14] = [
 fn follow(tx: &Tx) -> Result<()> {
     // Subscribe before the first query, so nothing falls in between.
     let mut events = UnixStream::connect(socket(".socket2.sock")?)?;
-    let mut keyboard = None;
-    tx.send(Event::Hypr(query(None)?))?;
+    let mut seen = Seen::default();
+    tx.send(Event::Hypr(query(&mut seen)?))?;
     let mut pending = Vec::new();
     let mut chunk = [0; 4096];
     loop {
@@ -102,8 +158,8 @@ fn follow(tx: &Tx) -> Result<()> {
         for command in commands(&String::from_utf8_lossy(&lines)) {
             tx.send(Event::Command(command))?;
         }
-        if digest(&String::from_utf8_lossy(&lines), &mut keyboard) {
-            tx.send(Event::Hypr(query(keyboard.as_deref())?))?;
+        if digest(&String::from_utf8_lossy(&lines), &mut seen) {
+            tx.send(Event::Hypr(query(&mut seen)?))?;
         }
     }
 }
@@ -114,27 +170,45 @@ fn commands(lines: &str) -> impl Iterator<Item = Command> {
     lines.lines().filter_map(|l| ipc::parse(l.strip_prefix("custom>>isle ")?.trim()))
 }
 
-/// Whether any of these events matter. Remembers the keyboard whose layout
-/// changed last, since each keyboard has its own.
-fn digest(lines: &str, keyboard: &mut Option<String>) -> bool {
+/// What only the events tell.
+#[derive(Default)]
+struct Seen {
+    /// The keyboard whose layout changed last, since each has its own.
+    keyboard: Option<String>,
+    /// Addresses of windows that want attention, the latest last.
+    urgent: Vec<String>,
+}
+
+/// Whether any of these events matter. Remembers what cannot be asked for.
+fn digest(lines: &str, seen: &mut Seen) -> bool {
     let mut relevant = false;
     for line in lines.lines() {
         let Some((name, data)) = line.split_once(">>") else {
             continue;
         };
-        if name == "activelayout" {
-            *keyboard = data.split(',').next().map(str::to_owned);
+        match name {
+            "activelayout" => seen.keyboard = data.split(',').next().map(str::to_owned),
+            "urgent" => {
+                seen.urgent.retain(|address| address != data);
+                seen.urgent.push(data.to_owned());
+            }
+            // It got the attention.
+            "activewindowv2" if seen.urgent.iter().any(|address| address == data) => {
+                seen.urgent.retain(|address| address != data);
+                relevant = true;
+            }
+            _ => {}
         }
         relevant |= RELEVANT.contains(&name.trim_end_matches("v2"));
     }
     relevant
 }
 
-fn query(keyboard: Option<&str>) -> Result<Hypr> {
+fn query(seen: &mut Seen) -> Result<Hypr> {
     let workspaces = request("j/workspaces")?;
     let monitors = request("j/monitors")?;
     let clients = request("j/clients")?;
-    parse(&workspaces, &monitors, &clients, &request("j/devices")?, keyboard)
+    parse(&workspaces, &monitors, &clients, &request("j/devices")?, seen)
 }
 
 #[derive(Deserialize)]
@@ -145,7 +219,20 @@ struct RawWorkspace {
 }
 
 #[derive(Deserialize)]
+struct Window {
+    #[serde(default)]
+    address: String,
+}
+
+#[derive(Deserialize)]
 struct Client {
+    #[serde(default)]
+    address: String,
+    #[serde(default)]
+    pid: i64,
+    /// 0 for the window used last.
+    #[serde(default, rename = "focusHistoryID")]
+    focus_history: i64,
     workspace: Active,
     #[serde(default)]
     class: String,
@@ -204,13 +291,27 @@ fn parse(
     monitors: &str,
     clients: &str,
     devices: &str,
-    keyboard: Option<&str>,
+    seen: &mut Seen,
 ) -> Result<Hypr> {
     let raw: Vec<RawWorkspace> = serde_json::from_str(workspaces).context("workspaces")?;
     let monitors: Vec<RawMonitor> = serde_json::from_str(monitors).context("monitors")?;
     let clients: Vec<Client> = serde_json::from_str(clients).context("clients")?;
     let covered = |id| clients.iter().any(|c| c.workspace.id == id && c.fullscreen >= 2);
     let keyboards = serde_json::from_str::<Devices>(devices).context("devices")?.keyboards;
+
+    // Whoever looks at a workspace has seen what is on it.
+    let visible = |id| monitors.iter().any(|m| m.active_workspace.id == id);
+    // Events leave out the `0x` that addresses start with elsewhere.
+    let caller = |address: &String| {
+        let same = |c: &&Client| c.address.trim_start_matches("0x") == address;
+        clients.iter().find(same).filter(|c| !visible(c.workspace.id))
+    };
+    seen.urgent.retain(|address| caller(address).is_some());
+    let urgent = |id| {
+        let callers = seen.urgent.iter().rev().filter_map(caller);
+        callers.filter(|c| c.workspace.id == id).map(|c| short(&c.class)).next()
+    };
+    let urgent: Vec<Option<String>> = raw.iter().map(|w| urgent(w.id)).collect();
 
     let monitors = monitors
         .into_iter()
@@ -224,9 +325,11 @@ fn parse(
     // Special workspaces have negative ids.
     let mut workspaces: Vec<Workspace> = raw
         .into_iter()
-        .filter(|w| w.id > 0)
-        .map(|w| Workspace {
+        .zip(urgent)
+        .filter(|(w, _)| w.id > 0)
+        .map(|(w, urgent)| Workspace {
             apps: apps(&clients, w.id),
+            urgent,
             id: w.id,
             name: w.name,
             monitor: w.monitor.unwrap_or_default(),
@@ -236,7 +339,7 @@ fn parse(
 
     let used = keyboards
         .iter()
-        .find(|k| Some(k.name.as_str()) == keyboard)
+        .find(|k| Some(&k.name) == seen.keyboard.as_ref())
         .or_else(|| keyboards.iter().find(|k| k.main))
         .or(keyboards.first());
     let layouts: Vec<String> = used
@@ -252,6 +355,7 @@ mod tests {
 
     const WORKSPACES: &str = r#"[
         {"id":3,"name":"3","monitor":"eDP-1","windows":1},
+        {"id":4,"name":"4","monitor":"eDP-1"},
         {"id":-98,"name":"special:magic","monitor":"eDP-1"},
         {"id":1,"name":"1","monitor":"HDMI-A-1"}]"#;
     const MONITORS: &str = r#"[
@@ -261,6 +365,7 @@ mod tests {
         {"workspace":{"id":3,"name":"3"},"class":"org.pwmt.zathura","fullscreen":2},
         {"workspace":{"id":3,"name":"3"},"class":"kitty","fullscreen":0},
         {"workspace":{"id":3,"name":"3"},"class":"kitty","fullscreen":0},
+        {"workspace":{"id":4,"name":"4"},"class":"app.zen_browser.zen","address":"0x55d0c0"},
         {"workspace":{"id":1,"name":"1"},"fullscreen":1}]"#;
     const DEVICES: &str = r#"{"mice":[],"keyboards":[
         {"name":"power","layout":"us,bg","active_layout_index":0,"main":false},
@@ -269,8 +374,8 @@ mod tests {
 
     #[test]
     fn reads_the_state() {
-        let h = parse(WORKSPACES, MONITORS, CLIENTS, DEVICES, None).unwrap();
-        assert_eq!(h.workspaces.iter().map(|w| w.id).collect::<Vec<_>>(), [1, 3]);
+        let h = parse(WORKSPACES, MONITORS, CLIENTS, DEVICES, &mut Seen::default()).unwrap();
+        assert_eq!(h.workspaces.iter().map(|w| w.id).collect::<Vec<_>>(), [1, 3, 4]);
         assert_eq!(h.workspaces[1].apps, ["zathura", "kitty"]);
         assert!(h.workspaces[0].apps.is_empty());
         assert_eq!(h.focused().unwrap().name, "eDP-1");
@@ -280,12 +385,45 @@ mod tests {
 
     #[test]
     fn follows_the_keyboard_that_switched() {
-        let mut keyboard = None;
-        assert!(digest("activelayout>>keychron,Bulgarian (phonetic)\n", &mut keyboard));
-        let h = parse(WORKSPACES, MONITORS, CLIENTS, DEVICES, keyboard.as_deref()).unwrap();
+        let mut seen = Seen::default();
+        assert!(digest("activelayout>>keychron,Bulgarian (phonetic)\n", &mut seen));
+        let h = parse(WORKSPACES, MONITORS, CLIENTS, DEVICES, &mut seen).unwrap();
         assert_eq!(h.layout, 1);
         // A keyboard that is gone falls back to the main one.
-        assert_eq!(parse(WORKSPACES, MONITORS, CLIENTS, DEVICES, Some("gone")).unwrap().layout, 0);
+        seen.keyboard = Some("gone".into());
+        assert_eq!(parse(WORKSPACES, MONITORS, CLIENTS, DEVICES, &mut seen).unwrap().layout, 0);
+    }
+
+    #[test]
+    fn windows_call_until_someone_looks() {
+        let mut seen = Seen::default();
+        let urgent = |monitors: &str, seen: &mut Seen| {
+            let h = parse(WORKSPACES, monitors, CLIENTS, DEVICES, seen).unwrap();
+            h.workspaces.iter().find(|w| w.id == 4).unwrap().urgent.clone()
+        };
+        assert!(digest("urgent>>55d0c0\n", &mut seen));
+        assert_eq!(urgent(MONITORS, &mut seen), Some("zen".into()));
+        assert!(!digest("activewindowv2>>1234\n", &mut seen));
+        assert!(digest("activewindowv2>>55d0c0\n", &mut seen));
+        assert_eq!(urgent(MONITORS, &mut seen), None);
+        // Looking at the workspace is enough, and it stays that way.
+        digest("urgent>>55d0c0\n", &mut seen);
+        assert_eq!(urgent(&MONITORS.replace("\"id\":3", "\"id\":4"), &mut seen), None);
+        assert_eq!(urgent(MONITORS, &mut seen), None);
+    }
+
+    #[test]
+    fn programs_are_recognised_by_their_windows() {
+        for (class, program) in [
+            ("Spotify", "spotify"),
+            ("org.pulseaudio.pavucontrol", "pavucontrol"),
+            ("org.gnome.Calendar", "gnome-calendar"),
+            ("nmtui", "nmtui"),
+        ] {
+            assert!(belongs(class, program), "{class}");
+        }
+        assert!(!belongs("kitty", "nmtui") && !belongs("notspotify", "spotify"));
+        assert_eq!(parent(std::process::id()), Some(std::os::unix::process::parent_id()));
     }
 
     #[test]
@@ -297,9 +435,9 @@ mod tests {
 
     #[test]
     fn ignores_unrelated_events() {
-        let mut keyboard = None;
-        assert!(!digest("activewindow>>kitty,~\nwindowtitle>>55aa\nnonsense\n", &mut keyboard));
-        assert!(digest("activewindow>>kitty,~\nworkspacev2>>3,3\n", &mut keyboard));
-        assert_eq!(keyboard, None);
+        let mut seen = Seen::default();
+        assert!(!digest("activewindow>>kitty,~\nwindowtitle>>55aa\nnonsense\n", &mut seen));
+        assert!(digest("activewindow>>kitty,~\nworkspacev2>>3,3\n", &mut seen));
+        assert_eq!(seen.keyboard, None);
     }
 }

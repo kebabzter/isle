@@ -51,6 +51,8 @@ fn convert(e: &DesktopEntry, locales: &[String], desktop: &str) -> Option<Entry>
         detail: if generic.eq_ignore_ascii_case(&title) { String::new() } else { generic },
         title,
         keywords: keywords.join(" "),
+        at: 0,
+        open: false,
         target: Target::App {
             argv,
             dir: e.path().filter(|p| !p.is_empty()).map(PathBuf::from),

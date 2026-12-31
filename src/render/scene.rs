@@ -676,6 +676,8 @@ impl Paint<'_> {
         // Square corners leave room to line labels up with the content. Round
         // ones push them one cell in.
         let grid_start = LINE + PAD_X;
+        // It opens the full tool, and says so by lighting up.
+        let hovered = self.hover.is_some_and(|h| h.click == Some(Action::OpenTool) && h.row < 0.0);
         let lead = if !on_line {
             grid_start + MARGIN - cell.w
         } else if self.radius < 6.0 {
@@ -701,7 +703,8 @@ impl Paint<'_> {
         for (text, color) in &self.scene.title {
             // Next to the content, the name of a slide should not compete.
             let quiet = !on_line && self.scene.dots.is_some();
-            label(canvas, x, text, if quiet { t.dim } else { *color });
+            let color = if quiet && !hovered { t.dim } else { *color };
+            label(canvas, x, text, color);
             x += (cells(text) as i32 + 2) * cell.w;
         }
         if let Some((text, color)) = &self.scene.note {

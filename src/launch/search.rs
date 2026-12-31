@@ -24,11 +24,13 @@ struct Stroke {
 
 pub struct Launcher {
     mode: Mode,
-    apps: Vec<Entry>,
-    pdfs: Vec<Entry>,
+    /// Entries of each mode.
+    lists: [Vec<Entry>; Mode::ALL.len()],
     strokes: Vec<Stroke>,
     found: Vec<Found>,
     selected: usize,
+    /// Whether the selection was moved since the last search.
+    moved: bool,
     top: usize,
     history: History,
     now: i64,
@@ -47,11 +49,11 @@ impl Launcher {
         config.prefer_prefix = true;
         Launcher {
             mode: Mode::Apps,
-            apps: Vec::new(),
-            pdfs: Vec::new(),
+            lists: Default::default(),
             strokes: Vec::new(),
             found: Vec::new(),
             selected: 0,
+            moved: false,
             top: 0,
             history,
             now: 0,
@@ -68,10 +70,7 @@ impl Launcher {
     }
 
     fn entries(&self) -> &[Entry] {
-        match self.mode {
-            Mode::Apps => &self.apps,
-            Mode::Pdf => &self.pdfs,
-        }
+        &self.lists[self.mode as usize]
     }
 
     pub fn total(&self) -> usize {
@@ -96,11 +95,8 @@ impl Launcher {
 
     pub fn set_entries(&mut self, mode: Mode, entries: Vec<Entry>) {
         // Results point into the old list, so read the selection first.
-        let key = self.selected().map(|e| e.key.clone());
-        let slot = match mode {
-            Mode::Apps => &mut self.apps,
-            Mode::Pdf => &mut self.pdfs,
-        };
+        let key = self.selected().filter(|_| self.moved).map(|e| e.key.clone());
+        let slot = &mut self.lists[mode as usize];
         if *slot == entries {
             return;
         }
@@ -180,6 +176,7 @@ impl Launcher {
     }
 
     pub fn select(&mut self, at: usize) {
+        self.moved = true;
         self.selected = at.min(self.found.len().saturating_sub(1));
         self.top = self.top.clamp((self.selected + 1).saturating_sub(PAGE), self.selected);
     }
@@ -195,10 +192,7 @@ impl Launcher {
     fn refresh(&mut self) {
         let typed = self.query();
         let us: String = self.strokes.iter().map(|s| s.us.as_str()).collect();
-        let entries = match self.mode {
-            Mode::Apps => &self.apps,
-            Mode::Pdf => &self.pdfs,
-        };
+        let entries = &self.lists[self.mode as usize];
         let mut scored: Vec<(f64, Found)> = Vec::new();
         let queries: Vec<Query> = match (typed.trim(), us.trim()) {
             ("", _) => Vec::new(),
@@ -208,7 +202,13 @@ impl Launcher {
         for (index, entry) in entries.iter().enumerate() {
             let used = self.history.weight(&entry.key, self.now);
             if queries.is_empty() {
-                scored.push((used, Found { index, matched: Vec::new() }));
+                // Apps are a habit. Files and projects matter while they are
+                // new, or were just opened.
+                let rank = match self.mode {
+                    Mode::Apps => used,
+                    _ => self.history.last(&entry.key).max(entry.at) as f64,
+                };
+                scored.push((rank, Found { index, matched: Vec::new() }));
                 continue;
             }
             let best = queries
@@ -221,10 +221,11 @@ impl Launcher {
                 scored.push((score + habit, Found { index, matched }));
             }
         }
-        // The sort is stable, so equal scores stay in alphabetical order.
+        // The sort is stable, so equal scores stay in the order of the list.
         scored.sort_by(|a, b| b.0.total_cmp(&a.0));
         self.found = scored.into_iter().map(|(_, f)| f).collect();
         self.selected = 0;
+        self.moved = false;
         self.top = 0;
     }
 }
@@ -270,6 +271,8 @@ mod tests {
             title: title.to_owned(),
             detail: detail.to_owned(),
             keywords: keywords.to_owned(),
+            at: 0,
+            open: false,
             target: Target::Pdf("/".into()),
         }
     }
@@ -356,6 +359,27 @@ mod tests {
         l.record("Firewall");
         type_us(&mut l, "fi");
         assert_eq!(titles(&l)[0], "Firewall");
+    }
+
+    #[test]
+    fn files_are_listed_by_when_they_were_new_or_opened() {
+        let mut l = Launcher::new(History::default());
+        let at = |title, at| Entry { at, ..entry(title, "", "") };
+        l.set_entries(Mode::Pdf, vec![at("new", 30), at("older", 20), at("oldest", 10)]);
+        l.open(Mode::Pdf);
+        assert_eq!(titles(&l), ["new", "older", "oldest"]);
+        l.set_now(25);
+        l.record("oldest");
+        l.open(Mode::Pdf);
+        assert_eq!(titles(&l), ["new", "oldest", "older"]);
+        // Another one arrives while the list is open. Enter opens that one,
+        // unless something else was picked.
+        let more = || vec![at("newest", 40), at("new", 30), at("older", 20)];
+        l.set_entries(Mode::Pdf, more());
+        assert_eq!(l.selected().unwrap().title, "newest");
+        l.step(1);
+        l.set_entries(Mode::Pdf, [vec![at("just now", 50)], more()].concat());
+        assert_eq!(l.selected().unwrap().title, "new");
     }
 
     #[test]

@@ -52,14 +52,14 @@ use crate::{
     config::{Config, history_path},
     gesture::{Drag, Gesture, Scroll, Target},
     ipc, keys,
-    launch::{self, History, Launcher},
+    launch::{self, History, Launcher, Target as Launch},
     render::{
         Canvas, Fonts, Frame, Rect, Scene,
         scene::{Hit, Paint},
         text::Cell,
     },
     sources::Controls,
-    state::{Action, Command, Event, Flash, Model, PanelItem, Slide, Ui, View},
+    state::{Action, Command, Event, Flash, Model, PanelItem, Slide, Timer, Ui, View},
     views,
 };
 
@@ -377,6 +377,7 @@ pub fn run(config: Config, problem: Option<String>) -> Result<()> {
         exit: false,
     };
 
+    app.ui.minutes = app.config.timer_minutes;
     if let Some(problem) = problem {
         eprintln!("isle: {problem}");
         app.ui.warn(Flash::Failed(summary(&problem)));
@@ -409,6 +410,8 @@ impl App {
             }
             Event::Command(Command::ToggleMute) => self.act(Action::ToggleMute),
             Event::Command(Command::ToggleMic) => self.act(Action::ToggleMic),
+            Event::Command(Command::ToggleTimer) => self.act(Action::ToggleTimer),
+            Event::Failed(why) => self.fail(why, now),
             Event::Command(command) => {
                 self.touch_clock(now);
                 self.ui.launcher.set_now(self.model.unix);
@@ -846,6 +849,20 @@ impl App {
                 let at = self.model.position();
                 self.seek(if *by > 0 { at + step } else { at.saturating_sub(step) }, now);
             }
+            Action::ToggleTimer => {
+                self.toggle_timer(now);
+                self.ui.show_flash(Flash::Timer, &self.model, now);
+            }
+            Action::TimerStep(minutes) => {
+                if self.model.timer_left().is_none() {
+                    return self.ui.step_minutes(*minutes);
+                }
+                let (minutes, unix) = (*minutes, self.model.unix);
+                self.change_timer(|timer| Some(timer.stepped(minutes, unix)), now);
+            }
+            Action::StopTimer => self.change_timer(|_| None, now),
+            Action::TurnMonth(by) => self.ui.turn_month(*by),
+            Action::OpenTool => self.open_tool(now),
             Action::Pick(at) => {
                 self.ui.launcher.select(*at);
                 self.launch(now);
@@ -863,9 +880,48 @@ impl App {
             return;
         };
         self.ui.close(now);
+        if let Launch::Project(dir) = entry.target {
+            self.ui.launcher.record(&entry.key);
+            return self.controls.enter_project(dir);
+        }
         match launch::run(&entry, &self.config) {
             Ok(()) => self.ui.launcher.record(&entry.key),
             Err(e) => self.fail(format!("{e:#}"), now),
+        }
+    }
+
+    /// Go on to the full tool behind the slide.
+    fn open_tool(&mut self, now: Instant) {
+        let open = &self.config.open;
+        let line = match self.ui.slide() {
+            Slide::Music => &open.music,
+            Slide::Sound => &open.sound,
+            Slide::Time => &open.time,
+            Slide::System => &open.system,
+        };
+        if !line.trim().is_empty() {
+            self.controls.open_tool(line.clone());
+            self.ui.close(now);
+        }
+    }
+
+    /// Start a timer, or pause or continue the one that is there.
+    fn toggle_timer(&mut self, now: Instant) {
+        self.touch_clock(now);
+        let unix = self.model.unix;
+        if self.model.timer_left().is_some() {
+            return self.change_timer(|timer| Some(timer.toggled(unix)), now);
+        }
+        let end = unix + self.ui.minutes as i64 * 60;
+        // Shown at once. If the script does not start, it goes away again.
+        self.model.timer = Some(Timer::Running(end));
+        self.controls.start_timer(end);
+    }
+
+    fn change_timer(&mut self, to: impl FnOnce(Timer) -> Option<Timer>, now: Instant) {
+        match Controls::change_timer(to) {
+            Ok(timer) => self.model.timer = timer,
+            Err(e) => self.fail(format!("timer: {e:#}"), now),
         }
     }
 
@@ -1074,6 +1130,12 @@ impl App {
                 }
                 self.set_volume(to, now);
             }
+            Target::Timer => {
+                let minutes = -gesture.rows(down, now);
+                if minutes != 0 {
+                    self.act(Action::TimerStep(minutes));
+                }
+            }
             Target::Slides => {
                 let way = gesture.slides(if across { sideways } else { down }, now);
                 if way != 0 && self.shown == View::Panel {
@@ -1160,8 +1222,9 @@ impl App {
             Keysym::Escape => self.ui.close(now),
             Keysym::Return | Keysym::KP_Enter if !repeated => self.launch(now),
             Keysym::Tab | Keysym::ISO_Left_Tab if !repeated => {
-                let other = l.mode().other();
-                self.act(Action::SwitchMode(other));
+                let back = event.keysym == Keysym::ISO_Left_Tab;
+                let mode = l.mode().turn(if back { -1 } else { 1 });
+                self.act(Action::SwitchMode(mode));
             }
             Keysym::Return | Keysym::KP_Enter | Keysym::Tab | Keysym::ISO_Left_Tab => {}
             _ if self.modifiers.ctrl || self.modifiers.alt || self.modifiers.logo => {}
@@ -1224,6 +1287,10 @@ impl App {
             (Some('i'), _) => Action::ToggleMic,
             (Some('o'), _) => Action::CycleSink(1),
             (Some('d'), _) => Action::ToggleDnd,
+            (Some('t'), _) => Action::ToggleTimer,
+            // Only where it can be seen, as there is no way back.
+            (Some('x'), _) if self.ui.slide() == Slide::Time => Action::StopTimer,
+            (Some('e'), _) => Action::OpenTool,
             _ => return,
         };
         self.act(action);
@@ -1232,12 +1299,19 @@ impl App {
     /// Move the slider of the slide if it has one that way, or else the focus.
     fn go(&mut self, across: i32, down: i32, repeated: bool) {
         let step = if self.modifiers.shift { 1 } else { 5 };
-        match (self.ui.slide(), self.ui.item(&self.model)) {
-            (Slide::Time, _) if !repeated => self.ui.turn_month(across + down),
-            (_, Some(PanelItem::Volume)) if across != 0 => {
+        match self.ui.item(&self.model) {
+            Some(PanelItem::Calendar) if across != 0 => {
+                if !repeated {
+                    self.ui.turn_month(across);
+                }
+            }
+            Some(PanelItem::Timer) if across != 0 => {
+                self.act(Action::TimerStep(across * step));
+            }
+            Some(PanelItem::Volume) if across != 0 => {
                 self.act(Action::VolumeStep(across * step));
             }
-            (_, Some(PanelItem::Player)) if across != 0 => {
+            Some(PanelItem::Player) if across != 0 => {
                 self.act(Action::SeekStep((across * step) as i64));
             }
             _ => self.ui.step_item(across, down, &self.model),
@@ -1246,8 +1320,11 @@ impl App {
 
     fn toggle(&mut self) {
         let action = match self.ui.item(&self.model) {
+            None => return,
             // Back to today.
-            None => return self.ui.turn_month(0),
+            Some(PanelItem::Calendar) => return self.ui.turn_month(0),
+            Some(PanelItem::Timer) => Action::ToggleTimer,
+            Some(PanelItem::Player) if self.model.player.is_none() => Action::OpenTool,
             Some(PanelItem::Player) => Action::PlayPause,
             Some(PanelItem::Volume) => Action::ToggleMute,
             Some(PanelItem::Output) => Action::CycleSink(1),
