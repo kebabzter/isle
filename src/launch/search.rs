@@ -1,0 +1,377 @@
+use nucleo_matcher::{
+    Config, Matcher, Utf32Str,
+    pattern::{AtomKind, CaseMatching, Normalization, Pattern},
+};
+
+use super::{Entry, History, Mode};
+
+/// Results visible at once.
+pub const PAGE: usize = 9;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    index: usize,
+    /// Characters of the title that matched.
+    pub matched: Vec<u32>,
+}
+
+/// One key press: what it typed, and what it types on a US layout.
+#[derive(Clone, Debug)]
+struct Stroke {
+    text: String,
+    us: String,
+}
+
+pub struct Launcher {
+    mode: Mode,
+    apps: Vec<Entry>,
+    pdfs: Vec<Entry>,
+    strokes: Vec<Stroke>,
+    found: Vec<Found>,
+    selected: usize,
+    top: usize,
+    history: History,
+    now: i64,
+    matcher: Matcher,
+}
+
+impl std::fmt::Debug for Launcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Launcher({:?}, {:?})", self.mode, self.query())
+    }
+}
+
+impl Launcher {
+    pub fn new(history: History) -> Self {
+        let mut config = Config::DEFAULT;
+        config.prefer_prefix = true;
+        Launcher {
+            mode: Mode::Apps,
+            apps: Vec::new(),
+            pdfs: Vec::new(),
+            strokes: Vec::new(),
+            found: Vec::new(),
+            selected: 0,
+            top: 0,
+            history,
+            now: 0,
+            matcher: Matcher::new(config),
+        }
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub fn query(&self) -> String {
+        self.strokes.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    fn entries(&self) -> &[Entry] {
+        match self.mode {
+            Mode::Apps => &self.apps,
+            Mode::Pdf => &self.pdfs,
+        }
+    }
+
+    pub fn total(&self) -> usize {
+        self.entries().len()
+    }
+
+    pub fn matches(&self) -> usize {
+        self.found.len()
+    }
+
+    /// The visible results, and whether each is selected.
+    pub fn page(&self) -> impl Iterator<Item = (usize, &Entry, &Found, bool)> {
+        let entries = self.entries();
+        (self.top..self.found.len())
+            .take(PAGE)
+            .map(move |i| (i, &entries[self.found[i].index], &self.found[i], i == self.selected))
+    }
+
+    pub fn set_now(&mut self, unix: i64) {
+        self.now = unix;
+    }
+
+    pub fn set_entries(&mut self, mode: Mode, entries: Vec<Entry>) {
+        // Results point into the old list, so read the selection first.
+        let key = self.selected().map(|e| e.key.clone());
+        let slot = match mode {
+            Mode::Apps => &mut self.apps,
+            Mode::Pdf => &mut self.pdfs,
+        };
+        if *slot == entries {
+            return;
+        }
+        *slot = entries;
+        if mode != self.mode {
+            return;
+        }
+        self.refresh();
+        let entries = self.entries();
+        let same = |f: &Found| Some(&entries[f.index].key) == key.as_ref();
+        if let Some(at) = self.found.iter().position(same) {
+            self.select(at);
+        }
+    }
+
+    pub fn open(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.strokes.clear();
+        self.refresh();
+    }
+
+    /// Change mode but keep the query.
+    pub fn switch(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.refresh();
+    }
+
+    pub fn insert(&mut self, text: &str, us: Option<char>) {
+        if text.chars().any(char::is_control) || text.is_empty() {
+            return;
+        }
+        let us = us.map_or_else(|| text.to_owned(), String::from);
+        self.strokes.push(Stroke { text: text.to_owned(), us });
+        self.refresh();
+    }
+
+    pub fn backspace(&mut self) {
+        self.strokes.pop();
+        self.refresh();
+    }
+
+    pub fn delete_word(&mut self) {
+        let blank = |s: &Stroke| s.text.trim().is_empty();
+        while self.strokes.last().is_some_and(blank) {
+            self.strokes.pop();
+        }
+        while self.strokes.last().is_some_and(|s| !blank(s)) {
+            self.strokes.pop();
+        }
+        self.refresh();
+    }
+
+    pub fn clear(&mut self) {
+        self.strokes.clear();
+        self.refresh();
+    }
+
+    /// Move the selection, wrapping around at the ends.
+    pub fn step(&mut self, by: i32) {
+        if !self.found.is_empty() {
+            let len = self.found.len() as i32;
+            self.select((self.selected as i32 + by).rem_euclid(len) as usize);
+        }
+    }
+
+    /// Move the selection by pages, stopping at the ends.
+    pub fn step_page(&mut self, by: i32) {
+        if !self.found.is_empty() {
+            let last = self.found.len() as i32 - 1;
+            self.select((self.selected as i32 + by * PAGE as i32).clamp(0, last) as usize);
+        }
+    }
+
+    pub fn select(&mut self, at: usize) {
+        self.selected = at.min(self.found.len().saturating_sub(1));
+        self.top = self.top.clamp((self.selected + 1).saturating_sub(PAGE), self.selected);
+    }
+
+    pub fn selected(&self) -> Option<&Entry> {
+        self.found.get(self.selected).map(|f| &self.entries()[f.index])
+    }
+
+    pub fn record(&mut self, key: &str) {
+        self.history.record(key, self.now);
+    }
+
+    fn refresh(&mut self) {
+        let typed = self.query();
+        let us: String = self.strokes.iter().map(|s| s.us.as_str()).collect();
+        let entries = match self.mode {
+            Mode::Apps => &self.apps,
+            Mode::Pdf => &self.pdfs,
+        };
+        let mut scored: Vec<(f64, Found)> = Vec::new();
+        let queries: Vec<Query> = match (typed.trim(), us.trim()) {
+            ("", _) => Vec::new(),
+            (typed, us) if typed == us => vec![Query::new(typed)],
+            (typed, us) => vec![Query::new(typed), Query::new(us)],
+        };
+        for (index, entry) in entries.iter().enumerate() {
+            let used = self.history.weight(&entry.key, self.now);
+            if queries.is_empty() {
+                scored.push((used, Found { index, matched: Vec::new() }));
+                continue;
+            }
+            let best = queries
+                .iter()
+                .filter_map(|q| q.score(&mut self.matcher, entry))
+                .max_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((score, matched)) = best {
+                // Habit breaks near ties but cannot outrank a much better match.
+                let habit = 40.0 * (1.0 - 0.5f64.powf(used / 2.0));
+                scored.push((score + habit, Found { index, matched }));
+            }
+        }
+        // The sort is stable, so equal scores stay in alphabetical order.
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+        self.found = scored.into_iter().map(|(_, f)| f).collect();
+        self.selected = 0;
+        self.top = 0;
+    }
+}
+
+struct Query {
+    fuzzy: Pattern,
+    exact: Pattern,
+}
+
+impl Query {
+    fn new(q: &str) -> Self {
+        let make = |kind| Pattern::new(q, CaseMatching::Ignore, Normalization::Smart, kind);
+        Query { fuzzy: make(AtomKind::Fuzzy), exact: make(AtomKind::Substring) }
+    }
+
+    fn score(&self, matcher: &mut Matcher, entry: &Entry) -> Option<(f64, Vec<u32>)> {
+        let mut buf = Vec::new();
+        let mut matched = Vec::new();
+        let title = Utf32Str::new(&entry.title, &mut buf);
+        if let Some(score) = self.fuzzy.indices(title, matcher, &mut matched) {
+            matched.sort_unstable();
+            matched.dedup();
+            // Of two equal matches the shorter title is the closer one.
+            let length = entry.title.chars().count() as f64;
+            return Some((score as f64 - length * 0.1, matched));
+        }
+        // Otherwise every word has to appear literally somewhere, which keeps
+        // descriptions and paths from adding noise.
+        let all = format!("{} {} {}", entry.title, entry.detail, entry.keywords);
+        let score = self.exact.score(Utf32Str::new(&all, &mut buf), matcher)?;
+        Some((score as f64 * 0.4, Vec::new()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launch::Target;
+
+    fn entry(title: &str, detail: &str, keywords: &str) -> Entry {
+        Entry {
+            key: title.to_owned(),
+            title: title.to_owned(),
+            detail: detail.to_owned(),
+            keywords: keywords.to_owned(),
+            target: Target::Pdf("/".into()),
+        }
+    }
+
+    fn launcher() -> Launcher {
+        let mut l = Launcher::new(History::default());
+        l.set_entries(
+            Mode::Apps,
+            vec![
+                entry("Files", "File Manager", "folder nautilus"),
+                entry("Firewall", "Settings", ""),
+                entry("GNU Image Manipulation Program", "Image Editor", "gimp"),
+                entry("Spotify", "Music Player", ""),
+                entry("Zen Browser", "Web Browser", "internet firefox"),
+            ],
+        );
+        l.set_entries(
+            Mode::Pdf,
+            vec![entry("Алгебра", "~/uni/year-1", ""), entry("contract", "~/work", "")],
+        );
+        l.open(Mode::Apps);
+        l
+    }
+
+    fn type_us(l: &mut Launcher, s: &str) {
+        s.chars().for_each(|c| l.insert(&c.to_string(), Some(c)));
+    }
+
+    fn titles(l: &Launcher) -> Vec<&str> {
+        l.page().map(|(_, e, _, _)| e.title.as_str()).collect()
+    }
+
+    #[test]
+    fn title_matches_come_before_keyword_matches() {
+        let mut l = launcher();
+        type_us(&mut l, "fire");
+        assert_eq!(titles(&l), ["Firewall", "Zen Browser"]);
+        l.clear();
+        type_us(&mut l, "gimp");
+        assert_eq!(titles(&l), ["GNU Image Manipulation Program"]);
+    }
+
+    #[test]
+    fn bulgarian_layout_still_finds_latin_names() {
+        let mut l = launcher();
+        for (typed, us) in [("с", 's'), ("п", 'p'), ("о", 'o'), ("т", 't')] {
+            l.insert(typed, Some(us));
+        }
+        assert_eq!(l.query(), "спот");
+        assert_eq!(titles(&l), ["Spotify"]);
+        l.backspace();
+        assert_eq!(l.query(), "спо");
+    }
+
+    #[test]
+    fn cyrillic_names_match_what_was_typed() {
+        let mut l = launcher();
+        l.open(Mode::Pdf);
+        for (typed, us) in [("а", 'a'), ("л", 'l'), ("г", 'g')] {
+            l.insert(typed, Some(us));
+        }
+        assert_eq!(titles(&l), ["Алгебра"]);
+    }
+
+    #[test]
+    fn paths_are_searchable() {
+        let mut l = launcher();
+        l.open(Mode::Pdf);
+        type_us(&mut l, "year work");
+        assert!(titles(&l).is_empty());
+        l.delete_word();
+        type_us(&mut l, "uni");
+        assert_eq!(titles(&l), ["Алгебра"]);
+    }
+
+    #[test]
+    fn habit_ranks_favourites_first() {
+        let mut l = launcher();
+        assert_eq!(titles(&l)[0], "Files");
+        l.record("Spotify");
+        l.open(Mode::Apps);
+        assert_eq!(titles(&l)[0], "Spotify");
+        l.record("Firewall");
+        l.record("Firewall");
+        type_us(&mut l, "fi");
+        assert_eq!(titles(&l)[0], "Firewall");
+    }
+
+    #[test]
+    fn selection_wraps_scrolls_and_survives_rescans() {
+        let mut l = Launcher::new(History::default());
+        let many = |n| (0..n).map(|i| entry(&format!("app{i:02}"), "", "")).collect::<Vec<_>>();
+        l.set_entries(Mode::Apps, many(20));
+        l.open(Mode::Apps);
+        l.step(-1);
+        assert_eq!(l.selected().unwrap().title, "app19");
+        assert_eq!(titles(&l).len(), PAGE);
+        assert_eq!(*titles(&l).last().unwrap(), "app19");
+        l.step(1);
+        assert_eq!(titles(&l)[0], "app00");
+        l.step_page(1);
+        assert_eq!(l.selected().unwrap().title, "app09");
+        l.set_entries(Mode::Apps, many(30));
+        assert_eq!(l.selected().unwrap().title, "app09");
+        l.set_entries(Mode::Apps, Vec::new());
+        assert!(l.selected().is_none());
+        l.step(1);
+        l.step_page(-1);
+    }
+}

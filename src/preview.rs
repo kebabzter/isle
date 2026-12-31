@@ -1,0 +1,280 @@
+//! Renders views with sample data to PNG files, without a compositor.
+
+use std::{
+    fs::File,
+    io::BufWriter,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail};
+use jiff::civil::date;
+
+use crate::{
+    anim::Spring,
+    config::Config,
+    launch::{Entry, History, Launcher, Mode, Target},
+    render::{Canvas, Fonts, Rgb, scene::Paint},
+    state::*,
+    views,
+};
+
+pub const SAMPLES: [&str; 19] = [
+    "bar", "bar-quiet", "bar-long", "bar-bare", "vol", "mute", "light", "lang", "dnd", "power",
+    "low", "net", "track", "timer", "panel", "panel-bare", "apps", "pdf", "empty",
+];
+
+const W: i32 = 940;
+const H: i32 = 420;
+
+fn entry(title: &str, detail: &str) -> Entry {
+    Entry {
+        key: title.into(),
+        title: title.into(),
+        detail: detail.into(),
+        keywords: String::new(),
+        target: Target::Pdf("/".into()),
+    }
+}
+
+fn model() -> Model {
+    let mut m = Model::new(date(2026, 12, 31).at(18, 42, 7, 0), 1_000_000);
+    let workspace = |id: i64, monitor: &str| Workspace {
+        id,
+        name: id.to_string(),
+        monitor: monitor.into(),
+    };
+    m.hypr = Hypr {
+        workspaces: vec![
+            workspace(1, "HDMI-A-1"),
+            workspace(2, "eDP-1"),
+            workspace(3, "eDP-1"),
+            workspace(5, "eDP-1"),
+        ],
+        monitors: vec![
+            Monitor { name: "eDP-1".into(), focused: true, workspace: 2, fullscreen: false },
+            Monitor { name: "HDMI-A-1".into(), focused: false, workspace: 1, fullscreen: false },
+        ],
+        layouts: vec!["us".into(), "bg".into()],
+        layout: 0,
+    };
+    m.audio = Some(Audio {
+        volume: 0.6,
+        muted: false,
+        sink: "combined_audio".into(),
+        sinks: vec![
+            Sink { name: "combined_audio".into(), label: "Simultaneous_Output".into() },
+            Sink { name: "hdmi".into(), label: "HDMI".into() },
+        ],
+        mic_muted: Some(false),
+    });
+    m.battery = Some(Battery { percent: 73, plugged: false, charging: false, minutes: Some(194) });
+    m.net = Some(Net::Wifi { ssid: "home network".into(), strength: 78 });
+    m.dnd = Some(false);
+    m.player = Some(Player {
+        title: "Resonance".into(),
+        artist: "HOME".into(),
+        album: "Odyssey".into(),
+        playing: true,
+        length: Duration::from_secs(212),
+        position: Duration::from_secs(83),
+        since: m.instant,
+    });
+    m.beat = 3;
+    m
+}
+
+fn launcher(mode: Mode, query: &str) -> Launcher {
+    let mut l = Launcher::new(History::default());
+    let apps = [
+        ("Aseprite", "Sprite Editor"),
+        ("Blender", "3D modeler"),
+        ("Files", "File Manager"),
+        ("Firewall Configuration", "Network settings"),
+        ("GNU Image Manipulation Program", "Image Editor"),
+        ("htop", "Process Viewer"),
+        ("kitty", "Terminal emulator"),
+        ("OBS Studio", "Streaming/Recording Software"),
+        ("Profile Manager", ""),
+        ("Spotify", "Music Player"),
+        ("Zen Browser", "Web Browser"),
+    ];
+    let pdfs = [
+        ("Алгебра и геометрия - записки 2026", "~/Documents/uni/year-1/semester-2/lectures"),
+        ("contract", "~/Documents"),
+        ("The Rust Programming Language, 3rd Edition, with a very long subtitle", "~/books"),
+    ];
+    l.set_entries(Mode::Apps, apps.map(|(a, b)| entry(a, b)).to_vec());
+    l.set_entries(Mode::Pdf, pdfs.map(|(a, b)| entry(a, b)).to_vec());
+    l.open(mode);
+    query.chars().for_each(|c| l.insert(&c.to_string(), None));
+    l
+}
+
+fn sample(name: &str) -> Result<(Model, Ui)> {
+    let mut m = model();
+    let mut ui = Ui::new(launcher(Mode::Apps, ""));
+    ui.monitor = "eDP-1".into();
+    let now = m.instant;
+    let mut flash = |m: &Model, f| ui.show_flash(f, m, now);
+    match name {
+        "bar" => ui.command(Command::Peek, &m, now),
+        "bar-quiet" => {
+            m.player = None;
+            ui.command(Command::Peek, &m, now);
+        }
+        "bar-long" => {
+            let p = m.player.as_mut().unwrap();
+            p.title = "Лебедово езеро, оп. 20, действие II, № 10".into();
+            p.artist = "Софийска филхармония и гости".into();
+            m.timer = Some(Timer::Running(m.unix + 5077));
+            m.dnd = Some(true);
+            m.hypr.layout = 1;
+            m.hypr.workspaces.extend((6..=10).map(|id| Workspace {
+                id,
+                name: id.to_string(),
+                monitor: "eDP-1".into(),
+            }));
+            ui.command(Command::Peek, &m, now);
+        }
+        "bar-bare" => {
+            m.player = None;
+            m.battery = None;
+            m.net = None;
+            m.audio = None;
+            m.dnd = None;
+            ui.command(Command::Peek, &m, now);
+        }
+        "vol" => flash(&m, Flash::Volume),
+        "mute" => {
+            m.audio.as_mut().unwrap().muted = true;
+            flash(&m, Flash::Volume);
+        }
+        "light" => flash(&m, Flash::Brightness(0.35)),
+        "lang" => {
+            m.hypr.layout = 1;
+            flash(&m, Flash::Layout);
+        }
+        "dnd" => flash(&m, Flash::Dnd(true)),
+        "power" => flash(&m, Flash::Power { plugged: true, percent: 73 }),
+        "low" => flash(&m, Flash::BatteryLow(10)),
+        "net" => flash(&m, Flash::Net),
+        "track" => flash(&m, Flash::Track),
+        "timer" => flash(&m, Flash::TimerDone),
+        "panel" => {
+            m.timer = Some(Timer::Running(m.unix + 5077));
+            ui.command(Command::Panel, &m, now);
+        }
+        "panel-bare" => {
+            m.player = None;
+            m.battery = None;
+            m.net = Some(Net::Offline);
+            m.audio.as_mut().unwrap().muted = true;
+            m.dnd = Some(true);
+            ui.command(Command::Panel, &m, now);
+            ui.row = PanelRow::Player;
+        }
+        "apps" => {
+            ui.launcher = launcher(Mode::Apps, "");
+            ui.command(Command::Launch(Mode::Apps), &m, now);
+            "fi".chars().for_each(|c| ui.launcher.insert(&c.to_string(), None));
+        }
+        "pdf" => ui.command(Command::Launch(Mode::Pdf), &m, now),
+        "empty" => {
+            ui.command(Command::Launch(Mode::Apps), &m, now);
+            "zzz".chars().for_each(|c| ui.launcher.insert(&c.to_string(), None));
+        }
+        _ => bail!("unknown view {name:?}, expected one of: all {}", SAMPLES.join(" ")),
+    }
+    Ok((m, ui))
+}
+
+/// Render `name` as it looks `at` after it starts to open.
+fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) -> Result<Vec<u8>> {
+    let (model, ui) = sample(name)?;
+    let scene = views::scene(&ui, &model, &config.colors);
+    let mut frame = scene.frame_target(fonts.cell());
+    let mut top = config.top as f32;
+    let mut reveal = 1.0;
+    if let Some(at) = at {
+        let start = crate::shell::closed_frame(fonts.cell());
+        let run = |from: i32, to: i32| {
+            let mut s = Spring::at(from as f32);
+            s.aim(to as f32);
+            s.step(at.as_secs_f32());
+            s.px()
+        };
+        top = run(-start.h, config.top) as f32;
+        frame.w = run(start.w, frame.w);
+        frame.h = run(start.h, frame.h);
+        reveal = crate::shell::reveal(at);
+    }
+
+    let mut data = vec![0; (W * H * 4) as usize];
+    let mut canvas = Canvas::new(&mut data, W, H);
+    // A stand-in for a window below, to judge contrast against.
+    for y in 0..H {
+        let v = 0x30 + (y * 0x18 / H) as u8;
+        canvas.fill(crate::render::Rect::new(0, y, W, 1), Rgb(v, v + 6, v + 12));
+    }
+    let paint = Paint {
+        scene: &scene,
+        theme: &config.colors,
+        frame,
+        centre: W / 2,
+        top: top as i32,
+        reveal,
+        cursor_on: true,
+    };
+    paint.draw(&mut canvas, fonts);
+    Ok(data)
+}
+
+fn save(path: &Path, bgra: &[u8]) -> Result<()> {
+    let rgb: Vec<u8> = bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
+    let file = File::create(path).with_context(|| format!("cannot write {}", path.display()))?;
+    let mut png = png::Encoder::new(BufWriter::new(file), W as u32, H as u32);
+    png.set_color(png::ColorType::Rgb);
+    png.write_header()?.write_image_data(&rgb)?;
+    Ok(())
+}
+
+pub fn run(name: &str, out: &Path, at: Option<Duration>, config: &Config) -> Result<()> {
+    let mut fonts = Fonts::new(&config.font, &config.icon_font, config.font_size);
+    if name != "all" {
+        return save(out, &render(name, at, config, &mut fonts)?);
+    }
+    std::fs::create_dir_all(out)?;
+    let start = Instant::now();
+    for name in SAMPLES {
+        save(&out.join(format!("{name}.png")), &render(name, at, config, &mut fonts)?)?;
+    }
+    println!("{} views in {:?}", SAMPLES.len(), start.elapsed());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No view may draw past its own box, whatever the data.
+    #[test]
+    fn every_sample_fits_its_box() {
+        for name in SAMPLES {
+            let (model, ui) = sample(name).unwrap();
+            let s = views::scene(&ui, &model, &Config::default().colors);
+            assert!(s.cols > 0 && s.rows > 0.0, "{name} is empty");
+            assert!(s.cols <= 96, "{name} is {} cells wide", s.cols);
+            for op in &s.ops {
+                if let crate::render::scene::Op::Text { col, row, text, .. } = op {
+                    let end = col + crate::render::cells(text) as f32;
+                    assert!(end <= s.cols as f32 + 0.01, "{name}: {text:?} ends at {end}/{}", s.cols);
+                    assert!(row + 1.0 <= s.rows + 0.01, "{name}: {text:?} is below the box");
+                }
+            }
+            for h in &s.hits {
+                assert!(h.col + h.cols <= s.cols as f32 + 1.01, "{name}: {h:?}");
+            }
+        }
+    }
+}
