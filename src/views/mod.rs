@@ -8,7 +8,7 @@ mod workspaces;
 
 use crate::{
     render::{Rgb, Scene, Theme},
-    state::{Battery, Model, Net, Slide, Ui, View},
+    state::{Audio, Battery, Model, Net, Slide, Ui, View},
 };
 
 pub fn scene(ui: &Ui, model: &Model, theme: &Theme) -> Scene {
@@ -16,9 +16,9 @@ pub fn scene(ui: &Ui, model: &Model, theme: &Theme) -> Scene {
         (View::Hidden, _) => Scene::default(),
         (View::Flash, Some(f)) => flash::scene(f, model, theme),
         (View::Workspaces, _) => workspaces::scene(ui, model, theme),
-        (View::Bar | View::Flash, _) => bar::scene(model, theme),
+        (View::Bar | View::Flash, _) => bar::scene(ui, model, theme),
         (View::Panel, _) => panel::scene(ui, model, theme),
-        (View::Launcher, _) => launcher::scene(ui, theme),
+        (View::Launcher, _) => launcher::scene(ui, model, theme),
     }
 }
 
@@ -27,7 +27,7 @@ pub fn animates(ui: &Ui, model: &Model) -> bool {
     let playing = model.player.as_ref().is_some_and(|p| p.playing);
     match ui.view() {
         View::Bar => playing,
-        View::Panel => playing && ui.slide(model) == Slide::Music,
+        View::Panel => playing && ui.slide() == Slide::Music,
         View::Flash => ui.flash() == Some(&crate::state::Flash::Track),
         View::Hidden | View::Workspaces | View::Launcher => false,
     }
@@ -55,7 +55,12 @@ fn net_label(net: &Net) -> &str {
 }
 
 fn battery_icon(b: &Battery) -> &'static str {
-    if b.plugged { "\u{f1e6}" } else { BATTERY[(b.percent as usize / 21).min(4)] }
+    if b.plugged { "\u{f1e6}" } else { charge_icon(b.percent) }
+}
+
+/// The picture closest to the charge.
+fn charge_icon(percent: u8) -> &'static str {
+    BATTERY[((percent as usize + 12) / 25).min(4)]
 }
 
 fn battery_color(b: &Battery, t: &Theme) -> Rgb {
@@ -78,6 +83,16 @@ fn volume_color(volume: f32, muted: bool, t: &Theme) -> Rgb {
         v if v > 1.005 => t.clay,
         _ => t.aqua,
     }
+}
+
+fn percent(a: &Audio) -> String {
+    if a.muted { "mute".into() } else { format!("{}%", a.percent()) }
+}
+
+/// One of several choices, filled if it is the current one.
+fn chip(s: &mut Scene, col: f32, row: f32, name: &str, on: bool, t: &Theme) -> f32 {
+    let name = format!(" {name} ");
+    if on { s.inverse(col, row, name, t.base, t.bright) } else { s.text(col, row, name, t.dim) }
 }
 
 fn clock(seconds: i64) -> String {

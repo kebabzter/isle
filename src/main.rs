@@ -1,5 +1,6 @@
 mod anim;
 mod config;
+mod gesture;
 mod ipc;
 mod keys;
 mod launch;
@@ -12,9 +13,10 @@ mod views;
 
 use std::{path::PathBuf, process::ExitCode, time::Duration};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use config::Config;
+use render::scene::Border;
 
 const USAGE: &str = "\
 usage: isle [COMMAND]
@@ -28,7 +30,14 @@ Without a command, isle runs the island. Commands talk to the running one:
   peek     show the bar for a moment
   hold     show the workspaces if no release follows shortly
   release  hide the workspaces again
-  radius PX  try another corner radius, 0 is square
+  vol +N, vol -N
+           change the volume by this many percent
+  mute, mic
+           mute or unmute the sound or the microphone
+  radius PX
+           try another corner radius, 0 is square
+  border frame, edge, hairline or none
+           try another outline until the next start
   quit     stop the island
 
   render VIEW [--out PATH] [--at MS] [--radius PX]
@@ -57,13 +66,23 @@ fn run(args: &[&str]) -> Result<()> {
                 match pair {
                     ["--out", path] => out = path.into(),
                     ["--radius", px] => config.radius = px.parse()?,
+                    ["--border", name] => {
+                        config.border = Some(Border::parse(name).context("unknown border")?);
+                    }
                     ["--at", ms] => at = Some(Duration::from_millis(ms.parse()?)),
                     _ => bail!("usage: isle render <view|all> [--out PATH] [--at MS]"),
                 }
             }
             preview::run(name, &out, at, &config)
         }
-        [] => shell::run(Config::load()?),
+        [] => {
+            // A typo in the settings must not take the launcher away.
+            let (config, problem) = match Config::load() {
+                Ok(config) => (config, None),
+                Err(e) => (Config::default().checked(), Some(format!("{e:#}"))),
+            };
+            shell::run(config, problem)
+        }
         ["-h" | "--help"] => {
             print!("{USAGE}");
             Ok(())

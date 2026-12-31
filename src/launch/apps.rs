@@ -41,7 +41,7 @@ fn convert(e: &DesktopEntry, locales: &[String], desktop: &str) -> Option<Entry>
     }
     let title = e.name(locales)?.into_owned();
     let generic = e.generic_name(locales).map(|s| s.into_owned()).unwrap_or_default();
-    let argv = e.parse_exec().ok()?;
+    let argv = strip_codes(e.parse_exec().ok()?);
     let mut keywords: Vec<String> =
         e.keywords(locales).unwrap_or_default().iter().map(|k| k.to_string()).collect();
     keywords.push(e.id().to_owned());
@@ -57,6 +57,29 @@ fn convert(e: &DesktopEntry, locales: &[String], desktop: &str) -> Option<Entry>
             terminal: e.terminal(),
         },
     })
+}
+
+/// Drop field codes such as `%u` that are part of a larger argument, as in
+/// Spotify's `--uri=%u`. The parser only handles those that stand alone.
+fn strip_codes(argv: Vec<String>) -> Vec<String> {
+    let strip = |arg: String| {
+        let mut out = String::new();
+        let mut chars = arg.chars();
+        let mut dropped = false;
+        while let Some(c) = chars.next() {
+            match (c, c == '%') {
+                (_, false) => out.push(c),
+                _ => match chars.next() {
+                    Some('%') => out.push('%'),
+                    Some(code) if "fFuUdDnNickvm".contains(code) => dropped = true,
+                    other => out.extend(once('%').chain(other)),
+                },
+            }
+        }
+        // An option without its value is worse than none.
+        (!(dropped && (out.is_empty() || out.ends_with('=')))).then_some(out)
+    };
+    argv.into_iter().filter_map(strip).collect()
 }
 
 #[cfg(test)]
@@ -103,5 +126,13 @@ mod tests {
                 terminal: true
             }
         );
+    }
+
+    #[test]
+    fn field_codes_inside_arguments_are_dropped() {
+        let strip = |args: &[&str]| strip_codes(args.iter().map(|a| a.to_string()).collect());
+        assert_eq!(strip(&["spotify", "--uri=%u"]), ["spotify"]);
+        assert_eq!(strip(&["sh", "-c", "date +%%H", "50%"]), ["sh", "-c", "date +%H", "50%"]);
+        assert_eq!(strip(&["x", "--name=%c-1"]), ["x", "--name=-1"]);
     }
 }

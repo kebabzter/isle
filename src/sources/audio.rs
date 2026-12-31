@@ -21,11 +21,10 @@ use libpulse_binding::{
 use super::{Tx, watch};
 use crate::state::{Audio, Event, Sink};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
     Set(f32),
-    Step(f32),
-    ToggleMute,
+    Mute(bool),
     ToggleMic,
     CycleSink(i32),
 }
@@ -118,12 +117,17 @@ fn follow(tx: &Tx, inbox: &mpsc::Receiver<Command>, woken: &UnixStream) -> Resul
     let mut sent = None;
     loop {
         while (&*woken).read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
-        while let Ok(command) = inbox.try_recv() {
-            // Apply on top of current values, not ones a held key made stale.
+        for command in newest(inbox.try_iter()) {
+            // Apply on top of current values, not ones the last command made
+            // stale. Waiting for each to finish keeps a scroll wheel from
+            // sending more than the server can take.
             if stale.replace(false) {
                 refresh(&mut mainloop, &context, &snapshot)?;
             }
-            run(command, &mut context.borrow_mut(), &snapshot.borrow());
+            let (done, end) = pair(false);
+            if run(command, &mut context.borrow_mut(), &snapshot.borrow(), end) {
+                wait(&mut mainloop, &context, &done)?;
+            }
             stale.replace(true);
         }
         if stale.replace(false) {
@@ -211,54 +215,59 @@ fn pair<T>(value: T) -> (Shared<T>, Shared<T>) {
     (a.clone(), a)
 }
 
-fn run(command: Command, context: &mut Context, snapshot: &Snapshot) {
+/// Volumes replace each other, so of several in a row only the last counts.
+fn newest(commands: impl Iterator<Item = Command>) -> Vec<Command> {
+    let mut kept: Vec<Command> = Vec::new();
+    for command in commands {
+        if let (Command::Set(_), Some(last @ Command::Set(_))) = (command, kept.last_mut()) {
+            *last = command;
+        } else {
+            kept.push(command);
+        }
+    }
+    kept
+}
+
+/// Ask the server for a change. Returns whether `end` will be set once it is
+/// done.
+fn run(command: Command, context: &mut Context, snapshot: &Snapshot, end: Shared<bool>) -> bool {
     let mut introspect = context.introspect();
-    let Some((sink, volume, muted)) = snapshot.default_sink() else {
-        return;
+    let Some((sink, volume, _)) = snapshot.default_sink() else {
+        return false;
     };
-    let current = volume.max().0 as f32 / Volume::NORMAL.0 as f32;
-    let mut set = |to: f32| {
-        // Scaling keeps the balance between channels.
-        let mut volume = *volume;
-        volume.scale(Volume((to * Volume::NORMAL.0 as f32).round() as u32));
-        introspect.set_sink_volume_by_name(&sink.name, &volume, None);
-    };
+    let done = Box::new(move |_| *end.borrow_mut() = true);
     match command {
-        Command::Set(to) => set(to.clamp(0.0, 1.0)),
-        Command::Step(by) => set(stepped(current, by)),
-        Command::ToggleMute => {
-            introspect.set_sink_mute_by_name(&sink.name, !muted, None);
+        Command::Set(to) => {
+            // Scaling keeps the balance between channels.
+            let mut volume = *volume;
+            volume.scale(Volume((to.max(0.0) * Volume::NORMAL.0 as f32).round() as u32));
+            introspect.set_sink_volume_by_name(&sink.name, &volume, Some(done));
+        }
+        Command::Mute(on) => {
+            introspect.set_sink_mute_by_name(&sink.name, on, Some(done));
         }
         Command::ToggleMic => {
-            if let Some(muted) = snapshot.mic_muted {
-                introspect.set_source_mute_by_name(&snapshot.source, !muted, None);
-            }
+            let Some(muted) = snapshot.mic_muted else { return false };
+            introspect.set_source_mute_by_name(&snapshot.source, !muted, Some(done));
         }
         Command::CycleSink(by) => {
             let len = snapshot.sinks.len() as i32;
             let at = snapshot.sinks.iter().position(|(s, ..)| s.name == sink.name);
             let next = (at.unwrap_or(0) as i32 + by).rem_euclid(len) as usize;
-            context.set_default_sink(&snapshot.sinks[next].0.name, |_| {});
+            context.set_default_sink(&snapshot.sinks[next].0.name, done);
         }
     }
-}
-
-/// Step the volume, never above 100% but without yanking down a volume that
-/// something else already set higher.
-fn stepped(current: f32, by: f32) -> f32 {
-    let to = current + by;
-    if by > 0.0 { to.min(current.max(1.0)) } else { to.max(0.0) }
+    true
 }
 
 #[cfg(test)]
 mod tests {
-    use super::stepped;
+    use super::{Command::*, newest};
 
     #[test]
-    fn steps_stay_in_range() {
-        assert_eq!(stepped(0.98, 0.05), 1.0);
-        assert_eq!(stepped(0.03, -0.05), 0.0);
-        assert_eq!(stepped(1.2, 0.05), 1.2);
-        assert!((stepped(1.2, -0.05) - 1.15).abs() < 1e-6);
+    fn only_the_last_of_several_volumes_counts() {
+        let sent = [Set(0.5), Set(0.4), Mute(true), Set(0.3), Set(0.2), Set(0.1)];
+        assert_eq!(newest(sent.into_iter()), [Set(0.4), Mute(true), Set(0.1)]);
+        assert!(newest([].into_iter()).is_empty());
     }
 }

@@ -8,10 +8,10 @@ use zbus::{
     MatchRule,
     blocking::{Connection, MessageIterator, Proxy, fdo::DBusProxy},
     message::Type,
-    zvariant::{OwnedValue, Value},
+    zvariant::{ObjectPath, OwnedValue, Value},
 };
 
-use super::{Tx, watch};
+use super::{Tx, call_bus, watch};
 use crate::state::{Event, Player};
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
@@ -25,6 +25,9 @@ pub fn start(tx: Tx, players: Vec<String>) {
 fn follow(tx: &Tx, players: &[String]) -> Result<()> {
     let bus = Connection::session()?;
     let dbus = DBusProxy::new(&bus)?;
+    // Replies to calls must not have to queue behind signals, or waiting for
+    // one blocks forever once the queue is full.
+    let calls = call_bus()?;
     // Playback changes and seeks of any player, and players coming and going.
     let signals = MatchRule::builder().msg_type(Type::Signal).path(PATH)?.build();
     let names = MatchRule::builder()
@@ -37,9 +40,9 @@ fn follow(tx: &Tx, players: &[String]) -> Result<()> {
     let mut sent = None;
     // The iterator adds the first rule. Both kinds arrive on this connection.
     dbus.add_match_rule(signals)?;
-    let messages = MessageIterator::from(bus.clone());
+    let messages = MessageIterator::from(bus);
     let mut report = |force: bool| -> Result<()> {
-        let player = current(&bus, players)?.and_then(|name| read(&bus, &name).ok());
+        let player = current(&calls, players)?.and_then(|name| read(&calls, &name).ok());
         if force || player != sent {
             tx.send(Event::Player(player.clone()))?;
             sent = player;
@@ -112,6 +115,7 @@ fn player(meta: &HashMap<String, OwnedValue>, status: &str, position: i64, now: 
         _ => None,
     });
     Player {
+        id: text("mpris:trackid"),
         title: text("xesam:title"),
         artist: text("xesam:artist"),
         album: text("xesam:album"),
@@ -122,10 +126,11 @@ fn player(meta: &HashMap<String, OwnedValue>, status: &str, position: i64, now: 
     }
 }
 
-/// A string, or a list of strings joined with commas.
+/// A string or object path, or a list of strings joined with commas.
 fn join(value: &Value) -> String {
     match value {
         Value::Str(s) => s.to_string(),
+        Value::ObjectPath(p) => p.to_string(),
         Value::Array(items) => {
             items.iter().map(join).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
         }
@@ -136,9 +141,21 @@ fn join(value: &Value) -> String {
 
 /// Call a method such as `PlayPause` on the current player.
 pub fn call(players: &[String], method: &str) -> Result<()> {
-    let bus = Connection::session()?;
+    with_player(players, |player| Ok(player.call_noreply(method, &())?))
+}
+
+/// Jump to a position in the track with this id. Players ignore this if they
+/// have moved on to another track.
+pub fn seek(players: &[String], id: &str, to: Duration) -> Result<()> {
+    let id = ObjectPath::try_from(id).context("the player cannot seek")?;
+    let to = i64::try_from(to.as_micros())?;
+    with_player(players, |player| Ok(player.call_noreply("SetPosition", &(&id, to))?))
+}
+
+fn with_player(players: &[String], run: impl FnOnce(&Proxy) -> Result<()>) -> Result<()> {
+    let bus = call_bus()?;
     let name = current(&bus, players)?.context("no player is running")?;
-    proxy(&bus, &name)?.call_noreply(method, &())?;
+    run(&proxy(&bus, &name)?)?;
     // Leave only once the message is out.
     bus.graceful_shutdown();
     Ok(())
@@ -164,11 +181,12 @@ mod tests {
                 ("xesam:title".to_owned(), value("Resonance".into())),
                 ("xesam:artist".to_owned(), value(vec!["HOME", "Другарят"].into())),
                 ("mpris:length".to_owned(), value(length)),
+                ("mpris:trackid".to_owned(), value(ObjectPath::try_from("/t/1").unwrap().into())),
             ]);
             let p = player(&meta, "Playing", 83_000_000, Instant::now());
             assert_eq!((p.title.as_str(), p.artist.as_str()), ("Resonance", "HOME, Другарят"));
             assert_eq!((p.length.as_secs(), p.position.as_secs()), (212, 83));
-            assert!(p.playing && p.album.is_empty());
+            assert!(p.playing && p.album.is_empty() && p.id == "/t/1");
         }
     }
 

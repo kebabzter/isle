@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::{
     launch::Mode,
+    render::scene::Border,
     sources::Tx,
     state::{Command, Event, Slide},
 };
@@ -20,6 +21,14 @@ use crate::{
 pub fn parse(line: &str) -> Option<Command> {
     if let Some(px) = line.strip_prefix("radius ") {
         return px.trim().parse().ok().map(|px: f32| Command::Radius(px.clamp(0.0, 40.0)));
+    }
+    if let Some(name) = line.strip_prefix("border ") {
+        return Border::parse(name.trim()).map(Command::Border);
+    }
+    if let Some(by) = line.strip_prefix("vol ") {
+        // `+5` or `-5`.
+        let by = by.trim().parse().ok().filter(|by| (-100..=100).contains(by) && *by != 0);
+        return by.map(Command::Volume);
     }
     if let Some(slide) = Slide::parse(line) {
         return Some(Command::Panel(Some(slide)));
@@ -31,6 +40,8 @@ pub fn parse(line: &str) -> Option<Command> {
         "peek" => Command::Peek,
         "hold" => Command::Hold,
         "release" => Command::Release,
+        "mute" => Command::ToggleMute,
+        "mic" => Command::ToggleMic,
         "quit" => Command::Quit,
         _ => return None,
     })
@@ -97,4 +108,18 @@ fn answer(mut stream: UnixStream, tx: &Tx) -> Result<()> {
         None => writeln!(stream, "unknown command {:?}", line.trim())?,
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_volume_steps() {
+        assert_eq!(parse("vol +5"), Some(Command::Volume(5)));
+        assert_eq!(parse("vol -1"), Some(Command::Volume(-1)));
+        for wrong in ["vol", "vol 0", "vol up", "vol 500", "volume +5"] {
+            assert_eq!(parse(wrong), None, "{wrong}");
+        }
+    }
 }

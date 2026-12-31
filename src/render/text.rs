@@ -100,6 +100,9 @@ pub fn fit_left(s: &str, max: usize) -> String {
     out
 }
 
+/// Icons that take turns in the same place, by loudness.
+const SPEAKERS: [&str; 4] = ["󰝟", "󰕿", "󰖀", "󰕾"];
+
 impl Fonts {
     pub fn new(family: &str, icons: &str, size: f32) -> Self {
         let mut fonts = Fonts {
@@ -169,7 +172,12 @@ impl Fonts {
         let left = images.iter().map(|i| i.x).min().unwrap_or(0);
         let right = images.iter().map(|i| i.x + i.w).max().unwrap_or(0);
         if is_icon(g) || right > width + 1 {
-            let shift = (width - (right - left)) / 2 - left;
+            let shift = if SPEAKERS.contains(&g) {
+                // Only the waves change with the volume, the speaker stays.
+                (self.size / 5.0).round() as i32 - left
+            } else {
+                (width - (right - left)) / 2 - left
+            };
             images.iter_mut().for_each(|i| i.x += shift);
         }
         let images = Rc::new(images);

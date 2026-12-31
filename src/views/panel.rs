@@ -2,42 +2,53 @@ use jiff::{ToSpan, civil::Date};
 
 use super::*;
 use crate::{
-    render::{cells, fit, scene::Op},
-    state::{Action, PanelRow, Slide, Timer},
+    gesture::Target,
+    render::{
+        cells, fit, fit_left,
+        scene::{BLOCK, Op},
+    },
+    state::{Action, PanelItem, Slide, Timer},
 };
 
-/// Width of the slides, except for the calendar.
+/// All slides are this wide, so turning them only changes the height.
 const WIDTH: u16 = 34;
-const CALENDAR: u16 = 20;
-/// Where values start, after the row labels.
+/// Blocks of the volume gauge: one for each step of the keyboard.
+const BLOCKS: u16 = 20;
+/// Where values start, after the labels.
 const VALUE: f32 = 5.0;
-/// Distance between rows. A bit more than a line, to let them breathe.
-const STEP: f32 = 1.35;
+/// Where the calendar starts.
+const CALENDAR: f32 = 14.0;
 
 /// One slide of the panel.
 pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
-    let slide = ui.slide(model);
+    let slide = ui.slide();
     let mut s = Scene {
         cols: WIDTH,
         pad_y: 9,
         title: vec![(slide.name().into(), t.bright)],
         ..Scene::default()
     };
-    let row = ui.row(model);
+    let focus = ui.item(model);
     s.rows = match slide {
         Slide::Music => music(&mut s, model, t),
-        Slide::Sound => sound(&mut s, row, model, t),
-        Slide::Time => time(&mut s, model, t),
-        Slide::System => system(&mut s, row, model, t),
+        Slide::Sound => sound(&mut s, focus, model, t),
+        Slide::Time => time(&mut s, ui.month(model), model, t),
+        Slide::System => system(&mut s, focus, model, t),
     };
-    let slides = Slide::available(model);
+    if let Some(flash) = ui.echo() {
+        s.note = Some(flash::echo(flash, model, t));
+    }
+    let slides = ui.slides(model);
     let lit = slides.iter().position(|s| *s == slide).unwrap_or(0);
     s.page_dots(lit, slides.into_iter().map(Action::Show).collect());
     s
 }
 
 fn music(s: &mut Scene, model: &Model, t: &Theme) -> f32 {
-    let Some(p) = &model.player else { return 1.0 };
+    let Some(p) = &model.player else {
+        s.text(0.0, 0.0, "nothing playing", t.dim);
+        return 1.0;
+    };
     s.ops.push(Op::Bars {
         col: 0.0,
         row: 0.0,
@@ -49,169 +60,258 @@ fn music(s: &mut Scene, model: &Model, t: &Theme) -> f32 {
     s.text(3.0, 1.0, fit(&p.artist, room), t.dim);
 
     let row = 2.3;
-    let at = p.position_at(model.instant);
+    let at = model.position();
     s.text(0.0, row, clock(at.as_secs() as i64), t.dim);
     if !p.length.is_zero() {
         let total = clock(p.length.as_secs() as i64);
-        right(s, row, &total, t.dim);
+        right(s, WIDTH, row, &total, t.dim);
         let start = cells(&total) as u16 + 2;
+        let cells = WIDTH - 2 * start;
         let value = at.as_secs_f32() / p.length.as_secs_f32();
-        let track =
-            Op::Track { col: start as f32, row, cells: WIDTH - 2 * start, value, color: t.green };
-        s.ops.push(track);
+        let handle = !p.id.is_empty();
+        s.ops.push(Op::Track { col: start as f32, row, cells, value, color: t.green, handle });
+        if handle {
+            s.click(start as f32, row, cells as f32, Action::SeekSlider);
+        }
     }
 
     let row = 3.6;
     let toggle = if p.playing { "󰏤" } else { "󰐊" };
     let buttons = [("󰒮", Action::Previous), (toggle, Action::PlayPause), ("󰒭", Action::Next)];
     for (i, (icon, action)) in buttons.into_iter().enumerate() {
-        let col = WIDTH as f32 / 2.0 - 6.5 + i as f32 * 6.0;
+        // Icons are two cells wide.
+        let col = WIDTH as f32 / 2.0 - 7.0 + i as f32 * 6.0;
         s.text(col, row, icon, if i == 1 { t.bright } else { t.text });
-        s.click(col - 2.0, row, 5.0, action);
+        s.click(col - 2.0, row, 6.0, action);
     }
     row + 1.0
 }
 
-fn sound(s: &mut Scene, focus: Option<PanelRow>, model: &Model, t: &Theme) -> f32 {
-    let Some(a) = &model.audio else { return 1.0 };
-    let on = |r| focus == Some(r);
+/// The volume above, and below it where the sound goes and comes from.
+fn sound(s: &mut Scene, focus: Option<PanelItem>, model: &Model, t: &Theme) -> f32 {
+    /// Where the output ends and the microphone starts.
+    const OUT: u16 = 24;
+    const MIC: f32 = 27.0;
+    let Some(a) = &model.audio else {
+        s.text(0.0, 0.0, "no sound server", t.dim);
+        return 1.0;
+    };
+    let (edge, end) = (-1.0, WIDTH as f32 + 1.0);
 
-    label(s, 0.0, "vol", on(PanelRow::Volume), t);
-    s.click(0.0, 0.0, VALUE, Action::ToggleMute);
+    s.scroll(edge, -0.5, end - edge, 1.75, Target::Volume);
+    s.item(edge, end, 0.0, PanelItem::Volume, None);
+    s.click(edge, 0.0, VALUE - edge, Action::ToggleMute);
+    label(s, 0.0, 0.0, "vol", focus == Some(PanelItem::Volume), t);
     let color = volume_color(a.volume, a.muted, t);
-    let cells = WIDTH - VALUE as u16 - 5;
-    s.ops.push(Op::Gauge { col: VALUE, row: 0.0, cells, value: a.volume, color });
-    s.click(VALUE, 0.0, cells as f32, Action::Volume(0.0));
-    s.hits.last_mut().unwrap().scroll = Some((Action::VolumeStep(0.05), Action::VolumeStep(-0.05)));
-    let text = if a.muted { "mute".into() } else { format!("{}%", a.percent()) };
-    right(s, 0.0, &text, t.bright);
+    s.ops.push(Op::Gauge { col: VALUE, row: 0.0, blocks: BLOCKS, value: a.volume, color });
+    s.click(VALUE, 0.0, BLOCKS as f32 * BLOCK, Action::VolumeSlider);
+    right_bold(s, WIDTH, 0.0, &percent(a), t.bright);
 
-    label(s, STEP, "out", on(PanelRow::Output), t);
-    s.text(VALUE, STEP, fit(a.sink_label(), WIDTH as usize - VALUE as usize - 4), t.text);
-    if a.sinks.len() > 1 {
-        right(s, STEP, "< >", t.dim);
-        s.click(0.0, STEP, WIDTH as f32 - 2.0, Action::CycleSink(1));
-        s.click(WIDTH as f32 - 4.0, STEP, 2.0, Action::CycleSink(-1));
-        s.click(WIDTH as f32 - 2.0, STEP, 2.0, Action::CycleSink(1));
+    let row = 1.5;
+    let more = a.sinks.len() > 1;
+    s.item(edge, OUT as f32 + 1.5, row, PanelItem::Output, more.then_some(Action::CycleSink(1)));
+    label(s, 0.0, row, "out", focus == Some(PanelItem::Output), t);
+    let room = OUT as usize - VALUE as usize;
+    // The end of the name says more: `Raptor Lake-P/U/H cAVS Speaker`.
+    let name = fit_left(&a.sink_label().replace('_', " "), room);
+    if let Some(at) = a.sinks.iter().position(|s| s.name == a.sink).filter(|_| more) {
+        let count = format!("{}/{}", at + 1, a.sinks.len());
+        if cells(&name) + cells(&count) + 2 <= room {
+            right(s, OUT, row, &count, t.dim);
+        }
     }
+    s.text(VALUE, row, name, t.text);
 
-    let Some(muted) = a.mic_muted else { return STEP + 1.0 };
-    label(s, 2.0 * STEP, "mic", on(PanelRow::Mic), t);
-    switch(s, 2.0 * STEP, !muted, t.aqua, t);
-    s.click(0.0, 2.0 * STEP, WIDTH as f32, Action::ToggleMic);
-    2.0 * STEP + 1.0
+    if let Some(muted) = a.mic_muted {
+        s.item(OUT as f32 + 1.5, end, row, PanelItem::Mic, Some(Action::ToggleMic));
+        label(s, MIC, row, "mic", focus == Some(PanelItem::Mic), t);
+        switch(s, WIDTH, row, !muted, t.aqua, t);
+    }
+    row + 1.0
 }
 
-fn system(s: &mut Scene, focus: Option<PanelRow>, model: &Model, t: &Theme) -> f32 {
-    let on = |r| focus == Some(r);
-    let mut row = 0.0;
-    if !model.hypr.layouts.is_empty() {
-        label(s, row, "lang", on(PanelRow::Layout), t);
-        let mut col = VALUE;
-        for (i, name) in model.hypr.layouts.iter().enumerate() {
-            let name = format!(" {name} ");
-            col = if i == model.hypr.layout {
-                s.inverse(col, row, name, t.base, t.text)
-            } else {
-                s.text(col, row, name, t.dim)
-            };
-        }
-        s.click(0.0, row, WIDTH as f32, Action::CycleLayout);
-        row += STEP;
+/// Two switches above, two readings below. The line between them measures
+/// the readings.
+fn system(s: &mut Scene, focus: Option<PanelItem>, model: &Model, t: &Theme) -> f32 {
+    /// Columns of the left and the right tile.
+    const LEFT: (u16, u16) = (0, 17);
+    const RIGHT: (u16, u16) = (20, 34);
+    let (edge, middle, end) = (-1.0, 18.5, WIDTH as f32 + 1.0);
+
+    // One layout leaves nothing to choose, so DND takes its place.
+    let layouts = Some(&model.hypr.layouts).filter(|l| l.len() > 1);
+    if let Some(layouts) = layouts {
+        s.item(edge, middle, 0.0, PanelItem::Layout, Some(Action::CycleLayout));
+        chips(s, LEFT, layouts, model.hypr.layout, focus == Some(PanelItem::Layout), t);
     }
     if let Some(dnd) = model.dnd {
-        label(s, row, "dnd", on(PanelRow::Dnd), t);
-        switch(s, row, dnd, t.clay, t);
-        s.click(0.0, row, WIDTH as f32, Action::ToggleDnd);
-        row += STEP;
+        let (tile, from, to) =
+            if layouts.is_some() { (RIGHT, middle, end) } else { (LEFT, edge, middle) };
+        s.item(from, to, 0.0, PanelItem::Dnd, Some(Action::ToggleDnd));
+        label(s, tile.0 as f32, 0.0, "dnd", focus == Some(PanelItem::Dnd), t);
+        switch(s, tile.1, 0.0, dnd, t.clay, t);
     }
+    let settings = layouts.is_some() || model.dnd.is_some();
+    if model.net.is_none() && model.battery.is_none() {
+        return 1.0;
+    }
+
+    // A lone reading gets the full width.
+    let whole = (LEFT.0, RIGHT.1);
+    let row = if settings { 1.9 } else { 0.4 };
+    let meter = |s: &mut Scene, (from, to): (u16, u16), value: f32, color: Rgb| {
+        let (col, cells) = (from as f32, to - from);
+        s.ops.push(Op::Track { col, row: row - 0.7, cells, value, color, handle: false });
+    };
     if let Some(net) = &model.net {
-        label(s, row, "net", false, t);
-        let color = if *net == Net::Offline { t.dim } else { t.blue };
-        s.text(VALUE, row, net_icon(net), color);
-        s.text(VALUE + 3.0, row, fit(net_label(net), 20), t.text);
-        if let Net::Wifi { strength, .. } = net {
-            right(s, row, &format!("{strength}%"), t.dim);
-        }
-        row += STEP;
+        let tile = if model.battery.is_some() { LEFT } else { whole };
+        let (value, color, text) = match net {
+            Net::Offline => (0.0, t.dim, t.dim),
+            Net::Wifi { strength, .. } => (*strength as f32 / 100.0, t.blue, t.text),
+            _ => (1.0, t.blue, t.text),
+        };
+        meter(s, tile, value, color);
+        s.text(tile.0 as f32, row, net_icon(net), color);
+        let room = (tile.1 - tile.0) as usize - 3;
+        s.text(tile.0 as f32 + 3.0, row, fit(net_label(net), room), text);
     }
     if let Some(b) = &model.battery {
-        label(s, row, "bat", false, t);
-        s.text(VALUE, row, battery_icon(b), battery_color(b, t));
-        let state = match (b.plugged, b.charging, b.minutes) {
-            (true, false, _) => "plugged in".into(),
-            (true, true, Some(m)) => format!("full in {}h {:02}m", m / 60, m % 60),
-            (true, true, None) => "charging".into(),
-            (false, _, Some(m)) => format!("{}h {:02}m left", m / 60, m % 60),
-            (false, _, None) => "on battery".into(),
-        };
-        s.text(VALUE + 3.0, row, state, t.text);
-        right(s, row, &format!("{}%", b.percent), t.dim);
-        row += STEP;
+        let tile = if model.net.is_some() { RIGHT } else { whole };
+        let color = battery_color(b, t);
+        meter(s, tile, b.percent as f32 / 100.0, color);
+        s.text(tile.0 as f32, row, battery_icon(b), color);
+        s.text(tile.0 as f32 + 3.0, row, format!("{}%", b.percent), t.text);
+        right(s, tile.1, row, &time_left(b), t.dim);
     }
-    (row - STEP + 1.0).max(1.0)
+    row + 1.0
 }
 
-fn time(s: &mut Scene, model: &Model, t: &Theme) -> f32 {
-    s.cols = CALENDAR;
-    let text = model.now.strftime("%H:%M").to_string();
-    s.ops.push(Op::Big { col: 0.0, row: 0.1, text, span: CALENDAR, color: t.bright });
-    let mut row = 2.2;
-    if let Some(left) = model.timer_left() {
-        let paused = matches!(model.timer, Some(Timer::Paused(_)));
-        let (icon, color) = if paused { ("󰏤", t.dim) } else { ("󰔛", t.bright) };
-        s.text(0.0, row, icon, color);
-        s.text(3.0, row, clock(left), color);
-        row += 1.0;
+/// Time until the battery is empty, or full when plugged in.
+fn time_left(b: &Battery) -> String {
+    match b.minutes {
+        _ if b.plugged && !b.charging => if b.percent >= 95 { "full" } else { "" }.into(),
+        None => String::new(),
+        Some(m @ 0..60) => format!("{m}m"),
+        Some(m @ 60..600) => format!("{}h {:02}m", m / 60, m % 60),
+        Some(m) => format!("{}h", m / 60),
     }
+}
+
+/// The keyboard layouts, right aligned, each to be picked by a click.
+fn chips(
+    s: &mut Scene,
+    (from, to): (u16, u16),
+    layouts: &[String],
+    active: usize,
+    focus: bool,
+    t: &Theme,
+) {
+    let wide: usize = layouts.iter().map(|name| cells(name) + 2).sum();
+    let room = (to - from) as usize;
+    if wide > room {
+        // Too many to show, so just say which one it is.
+        label(s, from as f32, 0.0, "lang", focus, t);
+        let count = format!("{}/{}", active + 1, layouts.len());
+        right(s, to, 0.0, &count, t.dim);
+        let name = layouts.get(active).map_or("", String::as_str);
+        let end = to - cells(&count) as u16 - 1;
+        right(s, end, 0.0, &fit(name, room.saturating_sub(cells(&count) + 6)), t.bright);
+        return;
+    }
+    if wide + 5 <= room {
+        label(s, from as f32, 0.0, "lang", focus, t);
+    } else if focus {
+        s.ops.push(Op::Mark { col: from as f32, row: 0.0 });
+    }
+    let mut col = to as f32 - wide as f32;
+    for (i, name) in layouts.iter().enumerate() {
+        let start = col;
+        col = chip(s, col, 0.0, name, i == active, t);
+        if i != active {
+            s.click(start, 0.0, col - start, Action::Layout(i));
+        }
+    }
+}
+
+fn time(s: &mut Scene, month: Date, model: &Model, t: &Theme) -> f32 {
     let today = model.now.date();
-    let head = today.strftime("%A %d").to_string().to_lowercase();
-    s.bold(0.0, row, head, t.plum);
-    let month = today.strftime("%b").to_string().to_lowercase();
-    s.text(CALENDAR as f32 - 3.0, row, month, t.plum);
-    row += 1.3;
+    let lower = |d: Date, format: &str| d.strftime(format).to_string().to_lowercase();
+
+    let text = model.now.strftime("%H:%M").to_string();
+    s.ops.push(Op::Big { col: 0.0, row: 0.13, text, span: CALENDAR as u16 - 2, color: t.bright });
+    s.bold(0.0, 1.5, lower(today, "%A"), t.plum);
+    s.text(0.0, 2.5, lower(today, "%d %b"), t.plum);
 
     for (i, name) in ["mo", "tu", "we", "th", "fr", "sa", "su"].into_iter().enumerate() {
-        s.text(i as f32 * 3.0, row, name, t.dim);
+        s.text(CALENDAR + i as f32 * 3.0, 0.0, name, t.dim);
     }
-    for (week, day) in month_grid(today) {
-        let x = day.weekday().to_monday_zero_offset() as f32 * 3.0;
-        let y = row + 1.0 + week as f32;
+    let elsewhere = month != today.first_of_month();
+    if elsewhere {
+        s.note = Some((lower(month, "%B %Y"), t.plum));
+    }
+    // Leafing through the months must not make the box jump.
+    let weeks = if elsewhere { 6 } else { weeks(month) };
+    for (at, day) in days(month).take(weeks * 7).enumerate() {
+        let x = CALENDAR + (at % 7) as f32 * 3.0;
+        let y = 1.0 + (at / 7) as f32;
         let text = format!("{:>2}", day.day());
         if day == today {
             s.inverse(x, y, text, t.base, t.plum);
-        } else {
-            s.text(x, y, text, if day < today { t.dim } else { t.text });
+            continue;
         }
+        let color = match day {
+            _ if day.first_of_month() != month => t.dim.mix(t.base, 0.5),
+            _ if day < today => t.dim,
+            _ => t.text,
+        };
+        s.text(x, y, text, color);
     }
-    let weeks = month_grid(today).last().map_or(0, |(week, _)| week + 1);
-    row + 1.0 + weeks as f32
+    let rows = 1.0 + weeks as f32;
+    if let Some(left) = model.timer_left() {
+        let paused = matches!(model.timer, Some(Timer::Paused(_)));
+        let (icon, color) = if paused { ("󰏤", t.dim) } else { ("󰔛", t.bright) };
+        s.text(0.0, rows - 1.0, icon, color);
+        s.text(3.0, rows - 1.0, clock(left), color);
+    }
+    rows
 }
 
-/// Every day of the month with its row in a calendar starting on Monday.
-fn month_grid(date: Date) -> impl Iterator<Item = (usize, Date)> {
-    let first = date.first_of_month();
-    let lead = first.weekday().to_monday_zero_offset() as usize;
-    (0..date.days_in_month() as i64)
-        .map(move |i| ((lead + i as usize) / 7, first.saturating_add(i.days())))
+/// Days before the first of the month in its first week, from Monday.
+fn lead(month: Date) -> i64 {
+    month.first_of_month().weekday().to_monday_zero_offset() as i64
 }
 
-fn label(s: &mut Scene, row: f32, text: &str, focus: bool, t: &Theme) {
+/// Weeks that a month touches.
+fn weeks(month: Date) -> usize {
+    (lead(month) as usize + month.days_in_month() as usize).div_ceil(7)
+}
+
+/// All days from the Monday on or before the first of the month.
+fn days(month: Date) -> impl Iterator<Item = Date> {
+    let start = month.first_of_month().saturating_sub(lead(month).days());
+    (0..).map(move |i: i64| start.saturating_add(i.days()))
+}
+
+fn label(s: &mut Scene, col: f32, row: f32, text: &str, focus: bool, t: &Theme) {
     if focus {
-        s.ops.push(Op::Mark { row });
-        s.bold(0.0, row, text, t.bright);
+        s.ops.push(Op::Mark { col, row });
+        s.bold(col, row, text, t.bright);
     } else {
-        s.text(0.0, row, text, t.dim);
+        s.text(col, row, text, t.dim);
     }
 }
 
-fn switch(s: &mut Scene, row: f32, on: bool, color: Rgb, t: &Theme) {
-    let (text, color) = if on { ("[x] on", color) } else { ("[ ] off", t.dim) };
-    s.text(VALUE, row, text, color);
+/// Off is dim, on has the colour of what it switches.
+fn switch(s: &mut Scene, end: u16, row: f32, on: bool, color: Rgb, t: &Theme) {
+    if on { right_bold(s, end, row, "on", color) } else { right(s, end, row, "off", t.dim) }
 }
 
-fn right(s: &mut Scene, row: f32, text: &str, color: Rgb) {
-    s.text(WIDTH as f32 - cells(text) as f32, row, text, color);
+fn right(s: &mut Scene, end: u16, row: f32, text: &str, color: Rgb) {
+    s.text(end as f32 - cells(text) as f32, row, text, color);
+}
+
+fn right_bold(s: &mut Scene, end: u16, row: f32, text: &str, color: Rgb) {
+    s.bold(end as f32 - cells(text) as f32, row, text, color);
 }
 
 #[cfg(test)]
@@ -221,12 +321,31 @@ mod tests {
 
     #[test]
     fn calendar_starts_on_monday_and_covers_the_month() {
-        let days: Vec<_> = month_grid(date(2026, 12, 31)).collect();
-        assert_eq!(days.len(), 31);
-        // 1 December 2026 is a Tuesday, the 7th the first Monday.
-        assert_eq!(days[0], (0, date(2026, 12, 1)));
-        assert_eq!(days[6], (1, date(2026, 12, 7)));
-        assert_eq!(days[30], (4, date(2026, 12, 31)));
-        assert_eq!(month_grid(date(2027, 2, 10)).last().unwrap().0, 3);
+        // 1 December 2026 is a Tuesday.
+        let shown: Vec<_> = days(date(2026, 12, 31)).take(35).collect();
+        assert_eq!(shown[0], date(2026, 11, 30));
+        assert_eq!(shown[1], date(2026, 12, 1));
+        assert_eq!(shown[34], date(2027, 1, 3));
+        for (month, count) in [
+            (date(2026, 12, 31), 5),
+            // Starts on a Monday and has 28 days.
+            (date(2027, 2, 10), 4),
+            // Starts on a Sunday.
+            (date(2026, 11, 1), 6),
+        ] {
+            assert_eq!(weeks(month), count, "{month}");
+        }
+    }
+
+    #[test]
+    fn battery_time_stays_short() {
+        let left =
+            |minutes| time_left(&Battery { percent: 60, plugged: false, charging: false, minutes });
+        assert_eq!(left(None), "");
+        assert_eq!(left(Some(48)), "48m");
+        assert_eq!(left(Some(194)), "3h 14m");
+        assert_eq!(left(Some(725)), "12h");
+        // Fits next to `100%` in a tile.
+        assert!((0..3000).all(|m| left(Some(m)).len() <= 6));
     }
 }

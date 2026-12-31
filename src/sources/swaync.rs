@@ -6,7 +6,7 @@ use zbus::{
     names::BusName,
 };
 
-use super::{Tx, watch};
+use super::{Tx, call_bus, watch};
 use crate::state::Event;
 
 const NAME: &str = "org.erikreider.swaync.cc";
@@ -52,7 +52,7 @@ fn get(bus: &Connection) -> Result<Option<bool>> {
 }
 
 pub fn set(on: bool) -> Result<()> {
-    let bus = Connection::session()?;
+    let bus = call_bus()?;
     bus.call_method(Some(NAME), PATH, Some(NAME), "SetDnd", &on)?;
     Ok(())
 }

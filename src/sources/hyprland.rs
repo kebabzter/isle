@@ -53,8 +53,10 @@ pub fn focus_workspace(id: i64) {
     ]);
 }
 
-pub fn next_layout() {
-    send(vec!["switchxkblayout current next".into()]);
+/// Switch to a keyboard layout by number, or to the next one.
+pub fn set_layout(at: Option<usize>) {
+    let which = at.map_or("next".into(), |at| at.to_string());
+    send(vec![format!("switchxkblayout current {which}")]);
 }
 
 pub fn start(tx: Tx) {

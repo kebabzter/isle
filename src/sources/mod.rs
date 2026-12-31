@@ -51,6 +51,12 @@ fn watch(name: &'static str, mut run: impl FnMut() -> Result<()> + Send + 'stati
     thread::Builder::new().name(name.into()).spawn(body).expect("cannot start a thread");
 }
 
+/// A connection for calls. It gives up on programs that hang.
+fn call_bus() -> Result<zbus::blocking::Connection> {
+    let builder = zbus::blocking::connection::Builder::session()?;
+    Ok(builder.method_timeout(Duration::from_secs(2)).build()?)
+}
+
 /// Handles for acting on the system. Nothing here blocks the main loop.
 pub struct Controls {
     audio: audio::Handle,
@@ -61,6 +67,8 @@ pub struct Controls {
 
 enum BusCall {
     Player(&'static str),
+    /// Track id and position.
+    Seek(String, Duration),
     SetDnd(bool),
     ReadNetwork,
 }
@@ -81,6 +89,7 @@ impl Controls {
             for call in calls {
                 let result = match call {
                     BusCall::Player(method) => mpris::call(&players, method),
+                    BusCall::Seek(id, to) => mpris::seek(&players, &id, to),
                     BusCall::SetDnd(on) => swaync::set(on),
                     BusCall::ReadNetwork => network::report(&net),
                 };
@@ -112,6 +121,10 @@ impl Controls {
         let _ = self.bus.send(BusCall::ReadNetwork);
     }
 
+    pub fn seek(&self, id: String, to: Duration) {
+        let _ = self.bus.send(BusCall::Seek(id, to));
+    }
+
     /// Carry out an action that concerns the system rather than the island.
     pub fn perform(&self, action: &Action, dnd: bool) {
         let bus = |call| {
@@ -119,17 +132,18 @@ impl Controls {
         };
         match action {
             Action::Workspace(id) => hyprland::focus_workspace(*id),
-            Action::CycleLayout => hyprland::next_layout(),
+            Action::CycleLayout => hyprland::set_layout(None),
+            Action::Layout(at) => hyprland::set_layout(Some(*at)),
             Action::Volume(v) => self.audio.send(audio::Command::Set(*v)),
-            Action::VolumeStep(by) => self.audio.send(audio::Command::Step(*by)),
-            Action::ToggleMute => self.audio.send(audio::Command::ToggleMute),
+            Action::Mute(on) => self.audio.send(audio::Command::Mute(*on)),
             Action::ToggleMic => self.audio.send(audio::Command::ToggleMic),
             Action::CycleSink(by) => self.audio.send(audio::Command::CycleSink(*by)),
             Action::ToggleDnd => bus(BusCall::SetDnd(!dnd)),
             Action::PlayPause => bus(BusCall::Player("PlayPause")),
             Action::Next => bus(BusCall::Player("Next")),
             Action::Previous => bus(BusCall::Player("Previous")),
-            Action::TogglePanel | Action::Show(_) | Action::Pick(_) | Action::SwitchMode(_) => {}
+            // The rest is up to the shell.
+            _ => {}
         }
     }
 }

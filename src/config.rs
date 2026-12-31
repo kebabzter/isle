@@ -3,7 +3,7 @@ use std::{env, fs, path::PathBuf};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-use crate::render::Theme;
+use crate::render::{Theme, scene::Border};
 
 /// Settings from `~/.config/isle/config.toml`. Every key is optional.
 #[derive(Clone, Debug, Deserialize)]
@@ -15,6 +15,8 @@ pub struct Config {
     pub font_size: f32,
     /// Corner radius of the frame. 0 is square.
     pub radius: f32,
+    /// Outline of the box. By default it goes with the corners.
+    pub border: Option<Border>,
     /// Animate. When off, views switch instantly.
     pub motion: bool,
     /// Width in pixels of the strip at the top edge that reveals the bar.
@@ -38,6 +40,7 @@ impl Default for Config {
             icon_font: "CaskaydiaCove Nerd Font".into(),
             font_size: 15.0,
             radius: 14.0,
+            border: None,
             motion: true,
             edge_width: 480,
             top: 4,
@@ -74,16 +77,28 @@ impl Config {
     }
 
     fn parse(text: &str) -> Result<Config> {
-        let mut config: Config = toml::from_str(text)?;
-        config.radius = config.radius.clamp(0.0, 40.0);
-        config.font_size = config.font_size.clamp(8.0, 40.0);
-        let home = config.home.clone();
-        for dir in &mut config.pdf_dirs {
+        Ok(toml::from_str::<Config>(text)?.checked())
+    }
+
+    /// A frame suits a square box, as in a terminal. Round corners look better
+    /// without a second curve inside them.
+    pub fn border(&self) -> Border {
+        let fitting = if self.radius < 6.0 { Border::Frame } else { Border::Hairline };
+        self.border.unwrap_or(fitting)
+    }
+
+    /// With paths written out and numbers in a range that can work.
+    pub fn checked(mut self) -> Config {
+        self.radius = self.radius.clamp(0.0, 40.0);
+        self.font_size = self.font_size.clamp(8.0, 40.0);
+        self.edge_width = self.edge_width.clamp(16, 4000);
+        self.top = self.top.clamp(0, 200);
+        for dir in &mut self.pdf_dirs {
             if let Ok(rest) = dir.strip_prefix("~") {
-                *dir = home.join(rest);
+                *dir = self.home.join(rest);
             }
         }
-        Ok(config)
+        self
     }
 }
 
@@ -102,6 +117,9 @@ mod tests {
         assert_eq!(c.colors.base, Rgb(0, 0, 0));
         assert_eq!(c.colors.bright, Theme::default().bright);
         assert_eq!(c.terminal, "kitty");
+        assert_eq!(c.border(), Border::Hairline);
+        assert_eq!(Config::parse("radius = 0").unwrap().border(), Border::Frame);
+        assert_eq!(Config::parse("border = 'edge'").unwrap().border(), Border::Edge);
     }
 
     #[test]

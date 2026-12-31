@@ -19,7 +19,7 @@ use crate::{
     views,
 };
 
-pub const SAMPLES: [&str; 23] = [
+pub const SAMPLES: [&str; 37] = [
     "bar",
     "ws",
     "ws-many",
@@ -40,6 +40,20 @@ pub const SAMPLES: [&str; 23] = [
     "sound",
     "time",
     "system",
+    "bar-vol",
+    "bar-quiet-vol",
+    "bar-bare-vol",
+    "out",
+    "music-none",
+    "sound-many",
+    "time-month",
+    "system-dnd",
+    "system-plugged",
+    "system-low",
+    "system-lone",
+    "system-few",
+    "system-many",
+    "echo",
     "apps",
     "pdf",
     "empty",
@@ -94,6 +108,7 @@ fn model() -> Model {
     m.net = Some(Net::Wifi { ssid: "home network".into(), strength: 78 });
     m.dnd = Some(false);
     m.player = Some(Player {
+        id: "/track/1".into(),
         title: "Resonance".into(),
         artist: "HOME".into(),
         album: "Odyssey".into(),
@@ -141,6 +156,10 @@ fn sample(name: &str) -> Result<(Model, Ui)> {
     let mut flash = |m: &Model, f| ui.show_flash(f, m, now);
     match name {
         "bar" => ui.command(Command::Peek, &m, now),
+        "bar-vol" => {
+            ui.command(Command::Peek, &m, now);
+            ui.volume_changed(now);
+        }
         "ws" | "ws-many" => {
             if name == "ws-many" {
                 m.hypr.workspaces.extend((6..=10).map(|id| Workspace {
@@ -153,9 +172,21 @@ fn sample(name: &str) -> Result<(Model, Ui)> {
             ui.command(Command::Hold, &m, now);
             ui.workspace_changed(&m, now);
         }
-        "bar-quiet" => {
+        "bar-quiet" | "bar-quiet-vol" => {
             m.player = None;
+            m.audio.as_mut().unwrap().volume = 0.63;
             ui.command(Command::Peek, &m, now);
+            if name == "bar-quiet-vol" {
+                ui.volume_changed(now);
+            }
+        }
+        "bar-bare-vol" => {
+            m.player = None;
+            m.battery = None;
+            m.net = None;
+            m.hypr.layouts.truncate(1);
+            ui.command(Command::Peek, &m, now);
+            ui.volume_changed(now);
         }
         "bar-long" => {
             let p = m.player.as_mut().unwrap();
@@ -194,6 +225,64 @@ fn sample(name: &str) -> Result<(Model, Ui)> {
             m.timer = Some(Timer::Running(m.unix + 5077));
             ui.command(Command::Panel(Some(Slide::Time)), &m, now);
         }
+        "out" => flash(&m, Flash::Output),
+        "music-none" => {
+            m.player = None;
+            ui.command(Command::Panel(Some(Slide::Music)), &m, now);
+        }
+        "sound-many" => {
+            let audio = m.audio.as_mut().unwrap();
+            (audio.volume, audio.mic_muted, audio.sink) = (1.2, Some(true), "speaker".into());
+            let label = "Raptor Lake-P/U/H cAVS Speaker".into();
+            audio.sinks.push(Sink { name: "speaker".into(), label });
+            ui.command(Command::Panel(Some(Slide::Sound)), &m, now);
+            ui.focus(PanelItem::Output);
+        }
+        "time-month" => {
+            ui.command(Command::Panel(Some(Slide::Time)), &m, now);
+            ui.turn_month(2);
+        }
+        "system-dnd" => {
+            (m.dnd, m.hypr.layout) = (Some(true), 1);
+            ui.command(Command::Panel(Some(Slide::System)), &m, now);
+            ui.focus(PanelItem::Dnd);
+        }
+        "system-plugged" => {
+            m.hypr.layouts.push("de".into());
+            m.hypr.layout = 2;
+            m.net = Some(Net::Wired);
+            m.battery =
+                Some(Battery { percent: 100, plugged: true, charging: false, minutes: None });
+            ui.command(Command::Panel(Some(Slide::System)), &m, now);
+        }
+        "system-low" => {
+            m.net = Some(Net::Offline);
+            m.battery =
+                Some(Battery { percent: 9, plugged: false, charging: false, minutes: Some(21) });
+            ui.command(Command::Panel(Some(Slide::System)), &m, now);
+        }
+        "system-lone" => {
+            m.hypr.layouts.truncate(1);
+            m.battery = None;
+            m.net = Some(Net::Wifi { ssid: "VIVACOM_FiberNet_5G_extended".into(), strength: 41 });
+            ui.command(Command::Panel(Some(Slide::System)), &m, now);
+        }
+        "system-few" => {
+            (m.battery, m.net) = (None, None);
+            ui.command(Command::Panel(Some(Slide::System)), &m, now);
+        }
+        "system-many" => {
+            m.hypr.layouts = ["us", "bg", "de", "gr", "fr"].map(String::from).to_vec();
+            m.dnd = None;
+            m.net = Some(Net::Wifi { ssid: "VIVACOM_FiberNet_5G_extended".into(), strength: 92 });
+            m.battery =
+                Some(Battery { percent: 100, plugged: false, charging: false, minutes: Some(362) });
+            ui.command(Command::Panel(Some(Slide::System)), &m, now);
+        }
+        "echo" => {
+            ui.command(Command::Panel(Some(Slide::Time)), &m, now);
+            ui.show_flash(Flash::Volume, &m, now);
+        }
         "music" | "sound" | "system" => ui.command(Command::Panel(Slide::parse(name)), &m, now),
         "apps" => {
             ui.launcher = launcher(Mode::Apps, "");
@@ -213,7 +302,8 @@ fn sample(name: &str) -> Result<(Model, Ui)> {
 /// Render `name` as it looks `at` after it starts to open.
 fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) -> Result<Vec<u8>> {
     let (model, ui) = sample(name)?;
-    let scene = views::scene(&ui, &model, &config.colors);
+    let mut scene = views::scene(&ui, &model, &config.colors);
+    scene.border = config.border();
     let mut frame = scene.frame_target(fonts.cell());
     let mut top = config.top as f32;
     let mut reveal = 1.0;
@@ -242,6 +332,8 @@ fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) 
         reveal,
         shift: 0,
         cursor_on: true,
+        gauge: None,
+        hover: None,
         radius: config.radius,
         opacity: 1.0,
     };
@@ -294,7 +386,7 @@ mod tests {
             assert!(s.cols <= 96, "{name} is {} cells wide", s.cols);
             for op in &s.ops {
                 if let crate::render::scene::Op::Text { col, row, text, .. } = op {
-                    let end = col + crate::render::cells(text) as f32;
+                    let end = col + crate::render::cells(text.trim_end()) as f32;
                     assert!(
                         end <= s.cols as f32 + 0.01,
                         "{name}: {text:?} ends at {end}/{}",

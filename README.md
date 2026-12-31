@@ -2,7 +2,7 @@
 
 A small island at the top of the screen for Hyprland. It replaces a status bar and an app launcher, and stays out of sight until you need it.
 
-It looks like a terminal: one font, one cream line, no gradients. One box grows and shrinks between views.
+It looks like a terminal: one font, few colours, no gradients. One box grows and shrinks between views.
 
 | View | Shows | Opens with |
 |---|---|---|
@@ -15,7 +15,7 @@ It looks like a terminal: one font, one cream line, no gradients. One box grows 
 | System | Layout, DND, network, battery | `isle system` |
 | Launcher | Apps and PDFs | `isle apps`, `isle pdf` |
 
-Parts without a source are left out: no player means no music slide, no battery means no battery glyph.
+Parts without a source are left out: no battery means no battery glyph.
 
 ## Install
 
@@ -30,7 +30,7 @@ Try it next to your current bar with `~/.local/bin/isle`, and stop it with `~/.l
 
 ## Switch over
 
-`contrib/dotfiles.patch` changes `.config/hypr/hyprland.lua` only. It starts isle instead of waybar, points the launcher shortcuts at isle, and adds the shortcuts below.
+`contrib/dotfiles.patch` changes `.config/hypr/hyprland.lua` only. It starts isle instead of waybar, points the launcher and volume keys at isle, and adds the shortcuts below.
 
 ```sh
 cd ~/dotfiles
@@ -64,6 +64,7 @@ Anywhere, after the switch-over:
 | `SUPER+I` | Panel, at the slide you used last |
 | `SUPER+N` / `A` / `T` / `Y` | Music (now playing) / sound (audio) / time / system |
 | `SUPER+B` | Bar for three seconds |
+| volume keys | 5%, with `Shift` 1% |
 | `SUPER+SHIFT+W` | Restart isle |
 
 The same shortcut closes what it opened. Letters below work in any keyboard layout.
@@ -72,16 +73,18 @@ In the panel:
 
 | Key | Does |
 |---|---|
-| `Tab`, `Shift+Tab`, `1` to `4` | Change slide |
-| `j` `k` | Change row |
-| `h` `l` | Adjust the row: volume, output, track. On the time slide: change slide |
-| `Space`, `Enter` | Toggle the row: play, mute, DND, layout |
+| `Tab`, `Shift+Tab` | Next, previous slide |
+| `1` `2` `3` `4` | Music, sound, time, system |
+| `h` `j` `k` `l`, arrows | Move between items |
+| `h` `l` on a slider | Volume by 5%, song by 5 s. With `Shift`: 1% or 1 s |
+| `h` `l` on the calendar | Previous, next month. `Space` goes back to today |
+| `Space`, `Enter` | Toggle or switch the item: play, mute, output, DND, layout |
 | `n` `p` | Next, previous track |
-| `m` `i` `o` `-` `=` | Mute, mute microphone, next output, volume down and up |
-| `d` | Do Not Disturb |
+| `-` `=` | Volume down, up |
+| `m` `i` `o` `d` | Mute, mute microphone, next output, Do Not Disturb |
 | `q`, `Esc` | Close |
 
-The last four rows work on every slide. Arrow keys work like `h` `j` `k` `l`.
+The last four rows work on every slide. What changed shows up in the corner if the slide does not show it.
 
 In the launcher:
 
@@ -90,12 +93,25 @@ In the launcher:
 | `Tab` | Switch between apps and PDFs |
 | `Down` `Up`, `Ctrl+N` `Ctrl+P`, `Ctrl+J` `Ctrl+K` | Move |
 | `Enter` | Open |
+| `Ctrl+D` `Ctrl+B` | Move by a page |
 | `Ctrl+U`, `Ctrl+W` | Clear, delete a word |
 | `Esc`, `Ctrl+C` | Close |
 
 Text typed in the Bulgarian layout also matches by its US keys. What you open often moves up.
 
-With the pointer: click a glyph to open its slide, scroll on the sound glyph to change the volume, scroll on the panel or click its dots to change slide, right-click to close.
+## Pointer
+
+| On | Do | Does |
+|---|---|---|
+| Bar | Scroll anywhere | Volume, 2% for each notch |
+| Bar | Middle-click | Mute |
+| Bar | Click a glyph | Open its slide |
+| Volume, song position | Drag | Set it. With `Shift` it moves five times slower |
+| Volume on the sound slide | Scroll | Volume, with `Shift` 1% for each notch |
+| Panel | Scroll elsewhere, swipe sideways, click a dot | Change slide |
+| Anywhere | Right-click, click outside | Close |
+
+A scroll keeps acting on what it started on, even if the box changes below the pointer. `Shift` has no effect on the bar, because Hyprland tells only the window with the keyboard about it, and the bar never takes the keyboard. Notices let clicks through to the window below.
 
 ## Settings
 
@@ -106,6 +122,7 @@ font = "CaskaydiaCove Nerd Font Mono"
 icon_font = "CaskaydiaCove Nerd Font"
 font_size = 15.0
 radius = 14.0          # 0 is square
+# border = "hairline"  # or edge, frame, none. By default hairline if round, frame if square
 motion = true          # false switches views at once
 edge_width = 480       # width of the strip that reveals the bar, in pixels
 top = 4                # gap above the island, in pixels
@@ -120,14 +137,15 @@ bright = "#E8DDB5"
 # also: text, dim, faint, green, aqua, blue, yellow, plum, clay, red
 ```
 
-`isle radius 0` tries another corner radius until the next start. The corners are superellipses, so the curvature is continuous (G2).
+`isle radius 0` and `isle border edge` try another look until the next start. The corners are superellipses, so the curvature is continuous (G2).
 
 ## Limits
 
 - swaync still shows notifications. isle only toggles its DND.
+- A mistake in `config.toml` is shown on the island, which then runs with the defaults.
 - There is no Wi-Fi picker, Bluetooth, tray or album art.
 - On a monitor with a scale above 1, isle is drawn at scale 1 and enlarged.
-- Over a fullscreen window, hovering does nothing. What you call by key still appears, and so do volume and brightness changes.
+- Over a fullscreen window, hovering does nothing. What you call by key still appears, and so do its effects and warnings.
 - The brightness flash follows the backlight. The brightness keys need `brightnessctl`.
 
 ## Development

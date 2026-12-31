@@ -25,7 +25,8 @@ use smithay_client_toolkit::{
         Capability, SeatHandler, SeatState,
         keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
         pointer::{
-            CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec, ThemedPointer,
+            AxisScroll, CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec,
+            ThemedPointer,
         },
     },
     shell::{
@@ -49,6 +50,7 @@ use wayland_client::{
 use crate::{
     anim::Spring,
     config::{Config, history_path},
+    gesture::{Drag, Gesture, Scroll, Target},
     ipc, keys,
     launch::{self, History, Launcher},
     render::{
@@ -57,7 +59,7 @@ use crate::{
         text::Cell,
     },
     sources::Controls,
-    state::{Action, Command, Event, Flash, Model, PanelRow, Slide, Ui, View},
+    state::{Action, Command, Event, Flash, Model, PanelItem, Slide, Ui, View},
     views,
 };
 
@@ -72,9 +74,13 @@ const BLINKS_FOR: Duration = Duration::from_secs(10);
 const BEAT: Duration = Duration::from_millis(125);
 const LEFT_BUTTON: u32 = 0x110;
 const RIGHT_BUTTON: u32 = 0x111;
-
-/// Ignore the tail of a swipe for this long.
-const SWIPE_REST: Duration = Duration::from_millis(280);
+const MIDDLE_BUTTON: u32 = 0x112;
+/// The pointer has to move this far before the island reacts to it, so that
+/// nothing lights up when a view opens below a resting pointer.
+const WAKE: f64 = 4.0;
+/// A click this soon after a view changed was aimed at what was there before,
+/// unless the pointer moved in between.
+const SURPRISE: Duration = Duration::from_millis(300);
 
 /// The small box the island grows out of and shrinks back into.
 pub fn closed_frame(cell: Cell) -> Frame {
@@ -96,6 +102,8 @@ struct Motion {
     opacity: Spring,
     /// Sideways offset of the content.
     shift: Spring,
+    /// Value of the gauge, from 0 to 1000.
+    gauge: Spring,
     stepped: Instant,
 }
 
@@ -109,6 +117,7 @@ impl Motion {
             inset: Spring::at(f.inset as f32),
             opacity: Spring::at(255.0),
             shift: Spring::at(0.0),
+            gauge: Spring::at(0.0),
             stepped: now,
         }
     }
@@ -122,11 +131,12 @@ impl Motion {
             inset: Spring::at(frame.inset as f32),
             opacity: Spring::at(0.0),
             shift: Spring::at(0.0),
+            gauge: Spring::at(0.0),
             stepped: now,
         }
     }
 
-    fn springs(&mut self) -> [&mut Spring; 6] {
+    fn springs(&mut self) -> [&mut Spring; 7] {
         [
             &mut self.w,
             &mut self.h,
@@ -134,13 +144,30 @@ impl Motion {
             &mut self.inset,
             &mut self.opacity,
             &mut self.shift,
+            &mut self.gauge,
         ]
     }
 
     fn settled(&self) -> bool {
-        [&self.w, &self.h, &self.top, &self.inset, &self.opacity, &self.shift]
+        [&self.w, &self.h, &self.top, &self.inset, &self.opacity, &self.shift, &self.gauge]
             .iter()
             .all(|s| s.settled())
+    }
+
+    /// Whether the box is where it belongs, whatever moves inside it.
+    fn placed(&self) -> bool {
+        [&self.w, &self.h, &self.top].iter().all(|s| s.settled())
+    }
+
+    /// Let the gauge glide to a value, or show it at once.
+    fn aim_gauge(&mut self, value: f32, glide: bool, now: Instant) {
+        if self.settled() {
+            self.stepped = now;
+        }
+        self.gauge.aim(value * 1000.0);
+        if !glide {
+            self.gauge.finish();
+        }
     }
 
     fn aim(&mut self, frame: Frame, top: i32, now: Instant) {
@@ -197,6 +224,8 @@ struct Strip {
     viewport: WpViewport,
     mapped: bool,
     size: (i32, i32),
+    /// Whether the island is on the same monitor.
+    below: bool,
     /// Part that lets input through, in island coordinates.
     hole: Rect,
 }
@@ -218,6 +247,14 @@ struct Island {
     painted: Rect,
 }
 
+/// The pointer, while it is on the island.
+struct Mouse {
+    at: (f64, f64),
+    /// Where it came to rest before it last moved.
+    from: (f64, f64),
+    awake: bool,
+}
+
 struct App {
     registry: RegistryState,
     seats: SeatState,
@@ -237,8 +274,10 @@ struct App {
     ui: Ui,
 
     screens: Vec<Screen>,
-    /// Catches clicks next to an open launcher or panel.
-    scrim: Option<Strip>,
+    /// Catch clicks next to an open launcher or panel, one per monitor.
+    scrims: Vec<Strip>,
+    /// Where the pointer came to the edge of the screen.
+    edge_from: (f64, f64),
     island: Option<Island>,
     pool: SlotPool,
     clear: Buffer,
@@ -255,15 +294,18 @@ struct App {
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<ThemedPointer>,
     modifiers: Modifiers,
+    mouse: Option<Mouse>,
     /// The slider being dragged.
-    drag: Option<Hit>,
-    scrolled: f64,
-    swiped: f64,
-    swiped_at: Instant,
+    drag: Option<(Drag, Action)>,
+    gesture: Option<Gesture>,
+    /// What the pointer rests on.
+    hover: Option<Hit>,
+    cursor: CursorIcon,
     exit: bool,
 }
 
-pub fn run(config: Config) -> Result<()> {
+/// Run the island. A problem with the settings is shown once it is up.
+pub fn run(config: Config, problem: Option<String>) -> Result<()> {
     let started = Instant::now();
     let conn = Connection::connect_to_env().context("cannot connect to Wayland")?;
     let (globals, queue) = registry_queue_init::<App>(&conn)?;
@@ -309,7 +351,8 @@ pub fn run(config: Config) -> Result<()> {
         ui: Ui::new(Launcher::new(History::load(history_path()))),
         config,
         screens: Vec::new(),
-        scrim: None,
+        scrims: Vec::new(),
+        edge_from: (0.0, 0.0),
         island: None,
         pool,
         clear,
@@ -323,12 +366,18 @@ pub fn run(config: Config) -> Result<()> {
         keyboard: None,
         pointer: None,
         modifiers: Modifiers::default(),
+        mouse: None,
         drag: None,
-        scrolled: 0.0,
-        swiped: 0.0,
-        swiped_at: Instant::now(),
+        gesture: None,
+        hover: None,
+        cursor: CursorIcon::Default,
         exit: false,
     };
+
+    if let Some(problem) = problem {
+        eprintln!("isle: {problem}");
+        app.ui.warn(Flash::Failed(summary(&problem)));
+    }
 
     while !app.exit {
         let now = Instant::now();
@@ -348,6 +397,15 @@ impl App {
                 self.config.radius = px;
                 self.dirty = true;
             }
+            Event::Command(Command::Border(border)) => self.config.border = Some(border),
+            Event::Command(Command::Volume(by)) => {
+                self.act(Action::VolumeStep(by));
+                // At the end of the range nothing changes. Showing that is
+                // the answer to the key.
+                self.ui.show_flash(Flash::Volume, &self.model, now);
+            }
+            Event::Command(Command::ToggleMute) => self.act(Action::ToggleMute),
+            Event::Command(Command::ToggleMic) => self.act(Action::ToggleMic),
             Event::Command(command) => {
                 self.touch_clock(now);
                 self.ui.launcher.set_now(self.model.unix);
@@ -359,6 +417,7 @@ impl App {
             }
             Event::Entries(mode, entries) => self.ui.launcher.set_entries(mode, entries),
             event => {
+                self.model.instant = now;
                 let hypr = matches!(event, Event::Hypr(_));
                 let active = |m: &Model| m.hypr.focused().map(|m| m.workspace);
                 let before = active(&self.model);
@@ -407,7 +466,7 @@ impl App {
 
     /// When to wake up if nothing happens until then.
     fn next_deadline(&self, now: Instant) -> Option<Instant> {
-        let ui = self.ui.next_deadline();
+        let ui = [self.ui.next_deadline(), self.model.next_deadline()].into_iter().flatten().min();
         let Some(island) = self.island.as_ref().filter(|i| i.configured) else {
             return ui;
         };
@@ -442,6 +501,11 @@ impl App {
     }
 
     fn tick(&mut self, now: Instant) {
+        self.model.settle_volume(now);
+        if let Some((_, Action::VolumeSlider)) = self.drag {
+            // Holding still is part of dragging.
+            self.ui.volume_changed(now);
+        }
         self.ui.tick(&self.model, now);
         let view = self.ui.view();
         if view == View::Hidden && self.island.is_none() {
@@ -454,17 +518,23 @@ impl App {
             self.ensure_island(now);
             self.touch_clock(now);
             self.change_slide(now);
-            let scene = views::scene(&self.ui, &self.model, &self.config.colors);
+            let mut scene = views::scene(&self.ui, &self.model, &self.config.colors);
+            scene.border = self.config.border();
             if scene != self.scene {
                 if view == View::Workspaces && self.scene.cols == 0 {
                     // Nothing was visible before, so appear in place.
                     let frame = scene.frame_target(self.fonts.cell());
                     self.motion = Motion::faded(frame, self.config.top, now);
                 }
+                if let Some(value) = scene.gauge() {
+                    let glide = self.scene.gauge().is_some() && self.drag.is_none();
+                    self.motion.aim_gauge(value, glide, now);
+                }
                 self.scene = scene;
                 self.motion.aim(self.scene.frame_target(self.fonts.cell()), self.config.top, now);
                 self.dirty = true;
             }
+            self.update_hover();
             if view == View::Launcher {
                 // Repaint when the cursor blinks.
                 self.dirty |= self.cursor_on(now) != self.cursor_on(self.motion.stepped);
@@ -489,7 +559,7 @@ impl App {
     }
 
     fn change_slide(&mut self, now: Instant) {
-        let slide = self.ui.slide(&self.model);
+        let slide = self.ui.slide();
         if slide == self.slide {
             return;
         }
@@ -498,7 +568,7 @@ impl App {
             let distance = 5.0 * self.fonts.cell().w as f32;
             self.motion.push(if forward { distance } else { -distance }, now);
             self.shown_at = now;
-            self.drag = None;
+            self.let_go();
         }
         self.slide = slide;
     }
@@ -513,13 +583,28 @@ impl App {
             self.motion.aim(narrow, -f.h - self.config.top, now);
         } else {
             self.shown_at = now;
+            if self.scene.cols > 0 {
+                // It may be on its way out, and look the same as before.
+                let frame = self.scene.frame_target(self.fonts.cell());
+                self.motion.aim(frame, self.config.top, now);
+            }
         }
         if view == View::Bar || view == View::Panel {
             self.controls.refresh_network();
         }
         self.shown = view;
-        self.drag = None;
+        self.let_go();
         self.dirty = true;
+    }
+
+    /// Forget what the pointer was doing. It has something else below it now.
+    fn let_go(&mut self) {
+        self.drag = None;
+        self.model.seeking = None;
+        if let Some(mouse) = &mut self.mouse {
+            mouse.awake = false;
+            mouse.from = mouse.at;
+        }
     }
 
     // ---- Surfaces ----
@@ -546,7 +631,7 @@ impl App {
         layer.set_exclusive_zone(-1);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.commit();
-        Strip { layer, viewport, mapped: false, size: (0, 0), hole: Rect::default() }
+        Strip { layer, viewport, mapped: false, size: (0, 0), below: false, hole: Rect::default() }
     }
 
     /// Watch the top edge of every monitor, except below fullscreen windows.
@@ -563,7 +648,7 @@ impl App {
             });
             self.screens[i].edge = edge;
             if !wanted {
-                self.ui.edge_leave();
+                self.ui.edge_leave(Instant::now());
             }
         }
     }
@@ -573,10 +658,11 @@ impl App {
             return;
         }
         self.island = None;
-        self.scrim = None;
+        self.mouse = None;
+        self.scrims.clear();
         let screen = self.screens.iter().find(|s| s.name == self.ui.monitor);
         let Some(output) = screen.or(self.screens.first()).map(|s| s.output.clone()) else {
-            self.ui.close();
+            self.ui.close(now);
             return;
         };
         let (w, h) = self.size();
@@ -618,14 +704,16 @@ impl App {
     /// Keyboard focus and the scrim follow the launcher and the panel.
     fn sync_modal(&mut self) {
         let modal = self.ui.is_modal();
-        if modal && self.scrim.is_none() {
-            let screen = self.screens.iter().find(|s| s.name == self.ui.monitor);
-            if let Some(output) = screen.map(|s| s.output.clone()) {
-                let all = Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT;
-                self.scrim = Some(self.strip(&output, (0, 0), all, "isle-scrim"));
+        if !modal {
+            self.scrims.clear();
+        } else if self.scrims.is_empty() {
+            // Every monitor, as the keyboard belongs to the island on all.
+            let all = Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT;
+            for screen in &self.screens {
+                let mut scrim = self.strip(&screen.output, (0, 0), all, "isle-scrim");
+                scrim.below = screen.name == self.ui.monitor;
+                self.scrims.push(scrim);
             }
-        } else if !modal {
-            self.scrim = None;
         }
         if let Some(island) = self.island.as_mut().filter(|i| i.keyboard != modal) {
             island.keyboard = modal;
@@ -637,7 +725,8 @@ impl App {
     /// The scrim may be above the island, so it must not take input there.
     fn cut_scrim(&mut self) -> Result<()> {
         let (w, _) = self.size();
-        let (Some(island), Some(scrim)) = (&self.island, &mut self.scrim) else {
+        let scrim = self.scrims.iter_mut().find(|s| s.below);
+        let (Some(island), Some(scrim)) = (&self.island, scrim) else {
             return Ok(());
         };
         if !scrim.mapped || scrim.hole == island.input {
@@ -667,6 +756,8 @@ impl App {
             shift: self.motion.shift.px(),
             reveal: self.typed_out(now),
             cursor_on: self.cursor_on(now),
+            gauge: Some(self.motion.gauge.pos / 1000.0),
+            hover: self.hover.as_ref().filter(|_| !hiding),
             radius: self.config.radius,
             opacity: self.motion.opacity.pos / 255.0,
         };
@@ -682,7 +773,7 @@ impl App {
         let surface = island.layer.wl_surface();
         // Take input where the box will be, up to the screen edge, so that
         // moving down from the edge never leaves the island.
-        let input = if hiding {
+        let input = if hiding || self.ui.is_ghost() {
             Rect::default()
         } else {
             let f = self.scene.frame_target(self.fonts.cell());
@@ -711,8 +802,24 @@ impl App {
     fn act(&mut self, action: Action) {
         let now = Instant::now();
         match &action {
-            Action::TogglePanel => self.ui.toggle_panel(),
             Action::Show(slide) => self.ui.show_slide(*slide),
+            Action::Volume(to) => self.set_volume(*to, now),
+            Action::VolumeStep(by) => {
+                if let Some(audio) = &self.model.audio {
+                    self.set_volume(audio.stepped(*by), now);
+                }
+            }
+            Action::ToggleMute => {
+                if let Some(audio) = &self.model.audio {
+                    self.controls.perform(&Action::Mute(!audio.muted), false);
+                    self.ui.volume_changed(now);
+                }
+            }
+            Action::SeekStep(by) => {
+                let step = Duration::from_secs(by.unsigned_abs());
+                let at = self.model.position();
+                self.seek(if *by > 0 { at + step } else { at.saturating_sub(step) }, now);
+            }
             Action::Pick(at) => {
                 self.ui.launcher.select(*at);
                 self.launch(now);
@@ -729,7 +836,7 @@ impl App {
         let Some(entry) = self.ui.launcher.selected().cloned() else {
             return;
         };
-        self.ui.close();
+        self.ui.close(now);
         match launch::run(&entry, &self.config) {
             Ok(()) => self.ui.launcher.record(&entry.key),
             Err(e) => self.fail(format!("{e:#}"), now),
@@ -741,111 +848,287 @@ impl App {
         self.ui.show_flash(Flash::Failed(text), &self.model, now);
     }
 
-    fn hit(&self, x: f64, y: f64) -> Option<Hit> {
-        let centre = self.size().0 / 2;
-        self.scene.hit(self.fonts.cell(), centre, self.config.top, x, y).cloned()
-    }
-
-    fn slide(&mut self, hit: &Hit, x: f64) {
-        let at = self.scene.along(self.fonts.cell(), self.size().0 / 2, hit, x);
-        // Whole blocks are 5% or less, so snap to 5% as the keys do.
-        self.act(Action::Volume((at * 20.0).round() / 20.0));
-    }
-
-    fn press(&mut self, button: u32, x: f64, y: f64) {
-        if button == RIGHT_BUTTON {
-            return self.act(Action::TogglePanel);
+    fn set_volume(&mut self, to: f32, now: Instant) {
+        let Some(audio) = &self.model.audio else {
+            return;
+        };
+        let (to, from) = (audio.limited(to), audio.volume);
+        if to > from && audio.muted {
+            self.controls.perform(&Action::Mute(false), false);
         }
-        if button != LEFT_BUTTON {
+        if to != from {
+            self.model.set_volume(to, now);
+            self.controls.perform(&Action::Volume(to), false);
+        }
+        self.ui.volume_changed(now);
+    }
+
+    fn seek(&mut self, to: Duration, now: Instant) {
+        let Some(player) = &mut self.model.player else {
+            return;
+        };
+        if player.id.is_empty() || player.length.is_zero() {
             return;
         }
-        match self.hit(x, y) {
-            Some(hit) => match hit.click.clone() {
-                Some(Action::Volume(_)) => {
-                    self.slide(&hit, x);
-                    self.drag = Some(hit);
-                }
-                Some(action) => self.act(action),
-                None => {}
-            },
-            // Anywhere else on the bar opens the panel.
-            None if self.shown == View::Bar => self.act(Action::TogglePanel),
-            None => {}
+        // Stop just short of the end, where some players would skip ahead.
+        let to = to.min(player.length.saturating_sub(Duration::from_secs(1)));
+        (player.position, player.since) = (to, now);
+        self.controls.seek(player.id.clone(), to);
+    }
+
+    // ---- Pointer ----
+
+    /// Cell size, centre and top of the box, to find what is at a position.
+    fn place(&self) -> (Cell, i32, i32) {
+        (self.fonts.cell(), self.size().0 / 2, self.config.top)
+    }
+
+    fn pointer_moved(&mut self, at: (f64, f64), now: Instant) {
+        let Some(mouse) = &mut self.mouse else {
+            return;
+        };
+        mouse.at = at;
+        mouse.awake |= (at.0 - mouse.from.0).hypot(at.1 - mouse.from.1) >= WAKE;
+        let awake = mouse.awake;
+        if let Some((drag, what)) = &mut self.drag {
+            let to = drag.to(at.0, self.modifiers.shift);
+            let what = what.clone();
+            self.dragged(&what, to, now);
+        } else if awake {
+            self.ui.island_hover();
+            self.focus_below(at);
         }
     }
 
-    fn scroll(&mut self, amount: f64, x: f64, y: f64) {
-        // One wheel notch is 15 pixels on most mice, touchpads send less.
-        self.scrolled += amount;
-        let notches = (self.scrolled / 15.0).trunc();
-        self.scrolled -= notches * 15.0;
-        if notches == 0.0 {
+    /// Focus follows the pointer, so there is only ever one highlight.
+    fn focus_below(&mut self, at: (f64, f64)) {
+        if !self.motion.placed() {
             return;
         }
-        if self.shown == View::Launcher {
-            return self.ui.launcher.step(notches as i32);
-        }
-        if let Some((up, down)) = self.hit(x, y).and_then(|h| h.scroll) {
-            let action = if notches < 0.0 { up } else { down };
-            for _ in 0..notches.abs().min(4.0) as u32 {
-                self.act(action.clone());
-            }
-        } else {
-            self.swipe(notches * 15.0);
-        }
-    }
-
-    /// Turn the panel's slides. One swipe turns one, however far it goes.
-    fn swipe(&mut self, amount: f64) {
-        let now = Instant::now();
-        if self.shown != View::Panel || now < self.swiped_at + SWIPE_REST {
-            return;
-        }
-        self.swiped += amount;
-        if self.swiped.abs() >= 15.0 {
-            self.ui.turn(self.swiped.signum() as i32, &self.model);
-            self.swiped = 0.0;
-            self.swiped_at = now;
-        }
-    }
-
-    fn key(&mut self, event: KeyEvent) {
-        self.typed_at = Instant::now();
-        self.dirty = true;
+        let (cell, centre, top) = self.place();
         match self.shown {
-            View::Launcher => self.launcher_key(event),
-            View::Panel => self.panel_key(event),
+            View::Panel => {
+                if let Some(item) = self.scene.focus_at(cell, centre, top, at) {
+                    self.ui.focus(item);
+                }
+            }
+            View::Launcher => {
+                let hit = self.scene.click_at(cell, centre, top, at);
+                if let Some(Action::Pick(at)) = hit.and_then(|h| h.click.as_ref()) {
+                    self.ui.launcher.select(*at);
+                }
+            }
             _ => {}
         }
     }
 
-    fn launcher_key(&mut self, event: KeyEvent) {
-        let us = keys::us(event.raw_code);
-        let l = &mut self.ui.launcher;
-        if self.modifiers.ctrl {
-            match (us, event.keysym) {
-                (Some('n' | 'j'), _) => l.step(1),
-                (Some('p' | 'k'), _) => l.step(-1),
-                (Some('u'), _) => l.clear(),
-                (Some('w'), _) | (_, Keysym::BackSpace) => l.delete_word(),
-                (Some('c' | 'g'), _) => self.ui.close(),
-                _ => {}
+    fn dragged(&mut self, what: &Action, to: f32, now: Instant) {
+        match what {
+            Action::VolumeSlider => self.set_volume((to * 100.0).round() / 100.0, now),
+            Action::SeekSlider => {
+                self.model.seeking = self.model.player.as_ref().map(|p| p.length.mul_f32(to));
             }
+            _ => {}
+        }
+    }
+
+    fn drop_slider(&mut self, now: Instant) {
+        if let Some((_, Action::SeekSlider)) = self.drag.take()
+            && let Some(to) = self.model.seeking.take()
+        {
+            self.seek(to, now);
+        }
+    }
+
+    fn press(&mut self, button: u32, at: (f64, f64), now: Instant) {
+        let (cell, centre, top) = self.place();
+        let awake = self.mouse.as_ref().is_some_and(|m| m.awake);
+        if self.shown == View::Hidden || (!awake && now < self.shown_at + SURPRISE) {
             return;
         }
+        match button {
+            RIGHT_BUTTON => self.ui.close(now),
+            MIDDLE_BUTTON => {
+                if self.scene.scroll_at(cell, centre, top, at) == Some(Target::Volume) {
+                    self.act(Action::ToggleMute);
+                }
+            }
+            LEFT_BUTTON => {
+                let Some(hit) = self.scene.click_at(cell, centre, top, at).cloned() else {
+                    return;
+                };
+                match hit.click.clone() {
+                    Some(what @ (Action::VolumeSlider | Action::SeekSlider)) => {
+                        let (left, width) = self.scene.extent(cell, centre, &hit);
+                        let value = self.slider_value(&what);
+                        let drag = Drag::new(left, width, at.0, value, self.modifiers.shift);
+                        let to = drag.value();
+                        // The first jump glides, the drag then sticks to the
+                        // pointer.
+                        self.dragged(&what, to, now);
+                        self.drag = Some((drag, what));
+                    }
+                    Some(action) => self.act(action),
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn slider_value(&self, what: &Action) -> f32 {
+        match what {
+            Action::VolumeSlider => self.model.audio.as_ref().map_or(0.0, |a| a.volume),
+            _ => {
+                let length = self.model.player.as_ref().map_or(0.0, |p| p.length.as_secs_f32());
+                self.model.position().as_secs_f32() / length.max(1.0)
+            }
+        }
+    }
+
+    fn scrolled(
+        &mut self,
+        (sideways, down): (AxisScroll, AxisScroll),
+        source: Option<wl_pointer::AxisSource>,
+        at: (f64, f64),
+        now: Instant,
+    ) {
+        let wheel = !matches!(
+            source,
+            Some(wl_pointer::AxisSource::Finger | wl_pointer::AxisSource::Continuous)
+        );
+        let scroll = |a: &AxisScroll| match (a.value120, a.discrete) {
+            _ if !wheel => Scroll::Touch(a.absolute),
+            (0, 0) => Scroll::Touch(a.absolute),
+            (0, notches) => Scroll::Wheel(notches as f64),
+            (parts, _) => Scroll::Wheel(parts as f64 / 120.0),
+        };
+        let (sideways, down) = (scroll(&sideways), scroll(&down));
+        let across = sideways.notches().abs() > down.notches().abs();
+        if sideways.notches() == 0.0 && down.notches() == 0.0 {
+            // The fingers were lifted. The next swipe may still belong to it.
+            return;
+        }
+        let (cell, centre, top) = self.place();
+        if !self.gesture.as_ref().is_some_and(|g| g.continues(at, now)) {
+            let below = self.scene.scroll_at(cell, centre, top, at);
+            let target = match self.shown {
+                View::Launcher => Target::List,
+                View::Panel if across => Target::Slides,
+                View::Panel => below.unwrap_or(Target::Slides),
+                View::Bar => match below {
+                    Some(target) => target,
+                    None => return,
+                },
+                View::Flash | View::Hidden | View::Workspaces => return,
+            };
+            self.gesture = Some(Gesture::new(target, at, now));
+        }
+        let Some(gesture) = &mut self.gesture else {
+            return;
+        };
+        match gesture.target {
+            Target::Volume => {
+                gesture.touch(now);
+                let Some(audio) = &self.model.audio else { return };
+                let mut to = audio.volume + down.slider(self.modifiers.shift);
+                if matches!(down, Scroll::Wheel(_)) {
+                    // Whole percents, unless the wheel sends parts of a notch.
+                    to = (to * 1000.0).round() / 1000.0;
+                }
+                self.set_volume(to, now);
+            }
+            Target::Slides => {
+                let way = gesture.slides(if across { sideways } else { down }, now);
+                if way != 0 && self.shown == View::Panel {
+                    self.ui.turn(way, &self.model);
+                }
+            }
+            Target::List => {
+                let rows = gesture.rows(down, now);
+                if rows != 0 && self.shown == View::Launcher {
+                    self.ui.launcher.scroll(rows);
+                }
+            }
+        }
+    }
+
+    /// Find what the pointer rests on, and show it.
+    fn update_hover(&mut self) {
+        let (cell, centre, top) = self.place();
+        let resting = self.mouse.as_ref().filter(|m| m.awake && self.motion.placed());
+        let hover = match &self.drag {
+            Some(_) => self.hover.clone(),
+            None => resting.and_then(|m| self.scene.click_at(cell, centre, top, m.at)).cloned(),
+        };
+        if hover != self.hover {
+            self.hover = hover;
+            self.dirty = true;
+        }
+        let cursor = if self.hover.is_some() { CursorIcon::Pointer } else { CursorIcon::Default };
+        if self.mouse.is_some() && cursor != self.cursor {
+            self.set_cursor(cursor);
+        }
+    }
+
+    fn set_cursor(&mut self, cursor: CursorIcon) {
+        if let Some(pointer) = &self.pointer {
+            let _ = pointer.set_cursor(&self.conn, cursor);
+            self.cursor = cursor;
+        }
+    }
+
+    // ---- Keyboard ----
+
+    fn key(&mut self, event: KeyEvent, repeated: bool) {
+        self.typed_at = Instant::now();
+        self.dirty = true;
+        // Using the keyboard puts out the light below the pointer.
+        if let Some(mouse) = &mut self.mouse {
+            mouse.awake = false;
+            mouse.from = mouse.at;
+        }
+        match self.shown {
+            View::Launcher => self.launcher_key(event, repeated),
+            View::Panel => self.panel_key(event, repeated),
+            _ => {}
+        }
+    }
+
+    fn launcher_key(&mut self, event: KeyEvent, repeated: bool) {
+        let us = keys::us(event.raw_code);
+        let now = self.typed_at;
+        let l = &mut self.ui.launcher;
+        if self.modifiers.ctrl {
+            match us {
+                Some('n' | 'j') => return l.step(1),
+                Some('p' | 'k') => return l.step(-1),
+                Some('d' | 'f') => return l.step_page(1),
+                Some('b') => return l.step_page(-1),
+                Some('u') => return l.clear(),
+                Some('w') => return l.delete_word(),
+                Some('h') => return l.backspace(),
+                Some('c' | 'g' | '[') => return self.ui.close(now),
+                Some('m') if !repeated => return self.launch(now),
+                _ if event.keysym == Keysym::BackSpace => return l.delete_word(),
+                // Ctrl may still be down from the key before.
+                _ => {}
+            }
+        }
         match event.keysym {
-            Keysym::Escape => self.ui.close(),
-            Keysym::Return | Keysym::KP_Enter => self.launch(self.typed_at),
             Keysym::Down => l.step(1),
             Keysym::Up => l.step(-1),
             Keysym::Page_Down => l.step_page(1),
             Keysym::Page_Up => l.step_page(-1),
             Keysym::BackSpace => l.backspace(),
-            Keysym::Tab | Keysym::ISO_Left_Tab => {
+            Keysym::Escape => self.ui.close(now),
+            Keysym::Return | Keysym::KP_Enter if !repeated => self.launch(now),
+            Keysym::Tab | Keysym::ISO_Left_Tab if !repeated => {
                 let other = l.mode().other();
                 self.act(Action::SwitchMode(other));
             }
-            _ if self.modifiers.alt || self.modifiers.logo => {}
+            Keysym::Return | Keysym::KP_Enter | Keysym::Tab | Keysym::ISO_Left_Tab => {}
+            _ if self.modifiers.ctrl || self.modifiers.alt || self.modifiers.logo => {}
             _ => {
                 if let Some(text) = event.utf8.filter(|t| !t.is_empty()) {
                     // Shift does not matter: matching ignores case.
@@ -855,25 +1138,47 @@ impl App {
         }
     }
 
-    fn panel_key(&mut self, event: KeyEvent) {
-        let us = keys::us(event.raw_code);
+    fn panel_key(&mut self, event: KeyEvent, repeated: bool) {
+        let mut us = keys::us(event.raw_code);
         let key = event.keysym;
-        // The first few keys act on the slide, the rest work on any of them.
+        if key == Keysym::Escape {
+            return self.ui.close(self.typed_at);
+        }
+        if self.modifiers.alt || self.modifiers.logo {
+            // Part of a shortcut, such as the one that opened the panel.
+            return;
+        }
+        if self.modifiers.ctrl {
+            // The same as in the launcher.
+            us = match us {
+                Some('n') => Some('j'),
+                Some('p') => Some('k'),
+                Some('c' | '[') => Some('q'),
+                Some(c @ ('j' | 'k')) => Some(c),
+                _ => return,
+            };
+        }
+        // Shift makes steps small, here as on the pointer.
+        let fine = self.modifiers.shift;
+        let step = if fine { 1 } else { 5 };
+
+        // Holding these keys down repeats them.
+        match (us, key) {
+            (Some('j'), _) | (_, Keysym::Down) => return self.go(0, 1, repeated),
+            (Some('k'), _) | (_, Keysym::Up) => return self.go(0, -1, repeated),
+            (Some('h'), _) | (_, Keysym::Left) => return self.go(-1, 0, repeated),
+            (Some('l'), _) | (_, Keysym::Right) => return self.go(1, 0, repeated),
+            (Some('-'), _) => return self.act(Action::VolumeStep(-step)),
+            (Some('='), _) => return self.act(Action::VolumeStep(step)),
+            _ if repeated => return,
+            _ => {}
+        }
+        // These would flip back and forth.
         let action = match (us, key) {
-            (_, Keysym::Escape) | (Some('q'), _) => return self.ui.close(),
             (_, Keysym::Tab) => return self.ui.turn(1, &self.model),
             (_, Keysym::ISO_Left_Tab) => return self.ui.turn(-1, &self.model),
-            (Some(n @ '1'..='9'), _) => {
-                let slides = Slide::available(&self.model);
-                if let Some(slide) = slides.get(n as usize - '1' as usize) {
-                    self.ui.show_slide(*slide);
-                }
-                return;
-            }
-            (Some('j'), _) | (_, Keysym::Down) => return self.ui.step_row(1, &self.model),
-            (Some('k'), _) | (_, Keysym::Up) => return self.ui.step_row(-1, &self.model),
-            (Some('h'), _) | (_, Keysym::Left) => return self.adjust(-1),
-            (Some('l'), _) | (_, Keysym::Right) => return self.adjust(1),
+            (Some('q'), _) => return self.ui.close(self.typed_at),
+            (Some(n @ '1'..='4'), _) => Action::Show(Slide::ALL[n as usize - '1' as usize]),
             (Some(' '), _) | (_, Keysym::Return | Keysym::KP_Enter) => return self.toggle(),
             (Some('n'), _) => Action::Next,
             (Some('p'), _) => Action::Previous,
@@ -881,40 +1186,45 @@ impl App {
             (Some('i'), _) => Action::ToggleMic,
             (Some('o'), _) => Action::CycleSink(1),
             (Some('d'), _) => Action::ToggleDnd,
-            (Some('-'), _) => Action::VolumeStep(-0.05),
-            (Some('='), _) => Action::VolumeStep(0.05),
             _ => return,
         };
         self.act(action);
     }
 
-    fn adjust(&mut self, by: i32) {
-        let action = match self.ui.row(&self.model) {
-            // Nothing to adjust, so the keys turn the page.
-            None => return self.ui.turn(by, &self.model),
-            Some(PanelRow::Player) if by > 0 => Action::Next,
-            Some(PanelRow::Player) => Action::Previous,
-            Some(PanelRow::Volume) => Action::VolumeStep(0.05 * by as f32),
-            Some(PanelRow::Output) => Action::CycleSink(by),
-            Some(PanelRow::Mic) => Action::ToggleMic,
-            Some(PanelRow::Layout) => Action::CycleLayout,
-            Some(PanelRow::Dnd) => Action::ToggleDnd,
-        };
-        self.act(action);
+    /// Move the slider of the slide if it has one that way, or else the focus.
+    fn go(&mut self, across: i32, down: i32, repeated: bool) {
+        let step = if self.modifiers.shift { 1 } else { 5 };
+        match (self.ui.slide(), self.ui.item(&self.model)) {
+            (Slide::Time, _) if !repeated => self.ui.turn_month(across + down),
+            (_, Some(PanelItem::Volume)) if across != 0 => {
+                self.act(Action::VolumeStep(across * step));
+            }
+            (_, Some(PanelItem::Player)) if across != 0 => {
+                self.act(Action::SeekStep((across * step) as i64));
+            }
+            _ => self.ui.step_item(across, down, &self.model),
+        }
     }
 
     fn toggle(&mut self) {
-        let action = match self.ui.row(&self.model) {
-            None => return,
-            Some(PanelRow::Player) => Action::PlayPause,
-            Some(PanelRow::Volume) => Action::ToggleMute,
-            Some(PanelRow::Output) => Action::CycleSink(1),
-            Some(PanelRow::Mic) => Action::ToggleMic,
-            Some(PanelRow::Layout) => Action::CycleLayout,
-            Some(PanelRow::Dnd) => Action::ToggleDnd,
+        let action = match self.ui.item(&self.model) {
+            // Back to today.
+            None => return self.ui.turn_month(0),
+            Some(PanelItem::Player) => Action::PlayPause,
+            Some(PanelItem::Volume) => Action::ToggleMute,
+            Some(PanelItem::Output) => Action::CycleSink(1),
+            Some(PanelItem::Mic) => Action::ToggleMic,
+            Some(PanelItem::Layout) => Action::CycleLayout,
+            Some(PanelItem::Dnd) => Action::ToggleDnd,
         };
         self.act(action);
     }
+}
+
+/// The part of a message worth showing in one line.
+fn summary(problem: &str) -> String {
+    let what = problem.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default();
+    format!("config.toml: {what}")
 }
 
 fn interactivity(modal: bool) -> KeyboardInteractivity {
@@ -995,10 +1305,10 @@ impl OutputHandler for App {
         };
         let gone = self.screens.remove(at);
         if self.island.as_ref().is_some_and(|i| i.monitor == gone.name) {
-            self.ui.close();
+            self.ui.close(Instant::now());
             self.shown = View::Hidden;
             self.island = None;
-            self.scrim = None;
+            self.scrims.clear();
         }
     }
 }
@@ -1008,9 +1318,9 @@ impl LayerShellHandler for App {
         for screen in &mut self.screens {
             screen.edge.take_if(|e| e.layer == *layer);
         }
-        self.scrim.take_if(|s| s.layer == *layer);
+        self.scrims.retain(|s| s.layer != *layer);
         if self.island.take_if(|i| i.layer == *layer).is_some() {
-            self.ui.close();
+            self.ui.close(Instant::now());
             self.shown = View::Hidden;
         }
     }
@@ -1028,7 +1338,7 @@ impl LayerShellHandler for App {
             return;
         }
         let edges = self.screens.iter_mut().filter_map(|s| s.edge.as_mut());
-        if let Some(strip) = edges.chain(self.scrim.as_mut()).find(|s| s.layer == *layer) {
+        if let Some(strip) = edges.chain(self.scrims.iter_mut()).find(|s| s.layer == *layer) {
             // One transparent pixel, stretched over the whole surface.
             let (w, h) = configure.new_size;
             strip.size = (w.max(1) as i32, h.max(1) as i32);
@@ -1061,7 +1371,7 @@ impl SeatHandler for App {
     ) {
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             let repeat = Box::new(|app: &mut App, _: &wl_keyboard::WlKeyboard, event| {
-                app.key(event);
+                app.key(event, true);
             });
             let handle = self.handle.clone();
             match self.seats.get_keyboard_with_repeat(qh, &seat, None, handle, repeat) {
@@ -1122,6 +1432,8 @@ impl KeyboardHandler for App {
         _: &wl_surface::WlSurface,
         _: u32,
     ) {
+        // Releasing a key now goes to someone else.
+        self.modifiers = Modifiers::default();
     }
 
     fn press_key(
@@ -1132,7 +1444,7 @@ impl KeyboardHandler for App {
         _: u32,
         event: KeyEvent,
     ) {
-        self.key(event);
+        self.key(event, false);
     }
 
     fn repeat_key(
@@ -1143,7 +1455,7 @@ impl KeyboardHandler for App {
         _: u32,
         event: KeyEvent,
     ) {
-        self.key(event);
+        self.key(event, true);
     }
 
     fn release_key(
@@ -1182,33 +1494,40 @@ impl PointerHandler for App {
         for event in events {
             let is = |layer: &LayerSurface| *layer.wl_surface() == event.surface;
             let (x, y) = event.position;
-            if matches!(event.kind, PointerEventKind::Enter { .. })
-                && let Some(pointer) = &self.pointer
-            {
-                let _ = pointer.set_cursor(&self.conn, CursorIcon::Default);
+            if matches!(event.kind, PointerEventKind::Enter { .. }) {
+                self.set_cursor(CursorIcon::Default);
             }
 
-            if self.scrim.as_ref().is_some_and(|s| is(&s.layer)) {
-                if matches!(event.kind, PointerEventKind::Press { .. }) {
-                    self.ui.close();
+            if let Some(scrim) = self.scrims.iter().find(|s| is(&s.layer)) {
+                // The box can shrink away from the pointer when a slide turns.
+                let near = scrim.below && now < self.shown_at + 2 * SURPRISE;
+                match event.kind {
+                    PointerEventKind::Press { .. } if !near => self.ui.close(now),
+                    PointerEventKind::Axis { horizontal, vertical, source, .. } if scrim.below => {
+                        // Same place, in the coordinates of the island.
+                        let at = (x - ((scrim.size.0 - self.size().0) / 2) as f64, y);
+                        self.scrolled((horizontal, vertical), source, at, now);
+                    }
+                    _ => {}
                 }
             } else if self.island.as_ref().is_some_and(|i| is(&i.layer)) {
+                let at = (x, y);
                 match event.kind {
-                    PointerEventKind::Enter { .. } => self.ui.island_enter(),
+                    PointerEventKind::Enter { .. } => {
+                        self.ui.island_enter();
+                        self.mouse = Some(Mouse { at, from: at, awake: false });
+                    }
                     PointerEventKind::Leave { .. } => {
-                        self.drag = None;
+                        self.drop_slider(now);
+                        self.mouse = None;
                         self.ui.island_leave(now);
                     }
-                    PointerEventKind::Motion { .. } => {
-                        if let Some(hit) = self.drag.clone() {
-                            self.slide(&hit, x);
-                        }
-                    }
-                    PointerEventKind::Press { button, .. } => self.press(button, x, y),
-                    PointerEventKind::Release { .. } => self.drag = None,
-                    PointerEventKind::Axis { horizontal, vertical, .. } => {
-                        self.swipe(horizontal.absolute);
-                        self.scroll(vertical.absolute, x, y);
+                    PointerEventKind::Motion { .. } => self.pointer_moved(at, now),
+                    PointerEventKind::Press { button, .. } => self.press(button, at, now),
+                    PointerEventKind::Release { button: LEFT_BUTTON, .. } => self.drop_slider(now),
+                    PointerEventKind::Release { .. } => {}
+                    PointerEventKind::Axis { horizontal, vertical, source, .. } => {
+                        self.scrolled((horizontal, vertical), source, at, now);
                     }
                 }
             } else {
@@ -1217,8 +1536,15 @@ impl PointerHandler for App {
                     continue;
                 };
                 match event.kind {
-                    PointerEventKind::Enter { .. } => self.ui.edge_enter(&name, now),
-                    PointerEventKind::Leave { .. } => self.ui.edge_leave(),
+                    PointerEventKind::Enter { .. } => {
+                        self.edge_from = (x, y);
+                        self.ui.edge_enter(&name, false, now);
+                    }
+                    PointerEventKind::Motion { .. } => {
+                        let moved = (x - self.edge_from.0).abs() >= 2.0 * WAKE;
+                        self.ui.edge_enter(&name, moved, now);
+                    }
+                    PointerEventKind::Leave { .. } => self.ui.edge_leave(now),
                     _ => {}
                 }
             }

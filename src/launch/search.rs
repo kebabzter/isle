@@ -168,9 +168,14 @@ impl Launcher {
 
     /// Move the selection by pages, stopping at the ends.
     pub fn step_page(&mut self, by: i32) {
+        self.scroll(by * PAGE as i32);
+    }
+
+    /// Move the selection, stopping at the ends.
+    pub fn scroll(&mut self, by: i32) {
         if !self.found.is_empty() {
             let last = self.found.len() as i32 - 1;
-            self.select((self.selected as i32 + by * PAGE as i32).clamp(0, last) as usize);
+            self.select((self.selected as i32 + by).clamp(0, last) as usize);
         }
     }
 

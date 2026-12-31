@@ -1,8 +1,11 @@
 use super::*;
 use crate::{
-    render::{cells, fit, scene::Op},
-    state::{Action, Flash},
+    render::{cells, fit, fit_left, scene::Op},
+    state::Flash,
 };
+
+/// Narrower boxes look lost.
+const MIN: u16 = 12;
 
 /// A short notice about something that just changed.
 pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
@@ -10,54 +13,51 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
     let mut title = |text: &str, color: Rgb| s.title = vec![(text.to_owned(), color)];
     match flash {
         Flash::Volume => {
-            title("vol", t.aqua);
-            let (volume, muted) = model.audio.as_ref().map_or((0.0, true), |a| (a.volume, a.muted));
-            let percent = (volume * 100.0).round() as i32;
-            let label = if muted { "mute".into() } else { format!("{percent}%") };
-            gauge(&mut s, volume, volume_color(volume, muted, t), &label, t);
+            let Some(a) = &model.audio else { return s };
+            let color = volume_color(a.volume, a.muted, t);
+            title("vol", color);
+            gauge(&mut s, a.volume, color, &percent(a), t);
         }
         Flash::Brightness(v) => {
             title("light", t.yellow);
             gauge(&mut s, *v, t.yellow, &format!("{}%", (v * 100.0).round() as i32), t);
         }
+        Flash::Output => {
+            title("out", t.aqua);
+            line(&mut s, "󰓃", &fit_left(&output(model), 32), t.aqua, t);
+        }
         Flash::Mic(muted) => {
-            title("mic", t.aqua);
-            line(
-                &mut s,
-                if *muted { "󰍭" } else { "󰍬" },
-                if *muted { "off" } else { "on" },
-                t.aqua,
-                t,
-            );
+            let (icon, text, color) =
+                if *muted { ("󰍭", "off", t.dim) } else { ("󰍬", "on", t.aqua) };
+            title("mic", color);
+            line(&mut s, icon, text, color, t);
         }
         Flash::Layout => {
             title("lang", t.bright);
-            let mut col = 0.0;
-            for (i, name) in model.hypr.layouts.iter().enumerate() {
-                let name = format!("  {name}  ");
-                col = if i == model.hypr.layout {
-                    s.inverse(col, 0.0, name, t.base, t.bright)
-                } else {
-                    s.text(col, 0.0, name, t.dim)
-                };
+            let layouts = &model.hypr.layouts;
+            let wide: usize = layouts.iter().map(|name| cells(name) + 2).sum();
+            s.cols = (wide as u16).max(MIN);
+            let mut col = (s.cols as f32 - wide as f32) / 2.0;
+            for (i, name) in layouts.iter().enumerate() {
+                col = chip(&mut s, col, 0.0, name, i == model.hypr.layout, t);
             }
-            s.cols = col as u16;
         }
         Flash::Dnd(on) => {
-            title("dnd", t.clay);
-            let text = if *on { "notifications off" } else { "notifications on" };
-            line(&mut s, if *on { "󰂛" } else { "󰂚" }, text, t.clay, t);
+            let (icon, text, color) =
+                if *on { ("󰂛", "on", t.clay) } else { ("󰂚", "off", t.dim) };
+            title("dnd", color);
+            line(&mut s, icon, text, color, t);
         }
         Flash::Power { plugged, percent } => {
-            title("power", t.yellow);
-            let text = format!("{} {percent}%", if *plugged { "plugged in" } else { "on battery" });
-            let icon = if *plugged { "\u{f1e6}" } else { BATTERY[(*percent as usize / 21).min(4)] };
+            title("battery", t.yellow);
+            let text = format!("{} {percent}%", if *plugged { "plugged in" } else { "unplugged" });
+            let icon = if *plugged { "\u{f1e6}" } else { charge_icon(*percent) };
             line(&mut s, icon, &text, t.yellow, t);
         }
         Flash::BatteryLow(percent) => {
-            title("power", t.red);
+            title("battery", t.red);
             s.frame = Some(t.red);
-            line(&mut s, BATTERY[0], &format!("battery low {percent}%"), t.red, t);
+            line(&mut s, charge_icon(*percent), &format!("low {percent}%"), t.red, t);
         }
         Flash::Net => {
             title("net", t.blue);
@@ -65,7 +65,7 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
             line(&mut s, net_icon(net), &fit(net_label(net), 32), t.blue, t);
         }
         Flash::Track => {
-            title("playing", t.green);
+            title("music", t.green);
             let Some(p) = &model.player else { return s };
             s.ops.push(Op::Bars {
                 col: 0.0,
@@ -75,7 +75,7 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
             });
             let mut col = s.bold(3.0, 0.0, fit(&p.title, 36), t.bright);
             if !p.artist.is_empty() {
-                col = s.text(col + 2.0, 0.0, fit(&p.artist, 24), t.dim);
+                col = s.text(col + 1.0, 0.0, fit(&p.artist, 24), t.dim);
             }
             s.cols = col as u16;
         }
@@ -90,23 +90,47 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
             line(&mut s, "󰅖", &fit(why, 60), t.red, t);
         }
     }
-    s.cols = s.cols.max(12);
-    let slide = match flash {
-        Flash::Volume | Flash::Mic(_) => Slide::Sound,
-        Flash::Track => Slide::Music,
-        Flash::TimerDone => Slide::Time,
-        _ => Slide::System,
-    };
-    s.click(0.0, 0.0, s.cols as f32, Action::Show(slide));
+    s.cols = s.cols.max(MIN);
     s
 }
 
+/// The same in a few words, for the frame of the panel or the launcher.
+pub fn echo(flash: &Flash, model: &Model, t: &Theme) -> (String, Rgb) {
+    let on = |on: bool| if on { "on" } else { "off" };
+    let (text, color) = match flash {
+        Flash::Volume => match &model.audio {
+            Some(a) if !a.muted => (format!("vol {}", percent(a)), t.aqua),
+            _ => ("mute".into(), t.dim),
+        },
+        Flash::Brightness(v) => (format!("light {}%", (v * 100.0).round()), t.yellow),
+        Flash::Output => (output(model), t.aqua),
+        Flash::Mic(muted) => (format!("mic {}", on(!muted)), if *muted { t.dim } else { t.aqua }),
+        Flash::Layout => {
+            let name = model.hypr.layouts.get(model.hypr.layout);
+            (format!("lang {}", name.map_or("", String::as_str)), t.bright)
+        }
+        Flash::Dnd(dnd) => (format!("dnd {}", on(*dnd)), if *dnd { t.clay } else { t.dim }),
+        Flash::Power { plugged, .. } => {
+            (if *plugged { "plugged in" } else { "unplugged" }.into(), t.yellow)
+        }
+        Flash::Net => (net_label(model.net.as_ref().unwrap_or(&Net::Offline)).into(), t.blue),
+        Flash::Track => (model.player.as_ref().map_or("", |p| &p.title).into(), t.green),
+        // Warnings wait until they can be shown in full.
+        Flash::BatteryLow(_) | Flash::TimerDone | Flash::Failed(_) => (String::new(), t.red),
+    };
+    (fit_left(&text, 18), color)
+}
+
+fn output(model: &Model) -> String {
+    model.audio.as_ref().map_or("", |a| a.sink_label()).replace('_', " ")
+}
+
 fn gauge(s: &mut Scene, value: f32, color: Rgb, label: &str, t: &Theme) {
-    const CELLS: u16 = 24;
-    s.ops.push(Op::Gauge { col: 0.0, row: 0.0, cells: CELLS, value, color });
+    const CELLS: u16 = 30;
+    s.ops.push(Op::Gauge { col: 0.0, row: 0.0, blocks: 20, value, color });
     // Right aligned, so the digits stay put while the value changes.
-    s.bold((CELLS + 5) as f32 - cells(label) as f32, 0.0, label, t.bright);
-    s.cols = CELLS + 5;
+    s.bold(CELLS as f32 - cells(label) as f32, 0.0, label, t.bright);
+    s.cols = CELLS;
 }
 
 fn line(s: &mut Scene, icon: &str, text: &str, color: Rgb, t: &Theme) {

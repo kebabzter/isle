@@ -1,14 +1,17 @@
 use super::*;
 use crate::{
     launch::Mode,
-    render::{cells, fit, fit_left, scene::Op},
+    render::{
+        cells, fit, fit_left,
+        scene::{Hit, Op},
+    },
     state::Action,
 };
 
 const COLS: u16 = 64;
 
 /// The app and PDF launcher.
-pub fn scene(ui: &Ui, t: &Theme) -> Scene {
+pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
     let l = &ui.launcher;
     let mode = l.mode();
     let tab = |m, name: &str| (name.to_owned(), if m == mode { t.bright } else { t.dim });
@@ -16,9 +19,18 @@ pub fn scene(ui: &Ui, t: &Theme) -> Scene {
         cols: COLS,
         pad_y: 6,
         title: vec![tab(Mode::Apps, "apps"), tab(Mode::Pdf, "pdf")],
-        note: Some((format!("{}/{}", l.matches(), l.total()), t.dim)),
+        note: Some(match ui.echo() {
+            Some(flash) => flash::echo(flash, model, t),
+            None => (format!("{}/{}", l.matches(), l.total()), t.dim),
+        }),
         ..Scene::default()
     };
+    // The labels in the frame are tabs. Where they start depends a little on
+    // the corners, so the areas meet halfway.
+    for (col, cols, mode) in [(-1.0, 6.5, Mode::Apps), (5.5, 5.5, Mode::Pdf)] {
+        let click = Some(Action::SwitchMode(mode));
+        s.hits.push(Hit { col, row: -1.2, cols, rows: 1.1, click, ..Hit::default() });
+    }
 
     let prompt = s.bold(0.0, 0.0, "> ", t.green);
     // Keep the end of a long query in view.
@@ -30,23 +42,28 @@ pub fn scene(ui: &Ui, t: &Theme) -> Scene {
             Mode::Apps => "time to search huh..",
             Mode::Pdf => "open a pdf..",
         };
-        s.text(end + 1.0, 0.0, hint, t.dim);
+        s.text(end + 2.0, 0.0, hint, t.dim);
     }
 
     let mut row = 1.4;
-    s.ops.push(Op::Rule { col: 0.0, row: row - 0.2, cells: None });
+    s.ops.push(Op::Rule { col: 0.0, row: row - 0.29, cells: None });
     for (at, entry, found, selected) in l.page() {
         if selected {
             s.ops.push(Op::Select { col: 0.0, row, cells: COLS });
         }
-        let room = COLS as usize - 2;
+        let room = COLS as usize - 3;
         let detail = match mode {
             Mode::Apps => fit(&entry.detail, 22),
             Mode::Pdf => fit_left(&entry.detail, 26),
         };
         let title = fit(&entry.title, room - cells(&detail) - 2);
-        title_spans(&mut s, 1.0, row, &title, &found.matched, selected, t);
-        s.text((COLS - 1) as f32 - cells(&detail) as f32, row, detail, t.dim);
+        title_spans(&mut s, 2.0, row, &title, &found.matched, selected, t);
+        s.text(
+            (COLS - 1) as f32 - cells(&detail) as f32,
+            row,
+            detail,
+            if selected { t.text } else { t.dim },
+        );
         s.click(0.0, row, COLS as f32, Action::Pick(at));
         row += 1.0;
     }
@@ -56,7 +73,7 @@ pub fn scene(ui: &Ui, t: &Theme) -> Scene {
             (0, Mode::Pdf) => "no pdfs in the configured folders",
             _ => "nothing matches",
         };
-        s.text(1.0, row, text, t.dim);
+        s.text(2.0, row, text, t.dim);
         row += 1.0;
     }
     s.rows = row;

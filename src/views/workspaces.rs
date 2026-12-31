@@ -14,7 +14,8 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
     let monitor = |w: &Workspace| model.hypr.monitors.iter().find(|m| m.workspace == w.id);
     let full: usize = list.iter().map(|w| cells(&label(w, true)) + 1).sum();
 
-    let mut col = 0.0;
+    // The padding of the names reaches into the margin of the box.
+    let mut col = -1.0;
     for w in list {
         let here = monitor(w);
         let text = label(w, full <= ROOMY || here.is_some());
@@ -26,7 +27,7 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
             None => s.text(col, 0.0, text, t.dim),
         } + 1.0;
     }
-    s.cols = (col as u16).saturating_sub(1).max(3);
+    s.cols = (col as u16).saturating_sub(2).max(1);
     s
 }
 

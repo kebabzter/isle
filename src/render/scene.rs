@@ -1,18 +1,58 @@
 //! A scene is what a view wants on screen, in character cells. Painting it
 //! needs no Wayland, so every view can also be rendered to a file.
 
+use serde::Deserialize;
+
 use super::{
     Canvas, Fonts, Rect, Rgb, Rounded, Theme,
     text::{Cell, cells, grid},
 };
-use crate::state::Action;
+use crate::{
+    gesture::Target,
+    state::{Action, PanelItem},
+};
 
 pub const LINE: i32 = 2;
 /// Base-coloured margin outside the frame line.
 const MARGIN: i32 = 4;
 const PAD_X: i32 = 14;
+/// Width of a gauge block with the gap after it, in cells.
+pub const BLOCK: f32 = 11.0 / 9.0;
 /// Extra room below the labels in the top frame line.
 const TITLE_GAP: i32 = 6;
+/// Room above the title if there is no line for it to sit on.
+const HEADING: i32 = 7;
+
+/// How the box is outlined.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Border {
+    /// A line inside the box, with the title set into it.
+    #[default]
+    Frame,
+    /// A line along the edge of the box.
+    Edge,
+    /// The same, but thin and quiet.
+    Hairline,
+    None,
+}
+
+impl Border {
+    pub fn parse(name: &str) -> Option<Border> {
+        Some(match name {
+            "frame" => Border::Frame,
+            "edge" => Border::Edge,
+            "hairline" => Border::Hairline,
+            "none" => Border::None,
+            _ => return None,
+        })
+    }
+
+    /// Distance from the edge of the box to the line.
+    fn margin(self) -> i32 {
+        if self == Border::Frame { MARGIN } else { 0 }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
@@ -28,17 +68,18 @@ pub enum Op {
     Gauge {
         col: f32,
         row: f32,
-        cells: u16,
+        blocks: u16,
         value: f32,
         color: Rgb,
     },
-    /// A thin progress line.
+    /// A thin progress line, with a handle if it can be dragged.
     Track {
         col: f32,
         row: f32,
         cells: u16,
         value: f32,
         color: Rgb,
+        handle: bool,
     },
     /// Equaliser bars, each level from 0 to 1.
     Bars {
@@ -72,22 +113,25 @@ pub enum Op {
         row: f32,
         cells: u16,
     },
-    /// Marks the focused row in the left margin.
+    /// Marks the focused item, to the left of it.
     Mark {
+        col: f32,
         row: f32,
     },
 }
 
-/// A clickable area, in cells.
-#[derive(Clone, Debug, PartialEq)]
+/// An area that reacts to the pointer, in cells.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hit {
     pub col: f32,
     pub row: f32,
     pub cols: f32,
     pub rows: f32,
     pub click: Option<Action>,
-    /// Actions for scrolling up and down.
-    pub scroll: Option<(Action, Action)>,
+    /// What scrolling here acts on, if not the usual thing.
+    pub scroll: Option<Target>,
+    /// What gets the focus when the pointer comes here.
+    pub focus: Option<PanelItem>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -102,6 +146,7 @@ pub struct Scene {
     pub dots: Option<(usize, usize)>,
     /// Frame colour, if not the usual one.
     pub frame: Option<Rgb>,
+    pub border: Border,
     pub pad_y: i32,
     pub ops: Vec<Op>,
     pub hits: Vec<Hit>,
@@ -140,7 +185,21 @@ impl Scene {
 
     pub fn click(&mut self, col: f32, row: f32, cols: f32, action: Action) {
         let click = Some(action);
-        self.hits.push(Hit { col, row, cols, rows: 1.0, click, scroll: None });
+        self.hits.push(Hit { col, row, cols, rows: 1.0, click, ..Hit::default() });
+    }
+
+    /// Let an item of a slide react to the pointer, between two columns. The
+    /// area is higher than the text, so that neighbours touch.
+    pub fn item(&mut self, from: f32, to: f32, row: f32, item: PanelItem, action: Option<Action>) {
+        self.hits.push(Hit {
+            col: from,
+            row: row - 0.25,
+            cols: to - from,
+            rows: 1.5,
+            click: action,
+            scroll: None,
+            focus: Some(item),
+        });
     }
 
     /// Page dots that go to these slides. Call this once the size is known.
@@ -153,53 +212,105 @@ impl Scene {
         }
     }
 
+    /// Value of the first gauge.
+    pub fn gauge(&self) -> Option<f32> {
+        self.ops.iter().find_map(|op| match op {
+            Op::Gauge { value, .. } => Some(*value),
+            _ => None,
+        })
+    }
+
+    /// Let scrolling over an area act on something particular.
+    pub fn scroll(&mut self, col: f32, row: f32, cols: f32, rows: f32, target: Target) {
+        self.hits.push(Hit { col, row, cols, rows, scroll: Some(target), ..Hit::default() });
+    }
+
     fn titled(&self) -> bool {
         !self.title.is_empty() || self.note.is_some()
     }
 
-    /// Distance from the frame line to the text area.
-    fn pad_top(&self) -> i32 {
-        LINE + self.pad_y + if self.titled() { TITLE_GAP } else { 0 }
+    /// Distance from the top of the box to its line.
+    fn inset(&self, cell: Cell) -> i32 {
+        match self.border {
+            Border::Frame if self.titled() => cell.h / 2 - 3,
+            border => border.margin(),
+        }
+    }
+
+    /// Distance from the top of the box to the text area.
+    fn content_top(&self, cell: Cell) -> i32 {
+        match (self.border, self.titled()) {
+            (_, false) => MARGIN + LINE + self.pad_y,
+            (Border::Frame, _) => self.inset(cell) + LINE + self.pad_y + TITLE_GAP,
+            // Without a line to sit on, the title gets a row of its own.
+            _ => HEADING + cell.h + self.pad_y - 5,
+        }
+    }
+
+    /// Distance from the text area to the bottom of the box.
+    fn content_bottom(&self) -> i32 {
+        // Dots on the line need no room, others do.
+        let dots = if self.border != Border::Frame && self.dots.is_some() { 4 } else { 0 };
+        self.pad_y + LINE + MARGIN + dots
     }
 
     /// Size and frame position this scene settles at.
     pub fn frame_target(&self, cell: Cell) -> Frame {
-        let inset = if self.titled() { cell.h / 2 - 1 } else { MARGIN };
+        let rows = (self.rows * cell.h as f32).round() as i32;
         Frame {
             w: self.cols as i32 * cell.w + 2 * (PAD_X + LINE + MARGIN),
-            h: (self.rows * cell.h as f32).round() as i32
-                + self.pad_top()
-                + self.pad_y
-                + LINE
-                + inset
-                + MARGIN,
-            inset,
+            h: self.content_top(cell) + rows + self.content_bottom(),
+            inset: self.inset(cell),
         }
     }
 
     /// Top left corner of the text area for a box centred on `centre`.
     fn origin(&self, cell: Cell, centre: i32, top: i32) -> (i32, i32) {
         let target = self.frame_target(cell);
-        (centre - target.w / 2 + MARGIN + LINE + PAD_X, top + target.inset + self.pad_top())
+        (centre - target.w / 2 + MARGIN + LINE + PAD_X, top + self.content_top(cell))
     }
 
-    /// The hit area at a pixel position, for a settled box.
-    pub fn hit(&self, cell: Cell, centre: i32, top: i32, x: f64, y: f64) -> Option<&Hit> {
+    /// The hit areas at a pixel position in a settled box, topmost first.
+    fn hits_at(
+        &self,
+        cell: Cell,
+        centre: i32,
+        top: i32,
+        (x, y): (f64, f64),
+    ) -> impl Iterator<Item = &Hit> {
         let (ox, oy) = self.origin(cell, centre, top);
-        let col = (x as f32 - ox as f32) / cell.w as f32;
-        let row = (y as f32 - oy as f32) / cell.h as f32;
-        // Later hits are drawn on top.
-        self.hits
-            .iter()
-            .rev()
-            .find(|h| col >= h.col && col < h.col + h.cols && row >= h.row && row < h.row + h.rows)
+        let mut col = (x as f32 - ox as f32) / cell.w as f32;
+        let mut row = (y as f32 - oy as f32) / cell.h as f32;
+        if self.rows <= 1.0 && self.dots.is_none() {
+            // A single line fills its box, up to the edge of the screen.
+            row = 0.5;
+            col = col.clamp(-0.99, self.cols as f32 + 0.99);
+        }
+        let inside = move |h: &&Hit| {
+            col >= h.col && col < h.col + h.cols && row >= h.row && row < h.row + h.rows
+        };
+        self.hits.iter().rev().filter(inside)
     }
 
-    /// Fraction along a hit area, for sliders.
-    pub fn along(&self, cell: Cell, centre: i32, hit: &Hit, x: f64) -> f32 {
+    /// What a click at a pixel position lands on.
+    pub fn click_at(&self, cell: Cell, centre: i32, top: i32, at: (f64, f64)) -> Option<&Hit> {
+        self.hits_at(cell, centre, top, at).find(|h| h.click.is_some())
+    }
+
+    /// What the pointer puts the focus on.
+    pub fn focus_at(&self, cell: Cell, centre: i32, top: i32, at: (f64, f64)) -> Option<PanelItem> {
+        self.hits_at(cell, centre, top, at).find_map(|h| h.focus)
+    }
+
+    /// What scrolling at a pixel position acts on.
+    pub fn scroll_at(&self, cell: Cell, centre: i32, top: i32, at: (f64, f64)) -> Option<Target> {
+        self.hits_at(cell, centre, top, at).find_map(|h| h.scroll)
+    }
+
+    /// Left edge and width of a hit area in pixels, for sliders.
+    pub fn extent(&self, cell: Cell, centre: i32, hit: &Hit) -> (f64, f64) {
         let (ox, _) = self.origin(cell, centre, 0);
-        let col = (x as f32 - ox as f32) / cell.w as f32;
-        ((col - hit.col) / hit.cols).clamp(0.0, 1.0)
+        (ox as f64 + (hit.col * cell.w as f32) as f64, (hit.cols * cell.w as f32) as f64)
     }
 }
 
@@ -224,6 +335,10 @@ pub struct Paint<'a> {
     /// How much of the content has been typed out, from 0 to 1.
     pub reveal: f32,
     pub cursor_on: bool,
+    /// Value of gauges while they glide to a new one.
+    pub gauge: Option<f32>,
+    /// The clickable area below the pointer.
+    pub hover: Option<&'a Hit>,
     /// Corner radius of the frame line. Zero is square.
     pub radius: f32,
     pub opacity: f32,
@@ -289,11 +404,12 @@ impl Paint<'_> {
         canvas.set_clip(outer);
         canvas.fill(outer, t.base);
 
+        let margin = self.scene.border.margin();
         let line = Rect::new(
-            outer.x + MARGIN,
+            outer.x + margin,
             outer.y + self.frame.inset,
-            outer.w - 2 * MARGIN,
-            outer.h - self.frame.inset - MARGIN,
+            outer.w - 2 * margin,
+            outer.h - self.frame.inset - margin,
         );
 
         canvas.set_clip(line.inset(LINE).intersect(&outer));
@@ -302,9 +418,33 @@ impl Paint<'_> {
         let px = |col: f32| ox + (col * cell.w as f32).round() as i32;
         let py = |row: f32| oy + (row * cell.h as f32).round() as i32;
 
+        // Sliders answer by moving, dots by growing, items by taking the
+        // focus. The rest lights up.
+        let answers = |h: &Hit| {
+            h.focus.is_some()
+                || h.row < 0.0
+                || h.row >= self.scene.rows
+                || matches!(
+                    h.click,
+                    Some(Action::VolumeSlider | Action::SeekSlider | Action::Pick(_))
+                )
+        };
+        if let Some(h) = self.hover.filter(|h| !answers(h)) {
+            let (x, y) = (px(h.col), py(h.row));
+            let (right, bottom) = (px(h.col + h.cols), py(h.row + h.rows));
+            canvas.fill(Rect::new(x, y, right - x, bottom - y), t.faint.mix(t.base, 0.45));
+        }
+
         for op in &self.scene.ops {
             match op {
                 Op::Text { col, row, text, color, bold, bg } => {
+                    // Text that brings no space of its own gets some.
+                    let tight = if text.starts_with(' ') { 0 } else { 4 };
+                    if let Some(bg) = bg.filter(|_| self.sweep(*col, *row) == Sweep::Done) {
+                        let wide = cells(text) as i32 * cell.w + 2 * tight;
+                        canvas
+                            .fill(Rect::new(px(*col) - tight, py(*row) + 2, wide, cell.h - 4), bg);
+                    }
                     for (at, g) in grid(text) {
                         let c = col + at as f32;
                         let (x, y) = (px(c), py(*row));
@@ -317,33 +457,39 @@ impl Paint<'_> {
                                 }
                             }
                             Sweep::Done => {
-                                if let Some(bg) = bg {
-                                    canvas.fill(Rect::new(x, y, wide, cell.h), *bg);
-                                }
                                 fonts.draw(canvas, x, y, g, *bold, *color);
                             }
                         }
                     }
                 }
-                Op::Gauge { col, row, cells, value, color } => {
-                    let lit = (value.clamp(0.0, 1.0) * *cells as f32).round() as u16;
-                    for i in 0..*cells {
-                        let c = col + i as f32;
-                        if self.sweep(c, *row) == Sweep::Pending {
+                Op::Gauge { col, row, blocks, value, color } => {
+                    let value = self.gauge.unwrap_or(*value).clamp(0.0, 1.0);
+                    let pitch = (BLOCK * cell.w as f32).round() as i32;
+                    let block = pitch - 2;
+                    for i in 0..*blocks as i32 {
+                        if self.sweep(col + i as f32 * BLOCK, *row) == Sweep::Pending {
                             continue;
                         }
-                        let color = if i < lit { *color } else { t.faint };
-                        canvas.fill(Rect::new(px(c), py(*row) + 5, cell.w - 2, cell.h - 10), color);
+                        // The last block is lit in part, like the partial
+                        // block characters of a terminal.
+                        let part = (value * *blocks as f32 - i as f32).clamp(0.0, 1.0);
+                        let lit = (part * block as f32).round() as i32;
+                        let r = Rect::new(px(*col) + i * pitch, py(*row) + 5, block, cell.h - 10);
+                        canvas.fill(r, t.faint);
+                        canvas.fill(Rect { w: lit, ..r }, *color);
                     }
                 }
-                Op::Track { col, row, cells, value, color } => {
+                Op::Track { col, row, cells, value, color, handle } => {
                     let w = *cells as i32 * cell.w;
                     let y = py(*row) + cell.h / 2 - 1;
                     let lit = (value.clamp(0.0, 1.0) * w as f32).round() as i32;
                     let shown = (self.reveal * w as f32) as i32;
+                    let lit = lit.min(shown);
                     canvas.fill(Rect::new(px(*col), y, shown, 2), t.faint);
-                    canvas.fill(Rect::new(px(*col), y, lit.min(shown), 2), *color);
-                    canvas.fill(Rect::new(px(*col) + lit.min(shown) - 1, y - 4, 3, 10), *color);
+                    canvas.fill(Rect::new(px(*col), y, lit, 2), *color);
+                    if *handle {
+                        canvas.fill(Rect::new(px(*col) + lit - 1, y - 4, 3, 10), *color);
+                    }
                 }
                 Op::Bars { col, row, levels, color } => {
                     // Quantised to whole steps, like a hardware level meter.
@@ -365,7 +511,8 @@ impl Paint<'_> {
                         .map(|s| s[0].len() as i32 + 1)
                         .sum::<i32>()
                         - 1;
-                    let unit = (*span as i32 * cell.w / units.max(1)).max(1);
+                    let span = *span as i32 * cell.w;
+                    let unit = (span / units.max(1)).max(1);
                     let mut x = px(*col);
                     for shape in text.chars().filter_map(big_shape) {
                         for (r, bits) in shape.iter().enumerate() {
@@ -395,11 +542,11 @@ impl Paint<'_> {
                         canvas.fill(r, t.bright);
                     }
                 }
-                Op::Mark { row } => {
-                    canvas.fill(Rect::new(ox - 9, py(*row) + 3, 3, cell.h - 6), t.bright);
+                Op::Mark { col, row } => {
+                    canvas.fill(Rect::new(px(*col) - 9, py(*row) + 3, 3, cell.h - 6), t.bright);
                 }
                 Op::Select { col, row, cells } => {
-                    let r = Rect::new(px(*col) - 6, py(*row), *cells as i32 * cell.w + 12, cell.h);
+                    let r = Rect::new(px(*col) - 8, py(*row), *cells as i32 * cell.w + 16, cell.h);
                     canvas.fill(r, t.faint);
                     canvas.fill(Rect::new(r.x, r.y, 3, r.h), t.bright);
                 }
@@ -415,12 +562,25 @@ impl Paint<'_> {
         let color = self.scene.frame.unwrap_or(t.bright);
         let cell_w = fonts.cell().w;
         canvas.set_clip(outer);
-        let shape = Rounded::new(line, self.radius);
-        canvas.rounded_frame(&shape, LINE, color, t.base);
+        let shape = Rounded::new(outer, self.radius + MARGIN as f32);
+        match (self.scene.border, self.scene.frame) {
+            (Border::Frame, _) => {
+                let shape = Rounded::new(line, self.radius);
+                canvas.rounded_frame(&shape, LINE, color, t.base);
+            }
+            (Border::Edge, _) | (_, Some(_)) => {
+                canvas.rounded_frame(&shape, LINE, color, color);
+            }
+            (Border::Hairline, _) => {
+                let color = t.dim.mix(t.base, 0.35);
+                canvas.rounded_frame(&shape, 1, color, color);
+            }
+            (Border::None, _) => {}
+        }
         self.labels(canvas, fonts, outer, line);
         self.dots(canvas, cell_w, line);
         if self.radius > 0.0 {
-            canvas.cut(&Rounded::new(outer, self.radius + MARGIN as f32));
+            canvas.cut(&shape);
         }
         canvas.fade(outer, self.opacity);
     }
@@ -430,11 +590,22 @@ impl Paint<'_> {
         let Some((lit, count)) = self.scene.dots else { return };
         let pitch = 2 * cell_w;
         let x = self.centre - count as i32 * cell_w;
-        let y = line.y + line.h - LINE / 2 - 2;
-        canvas
-            .fill(Rect::new(x - cell_w, y, count as i32 * pitch + 2 * cell_w, 4), self.theme.base);
+        let on_line = self.scene.border == Border::Frame;
+        let bottom = line.y + line.h;
+        let y = if on_line { bottom - LINE / 2 - 2 } else { bottom - 11 };
+        if on_line {
+            let gap = Rect::new(x - cell_w, y, count as i32 * pitch + 2 * cell_w, 4);
+            canvas.fill(gap, self.theme.base);
+        }
+        // The hits of the dots are the last ones, in order.
+        let first = self.scene.hits.len() - count;
         for i in 0..count {
-            let (w, color) = if i == lit { (12, self.theme.bright) } else { (4, self.theme.dim) };
+            let hovered = self.hover.is_some_and(|h| *h == self.scene.hits[first + i]);
+            let (w, color) = match (i == lit, hovered) {
+                (true, _) => (12, self.theme.bright),
+                (_, true) => (8, self.theme.text),
+                _ => (4, self.theme.dim),
+            };
             canvas.fill(Rect::new(x + i as i32 * pitch + (pitch - w) / 2, y, w, 4), color);
         }
     }
@@ -443,30 +614,42 @@ impl Paint<'_> {
     fn labels(&self, canvas: &mut Canvas, fonts: &mut Fonts, outer: Rect, line: Rect) {
         let t = self.theme;
         let cell = fonts.cell();
-        let y = line.y + LINE / 2 - cell.h / 2;
-        let left_end = line.x + line.w - cell.w.max(self.radius as i32);
+        let on_line = self.scene.border == Border::Frame;
+        let y = if on_line { line.y + LINE / 2 - cell.h / 2 } else { line.y + HEADING };
+        // Square corners leave room to line labels up with the content. Round
+        // ones push them one cell in.
+        let grid_start = LINE + PAD_X;
+        let lead = if !on_line {
+            grid_start + MARGIN - cell.w
+        } else if self.radius < 6.0 {
+            grid_start - cell.w
+        } else {
+            grid_start.max(self.radius as i32)
+        };
+        let end = line.x + line.w - lead;
         let mut label = |canvas: &mut Canvas, x: i32, text: &str, color: Rgb| {
             let w = (cells(text) as i32 + 2) * cell.w;
-            if x + w > left_end || x < line.x + cell.w {
+            if x + w > end || x < line.x + lead {
                 return;
             }
-            canvas.fill(Rect::new(x, line.y, w, LINE), t.base);
+            if on_line {
+                canvas.fill(Rect::new(x, line.y, w, LINE), t.base);
+            }
             for (at, g) in grid(text) {
                 fonts.draw(canvas, x + (at as i32 + 1) * cell.w, y, g, true, color);
             }
         };
         canvas.set_clip(outer);
-        let mut x = line.x + cell.w.max(self.radius as i32) + 2;
+        let mut x = line.x + lead;
         for (text, color) in &self.scene.title {
-            label(canvas, x, text, *color);
+            // Next to the content, the name of a slide should not compete.
+            let quiet = !on_line && self.scene.dots.is_some();
+            label(canvas, x, text, if quiet { t.dim } else { *color });
             x += (cells(text) as i32 + 2) * cell.w;
         }
         if let Some((text, color)) = &self.scene.note {
-            let start = line.x + line.w
-                - (cells(text) as i32 + 2) * cell.w
-                - cell.w.max(self.radius as i32)
-                - 2;
-            if start > x {
+            let start = end - (cells(text) as i32 + 2) * cell.w;
+            if start >= x {
                 label(canvas, start, text, *color);
             }
         }
