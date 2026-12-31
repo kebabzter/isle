@@ -108,8 +108,9 @@ pub enum Op {
         levels: Vec<f32>,
         color: Rgb,
     },
-    /// Large block digits. `span` is the width in cells to fill.
-    Big {
+    /// The time on a dot matrix, where the dots that are off show faintly.
+    /// `span` is the most cells it may take up.
+    Matrix {
         col: f32,
         row: f32,
         text: String,
@@ -392,26 +393,42 @@ pub struct Paint<'a> {
     pub opacity: f32,
 }
 
-/// 5 row digits, the same shapes as in the `timer` script.
-const DIGITS: [[&str; 5]; 10] = [
-    ["#####", "#   #", "#   #", "#   #", "#####"],
-    ["  #  ", " ##  ", "  #  ", "  #  ", " ### "],
-    ["#####", "    #", "#####", "#    ", "#####"],
-    ["#####", "    #", "#####", "    #", "#####"],
-    ["#   #", "#   #", "#####", "    #", "    #"],
-    ["#####", "#    ", "#####", "    #", "#####"],
-    ["#####", "#    ", "#####", "#   #", "#####"],
-    ["#####", "    #", "    #", "    #", "    #"],
-    ["#####", "#   #", "#####", "#   #", "#####"],
-    ["#####", "#   #", "#####", "    #", "#####"],
+/// Dots across and down one digit of the matrix clock.
+const MATRIX: (i32, i32) = (5, 7);
+/// Rows of the digits from the top, the leftmost dot in the highest bit.
+const DIGITS: [[u8; 7]; 10] = [
+    [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+    [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+    [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
+    [0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110],
+    [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+    [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+    [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
+    [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+    [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+    [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
 ];
-const COLON: [&str; 5] = [" ", "#", " ", "#", " "];
+/// Rows of the two dots between the hours and the minutes.
+const COLON: [i32; 2] = [2, 4];
 
-fn big_shape(c: char) -> Option<&'static [&'static str; 5]> {
-    match c {
-        ':' => Some(&COLON),
-        _ => c.to_digit(10).map(|d| &DIGITS[d as usize]),
+/// Coverage of a round dot in a square of `size` pixels.
+fn dot(size: i32) -> Vec<u8> {
+    const FINE: i32 = 8;
+    let middle = (size * FINE) as f32 / 2.0;
+    let inside = |x: i32, y: i32| {
+        let (x, y) = (x as f32 + 0.5 - middle, y as f32 + 0.5 - middle);
+        x * x + y * y < middle * middle
+    };
+    let mut mask = Vec::with_capacity((size * size) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let on = (0..FINE * FINE)
+                .filter(|i| inside(x * FINE + i % FINE, y * FINE + i / FINE))
+                .count() as i32;
+            mask.push((on * 255 / (FINE * FINE)) as u8);
+        }
     }
+    mask
 }
 
 /// What the typing sweep shows in one cell.
@@ -561,28 +578,35 @@ impl Paint<'_> {
                         }
                     }
                 }
-                Op::Big { col, row, text, span, color } => {
-                    let units: i32 = text
-                        .chars()
-                        .filter_map(big_shape)
-                        .map(|s| s[0].len() as i32 + 1)
-                        .sum::<i32>()
-                        - 1;
-                    let span = *span as i32 * cell.w;
-                    let unit = (span / units.max(1)).max(1);
-                    let mut x = px(*col);
-                    for shape in text.chars().filter_map(big_shape) {
-                        for (r, bits) in shape.iter().enumerate() {
-                            for (i, b) in bits.bytes().enumerate() {
-                                let cx = x + i as i32 * unit;
-                                let c = (cx - ox) as f32 / cell.w as f32;
-                                if b == b'#' && self.sweep(c, *row) != Sweep::Pending {
-                                    let y = py(*row) + r as i32 * unit;
-                                    canvas.fill(Rect::new(cx, y, unit - 1, unit - 1), *color);
-                                }
+                Op::Matrix { col, row, text, span, color } => {
+                    // Between two characters goes one dot and a bit.
+                    let dots: i32 =
+                        text.chars().map(|c| if c == ':' { 2 } else { MATRIX.0 + 1 }).sum();
+                    let pitch = (*span as i32 * cell.w / dots.max(1)).max(2);
+                    let size = pitch - 1;
+                    let mask = dot(size);
+                    let (mut x, y) = (px(*col), py(*row));
+                    for c in text.chars() {
+                        let digit = c.to_digit(10).map(|d| &DIGITS[d as usize]);
+                        let wide = if digit.is_some() { MATRIX.0 } else { 1 };
+                        for at in 0..wide {
+                            let left = x + at * pitch;
+                            if self.sweep((left - ox) as f32 / cell.w as f32, *row)
+                                == Sweep::Pending
+                            {
+                                continue;
+                            }
+                            for r in 0..MATRIX.1 {
+                                let lit = match digit {
+                                    Some(rows) => rows[r as usize] >> (MATRIX.0 - 1 - at) & 1 == 1,
+                                    None if COLON.contains(&r) => true,
+                                    None => continue,
+                                };
+                                let color = if lit { *color } else { t.faint };
+                                canvas.mask(left, y + r * pitch, size, size, &mask, color);
                             }
                         }
-                        x += (shape[0].len() as i32 + 1) * unit;
+                        x += (wide + 1) * pitch + pitch / 4;
                     }
                 }
                 Op::Rule { col, row, cells } => {
@@ -719,5 +743,30 @@ impl Paint<'_> {
                 label(canvas, start, text, *color);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matrix_digits_fit_and_differ() {
+        for (n, rows) in DIGITS.iter().enumerate() {
+            assert!(rows.iter().all(|r| *r > 0 && r >> MATRIX.0 == 0), "{n}");
+            assert!(!DIGITS[..n].contains(rows), "{n}");
+        }
+    }
+
+    #[test]
+    fn a_dot_is_round_and_never_vanishes() {
+        assert_eq!(dot(1).len(), 1);
+        for size in 1..12 {
+            let mask = dot(size);
+            let middle = size / 2 * size + size / 2;
+            assert!(mask[middle as usize] > 150, "{size}");
+            assert!(mask.iter().eq(mask.iter().rev()), "{size}");
+        }
+        assert!(dot(9)[0] < 30);
     }
 }
