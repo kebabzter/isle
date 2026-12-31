@@ -36,6 +36,11 @@ impl Scroll {
             Scroll::Touch(px) => px / 15.0,
         }
     }
+
+    /// Whether this is one or more whole notches of a wheel.
+    pub fn is_whole(self) -> bool {
+        matches!(self, Scroll::Wheel(n) if n.fract() == 0.0)
+    }
 }
 
 /// What a scroll gesture acts on.
@@ -120,6 +125,13 @@ impl Gesture {
         self.last = now;
     }
 
+    /// The fingers left the touchpad. Another swipe turns the next slide as
+    /// easily as the first one did.
+    pub fn lift(&mut self) {
+        self.turned = None;
+        self.rest = 0.0;
+    }
+
     fn add(&mut self, by: Scroll) {
         let by = by.notches();
         // Turning back counts from zero.
@@ -139,6 +151,8 @@ pub struct Drag {
     value: f64,
     fine: bool,
     now: f64,
+    /// Something else may have set a volume above 100%.
+    most: f64,
 }
 
 impl Drag {
@@ -147,7 +161,8 @@ impl Drag {
     pub fn new(left: f64, width: f64, x: f64, value: f32, fine: bool) -> Self {
         let there = (x - left) / width;
         let value = if fine { value as f64 } else { there };
-        Drag { width, x, value, fine, now: value.clamp(0.0, 1.0) }
+        let most = if fine { value.max(1.0) } else { 1.0 };
+        Drag { width, x, value, fine, now: value.clamp(0.0, most), most }
     }
 
     pub fn value(&self) -> f32 {
@@ -161,7 +176,7 @@ impl Drag {
             (self.x, self.value, self.fine) = (x, self.now, fine);
         }
         let speed = if fine { FINE } else { 1.0 };
-        self.now = (self.value + (x - self.x) / self.width * speed).clamp(0.0, 1.0);
+        self.now = (self.value + (x - self.x) / self.width * speed).clamp(0.0, self.most);
         self.value()
     }
 }
@@ -225,6 +240,25 @@ mod tests {
         };
         assert_eq!(swipe(20), 1);
         assert_eq!(swipe(20), 1);
+    }
+
+    #[test]
+    fn each_swipe_turns_a_slide_however_quickly_it_follows() {
+        let (mut g, t) = gesture(Target::Slides);
+        for (at, px, way) in [(0, 10.0, 1), (200, -10.0, -1), (400, -10.0, -1)] {
+            let turned: i32 =
+                (0..10).map(|i| g.slides(Scroll::Touch(px), t + MS(at + i * 8))).sum();
+            assert_eq!(turned, way, "swipe at {at}");
+            g.lift();
+        }
+    }
+
+    #[test]
+    fn grabbing_a_loud_slider_with_shift_does_not_turn_it_down() {
+        let mut d = Drag::new(0.0, 100.0, 80.0, 1.2, true);
+        assert_eq!(d.value(), 1.2);
+        assert!((d.to(70.0, true) - 1.18).abs() < 1e-6);
+        assert_eq!(d.to(500.0, true), 1.2);
     }
 
     #[test]

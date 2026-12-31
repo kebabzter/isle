@@ -74,11 +74,10 @@ fn with_track(ui: &Ui, model: &Model, t: &Theme, track: usize) -> Scene {
             // the width of the bar.
             let mut other = Scene::default();
             let end = status(&mut other, &mut Vec::new(), col, model, t);
-            let blocks = ((end - 5.0 - col + 0.2) / BLOCK).floor().max(6.0);
-            let end = end.max((col + blocks * BLOCK + 5.0).ceil());
-            s.ops.push(Op::Gauge { col, row: 0.0, blocks: blocks as u16, value: a.volume, color });
-            gauge = Some((col, blocks * BLOCK));
+            // With hardly any glyphs there is only room for the number.
+            let blocks = ((end - 5.0 - col + 0.2) / BLOCK).floor();
             let label = percent(a);
+            gauge = Some((col, if blocks >= 3.0 { blocks as u16 } else { 0 }, color));
             s.bold(end - cells(&label) as f32, 0.0, label, t.bright);
             parts.last_mut().unwrap().1 = end;
             col = end + 1.0;
@@ -103,8 +102,8 @@ fn with_track(ui: &Ui, model: &Model, t: &Theme, track: usize) -> Scene {
         let click = Some(Action::Show(*slide));
         s.hits.push(Hit { col: from, cols: to - from, rows: 1.0, click, ..Hit::default() });
     }
-    if let Some((from, cols)) = gauge {
-        s.click(from, 0.0, cols, Action::VolumeSlider);
+    if let (Some((col, blocks @ 1.., color)), Some(a)) = (gauge, &model.audio) {
+        s.slider((col, 0.0), blocks, (a.volume, color), Some(Action::VolumeSlider));
     }
     if model.audio.is_some() {
         // Nothing else here can scroll, so there is no need to aim.

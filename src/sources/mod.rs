@@ -121,6 +121,10 @@ impl Controls {
         let _ = self.bus.send(BusCall::ReadNetwork);
     }
 
+    pub fn set_volume(&self, sink: String, to: f32) {
+        self.audio.send(audio::Command::Set(sink, to));
+    }
+
     pub fn seek(&self, id: String, to: Duration) {
         let _ = self.bus.send(BusCall::Seek(id, to));
     }
@@ -134,7 +138,6 @@ impl Controls {
             Action::Workspace(id) => hyprland::focus_workspace(*id),
             Action::CycleLayout => hyprland::set_layout(None),
             Action::Layout(at) => hyprland::set_layout(Some(*at)),
-            Action::Volume(v) => self.audio.send(audio::Command::Set(*v)),
             Action::Mute(on) => self.audio.send(audio::Command::Mute(*on)),
             Action::ToggleMic => self.audio.send(audio::Command::ToggleMic),
             Action::CycleSink(by) => self.audio.send(audio::Command::CycleSink(*by)),

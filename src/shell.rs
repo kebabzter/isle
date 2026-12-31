@@ -278,6 +278,8 @@ struct App {
     scrims: Vec<Strip>,
     /// Where the pointer came to the edge of the screen.
     edge_from: (f64, f64),
+    /// When the volume gauge last unfolded on the bar.
+    unfolded: Option<Instant>,
     island: Option<Island>,
     pool: SlotPool,
     clear: Buffer,
@@ -353,6 +355,7 @@ pub fn run(config: Config, problem: Option<String>) -> Result<()> {
         screens: Vec::new(),
         scrims: Vec::new(),
         edge_from: (0.0, 0.0),
+        unfolded: None,
         island: None,
         pool,
         clear,
@@ -420,10 +423,16 @@ impl App {
                 self.model.instant = now;
                 let hypr = matches!(event, Event::Hypr(_));
                 let active = |m: &Model| m.hypr.focused().map(|m| m.workspace);
-                let before = active(&self.model);
+                let track = |m: &Model| m.player.as_ref().map(|p| p.id.clone());
+                let (before, played) = (active(&self.model), track(&self.model));
                 if let Some(flash) = self.model.apply(event) {
                     self.touch_clock(now);
                     self.ui.show_flash(flash, &self.model, now);
+                }
+                if self.model.seeking.is_some() && track(&self.model) != played {
+                    // The song ended below the pointer. The next one has not
+                    // asked for this position.
+                    (self.drag, self.model.seeking) = (None, None);
                 }
                 if hypr {
                     if active(&self.model) != before {
@@ -509,7 +518,14 @@ impl App {
         self.ui.tick(&self.model, now);
         let view = self.ui.view();
         if view == View::Hidden && self.island.is_none() {
+            // They must not outlive it, as when its monitor is unplugged.
+            self.scrims.clear();
             return;
+        }
+        match (self.ui.adjusting(), self.unfolded) {
+            (true, None) => self.unfolded = Some(now),
+            (false, Some(_)) => self.unfolded = None,
+            _ => {}
         }
         if view != self.shown {
             self.change_view(view, now);
@@ -542,7 +558,10 @@ impl App {
         }
         self.sync_modal();
 
+        let input = self.input_area();
         let Some(island) = &self.island else { return };
+        // A notice that outlives the bar no longer catches clicks.
+        self.dirty |= input != island.input;
         let free = island.waiting.is_none_or(|since| now >= since + LOST_FRAME);
         if island.configured && free && (self.dirty || self.moving(now)) {
             if let Err(e) = self.draw(now) {
@@ -601,6 +620,11 @@ impl App {
     fn let_go(&mut self) {
         self.drag = None;
         self.model.seeking = None;
+        self.rest_pointer();
+    }
+
+    /// Ignore the pointer until it moves on purpose.
+    fn rest_pointer(&mut self) {
         if let Some(mouse) = &mut self.mouse {
             mouse.awake = false;
             mouse.from = mouse.at;
@@ -647,8 +671,8 @@ impl App {
                 self.strip(&screen.output, size, Anchor::TOP, "isle-edge")
             });
             self.screens[i].edge = edge;
-            if !wanted {
-                self.ui.edge_leave(Instant::now());
+            if !wanted && self.mouse.is_none() {
+                self.ui.edge_gone(&self.screens[i].name, Instant::now());
             }
         }
     }
@@ -742,8 +766,19 @@ impl App {
         Ok(())
     }
 
+    /// Take input where the box will be, up to the screen edge, so that moving
+    /// down from the edge never leaves the island.
+    fn input_area(&self) -> Rect {
+        if self.shown == View::Hidden || self.ui.is_ghost() {
+            return Rect::default();
+        }
+        let f = self.scene.frame_target(self.fonts.cell());
+        Rect::new(self.size().0 / 2 - f.w / 2 - 6, 0, f.w + 12, self.config.top + f.h + 6)
+    }
+
     fn draw(&mut self, now: Instant) -> Result<()> {
         let (w, h) = self.size();
+        let input = self.input_area();
         let animate = self.config.motion;
         self.motion.step(now, animate);
         let hiding = self.shown == View::Hidden;
@@ -771,14 +806,6 @@ impl App {
         paint.draw(&mut canvas, &mut self.fonts);
 
         let surface = island.layer.wl_surface();
-        // Take input where the box will be, up to the screen edge, so that
-        // moving down from the edge never leaves the island.
-        let input = if hiding || self.ui.is_ghost() {
-            Rect::default()
-        } else {
-            let f = self.scene.frame_target(self.fonts.cell());
-            Rect::new(w / 2 - f.w / 2 - 6, 0, f.w + 12, self.config.top + f.h + 6)
-        };
         if input != island.input || island.painted.is_empty() {
             let region = Region::new(&self.compositor)?;
             region.add(input.x, input.y, input.w, input.h);
@@ -803,7 +830,6 @@ impl App {
         let now = Instant::now();
         match &action {
             Action::Show(slide) => self.ui.show_slide(*slide),
-            Action::Volume(to) => self.set_volume(*to, now),
             Action::VolumeStep(by) => {
                 if let Some(audio) = &self.model.audio {
                     self.set_volume(audio.stepped(*by), now);
@@ -853,12 +879,13 @@ impl App {
             return;
         };
         let (to, from) = (audio.limited(to), audio.volume);
+        let sink = audio.sink.clone();
         if to > from && audio.muted {
             self.controls.perform(&Action::Mute(false), false);
         }
         if to != from {
             self.model.set_volume(to, now);
-            self.controls.perform(&Action::Volume(to), false);
+            self.controls.set_volume(sink, to);
         }
         self.ui.volume_changed(now);
     }
@@ -958,6 +985,12 @@ impl App {
                     return;
                 };
                 match hit.click.clone() {
+                    Some(Action::VolumeSlider)
+                        if self.shown == View::Bar
+                            && self.unfolded.is_none_or(|at| now < at + SURPRISE) =>
+                    {
+                        // Meant for the glyph that was here until just now.
+                    }
                     Some(what @ (Action::VolumeSlider | Action::SeekSlider)) => {
                         let (left, width) = self.scene.extent(cell, centre, &hit);
                         let value = self.slider_value(&what);
@@ -1006,7 +1039,10 @@ impl App {
         let (sideways, down) = (scroll(&sideways), scroll(&down));
         let across = sideways.notches().abs() > down.notches().abs();
         if sideways.notches() == 0.0 && down.notches() == 0.0 {
-            // The fingers were lifted. The next swipe may still belong to it.
+            // The fingers were lifted. What they do next still belongs to it.
+            if let Some(gesture) = &mut self.gesture {
+                gesture.lift();
+            }
             return;
         }
         let (cell, centre, top) = self.place();
@@ -1032,9 +1068,9 @@ impl App {
                 gesture.touch(now);
                 let Some(audio) = &self.model.audio else { return };
                 let mut to = audio.volume + down.slider(self.modifiers.shift);
-                if matches!(down, Scroll::Wheel(_)) {
+                if down.is_whole() {
                     // Whole percents, unless the wheel sends parts of a notch.
-                    to = (to * 1000.0).round() / 1000.0;
+                    to = (to * 100.0).round() / 100.0;
                 }
                 self.set_volume(to, now);
             }
@@ -1048,6 +1084,9 @@ impl App {
                 let rows = gesture.rows(down, now);
                 if rows != 0 && self.shown == View::Launcher {
                     self.ui.launcher.scroll(rows);
+                    // The hand moves the mouse a little while scrolling. That
+                    // must not select what is below the pointer.
+                    self.rest_pointer();
                 }
             }
         }
@@ -1084,10 +1123,7 @@ impl App {
         self.typed_at = Instant::now();
         self.dirty = true;
         // Using the keyboard puts out the light below the pointer.
-        if let Some(mouse) = &mut self.mouse {
-            mouse.awake = false;
-            mouse.from = mouse.at;
-        }
+        self.rest_pointer();
         match self.shown {
             View::Launcher => self.launcher_key(event, repeated),
             View::Panel => self.panel_key(event, repeated),
@@ -1168,8 +1204,10 @@ impl App {
             (Some('k'), _) | (_, Keysym::Up) => return self.go(0, -1, repeated),
             (Some('h'), _) | (_, Keysym::Left) => return self.go(-1, 0, repeated),
             (Some('l'), _) | (_, Keysym::Right) => return self.go(1, 0, repeated),
-            (Some('-'), _) => return self.act(Action::VolumeStep(-step)),
-            (Some('='), _) => return self.act(Action::VolumeStep(step)),
+            (Some(c @ ('-' | '=')), _) => {
+                self.act(Action::VolumeStep(if c == '-' { -step } else { step }));
+                return self.ui.show_flash(Flash::Volume, &self.model, self.typed_at);
+            }
             _ if repeated => return,
             _ => {}
         }

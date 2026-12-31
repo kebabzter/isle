@@ -21,9 +21,11 @@ use libpulse_binding::{
 use super::{Tx, watch};
 use crate::state::{Audio, Event, Sink};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Command {
-    Set(f32),
+    /// The volume of an output. It is not meant for the one that took over
+    /// in the meantime.
+    Set(String, f32),
     Mute(bool),
     ToggleMic,
     CycleSink(i32),
@@ -219,7 +221,9 @@ fn pair<T>(value: T) -> (Shared<T>, Shared<T>) {
 fn newest(commands: impl Iterator<Item = Command>) -> Vec<Command> {
     let mut kept: Vec<Command> = Vec::new();
     for command in commands {
-        if let (Command::Set(_), Some(last @ Command::Set(_))) = (command, kept.last_mut()) {
+        if let (Command::Set(to, _), Some(last @ Command::Set(..))) = (&command, kept.last_mut())
+            && matches!(last, Command::Set(sink, _) if sink == to)
+        {
             *last = command;
         } else {
             kept.push(command);
@@ -237,7 +241,8 @@ fn run(command: Command, context: &mut Context, snapshot: &Snapshot, end: Shared
     };
     let done = Box::new(move |_| *end.borrow_mut() = true);
     match command {
-        Command::Set(to) => {
+        Command::Set(name, _) if name != sink.name => return false,
+        Command::Set(_, to) => {
             // Scaling keeps the balance between channels.
             let mut volume = *volume;
             volume.scale(Volume((to.max(0.0) * Volume::NORMAL.0 as f32).round() as u32));
@@ -266,8 +271,11 @@ mod tests {
 
     #[test]
     fn only_the_last_of_several_volumes_counts() {
-        let sent = [Set(0.5), Set(0.4), Mute(true), Set(0.3), Set(0.2), Set(0.1)];
-        assert_eq!(newest(sent.into_iter()), [Set(0.4), Mute(true), Set(0.1)]);
+        let set = |to| Set("a".into(), to);
+        let sent = [set(0.5), set(0.4), Mute(true), set(0.3), set(0.2), set(0.1)];
+        assert_eq!(newest(sent.into_iter()), [set(0.4), Mute(true), set(0.1)]);
+        let other = Set("b".into(), 0.5);
+        assert_eq!(newest([set(0.1), other.clone()].into_iter()), [set(0.1), other]);
         assert!(newest([].into_iter()).is_empty());
     }
 }

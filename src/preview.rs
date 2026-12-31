@@ -19,7 +19,7 @@ use crate::{
     views,
 };
 
-pub const SAMPLES: [&str; 37] = [
+pub const SAMPLES: [&str; 38] = [
     "bar",
     "ws",
     "ws-many",
@@ -47,6 +47,7 @@ pub const SAMPLES: [&str; 37] = [
     "music-none",
     "sound-many",
     "time-month",
+    "time-early",
     "system-dnd",
     "system-plugged",
     "system-low",
@@ -278,6 +279,10 @@ fn sample(name: &str) -> Result<(Model, Ui)> {
             m.battery =
                 Some(Battery { percent: 100, plugged: false, charging: false, minutes: Some(362) });
             ui.command(Command::Panel(Some(Slide::System)), &m, now);
+        }
+        "time-early" => {
+            m.now = date(2027, 1, 3).at(9, 5, 0, 0);
+            ui.command(Command::Panel(Some(Slide::Time)), &m, now);
         }
         "echo" => {
             ui.command(Command::Panel(Some(Slide::Time)), &m, now);

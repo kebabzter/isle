@@ -3,10 +3,7 @@ use jiff::{ToSpan, civil::Date};
 use super::*;
 use crate::{
     gesture::Target,
-    render::{
-        cells, fit, fit_left,
-        scene::{BLOCK, Op},
-    },
+    render::{cells, fit, fit_left, scene::Op},
     state::{Action, PanelItem, Slide, Timer},
 };
 
@@ -103,8 +100,7 @@ fn sound(s: &mut Scene, focus: Option<PanelItem>, model: &Model, t: &Theme) -> f
     s.click(edge, 0.0, VALUE - edge, Action::ToggleMute);
     label(s, 0.0, 0.0, "vol", focus == Some(PanelItem::Volume), t);
     let color = volume_color(a.volume, a.muted, t);
-    s.ops.push(Op::Gauge { col: VALUE, row: 0.0, blocks: BLOCKS, value: a.volume, color });
-    s.click(VALUE, 0.0, BLOCKS as f32 * BLOCK, Action::VolumeSlider);
+    s.slider((VALUE, 0.0), BLOCKS, (a.volume, color), Some(Action::VolumeSlider));
     right_bold(s, WIDTH, 0.0, &percent(a), t.bright);
 
     let row = 1.5;
@@ -240,7 +236,7 @@ fn time(s: &mut Scene, month: Date, model: &Model, t: &Theme) -> f32 {
     let text = model.now.strftime("%H:%M").to_string();
     s.ops.push(Op::Big { col: 0.0, row: 0.13, text, span: CALENDAR as u16 - 2, color: t.bright });
     s.bold(0.0, 1.5, lower(today, "%A"), t.plum);
-    s.text(0.0, 2.5, lower(today, "%d %b"), t.plum);
+    s.text(0.0, 2.5, lower(today, "%-d %b"), t.plum);
 
     for (i, name) in ["mo", "tu", "we", "th", "fr", "sa", "su"].into_iter().enumerate() {
         s.text(CALENDAR + i as f32 * 3.0, 0.0, name, t.dim);

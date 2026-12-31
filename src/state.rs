@@ -19,7 +19,6 @@ pub enum Action {
     Show(Slide),
     /// The volume slider. Pressing it sets the volume, dragging changes it.
     VolumeSlider,
-    Volume(f32),
     /// By this many percent.
     VolumeStep(i32),
     ToggleMute,
@@ -594,8 +593,8 @@ pub struct Ui {
     months: i32,
     page: View,
     flash: Option<(Flash, Instant)>,
-    /// A warning that waits until it can be seen.
-    waiting: Option<Flash>,
+    /// Warnings that wait until they can be seen.
+    waiting: Vec<Flash>,
     /// News shown in the frame of the panel or the launcher.
     echo: Option<(Flash, Instant)>,
     /// The bar shows the volume gauge until then.
@@ -625,7 +624,7 @@ impl Ui {
             months: 0,
             page: View::Hidden,
             flash: None,
-            waiting: None,
+            waiting: Vec::new(),
             echo: None,
             adjusting: None,
             pinned: false,
@@ -672,6 +671,14 @@ impl Ui {
         }
     }
 
+    /// The edge of a monitor no longer notices the pointer.
+    pub fn edge_gone(&mut self, monitor: &str, now: Instant) {
+        let on = self.edge.as_ref().map_or(self.monitor.as_str(), |(name, _)| name);
+        if on == monitor {
+            self.edge_leave(now);
+        }
+    }
+
     pub fn edge_leave(&mut self, now: Instant) {
         self.edge = None;
         // The bar can be narrower than the edge that opened it. Entering the
@@ -712,14 +719,29 @@ impl Ui {
 
     /// Show a warning as soon as there is a monitor to show it on.
     pub fn warn(&mut self, warning: Flash) {
-        self.waiting = Some(warning);
+        // A newer one of the same kind replaces the old one.
+        let kind = std::mem::discriminant(&warning);
+        self.waiting.retain(|w| std::mem::discriminant(w) != kind);
+        self.waiting.push(warning);
+    }
+
+    /// Put away the notice. A warning gets another chance.
+    fn drop_flash(&mut self) {
+        if let Some((flash, _)) = self.flash.take()
+            && flash.is_warning()
+        {
+            self.waiting.insert(0, flash);
+        }
     }
 
     pub fn show_flash(&mut self, flash: Flash, model: &Model, now: Instant) {
+        // One warning at a time, and none behind something else.
+        let shown = self.flash().is_some_and(Flash::is_warning);
+        if flash.is_warning() && (shown || self.is_modal() || self.workspaces.is_some()) {
+            return self.warn(flash);
+        }
         if self.is_modal() {
-            if flash.is_warning() {
-                self.waiting = Some(flash);
-            } else if match self.page {
+            if match self.page {
                 View::Panel => !flash.on_slide(self.slide),
                 _ => flash.is_answer(),
             } {
@@ -732,13 +754,16 @@ impl Ui {
             if flash == Flash::Volume {
                 self.volume_changed(now);
             }
+            if let Some(at) = &mut self.hide_at {
+                *at = (*at).max(now + flash.lasts());
+            }
             return;
         }
         let monitor = model.hypr.focused();
         let covered = |m: &Monitor| m.fullscreen && !flash.over_fullscreen();
         let Some(monitor) = monitor.filter(|m| !covered(m)) else {
             if flash.is_warning() {
-                self.waiting = Some(flash);
+                self.warn(flash);
             }
             return;
         };
@@ -746,11 +771,7 @@ impl Ui {
             self.monitor = monitor.name.clone();
         }
         // Something short may interrupt a warning, which then starts over.
-        if !flash.is_warning()
-            && let Some((shown, _)) = self.flash.take_if(|(shown, _)| shown.is_warning())
-        {
-            self.waiting = Some(shown);
-        }
+        self.drop_flash();
         let until = now + flash.lasts();
         self.flash = Some((flash, until));
     }
@@ -843,11 +864,9 @@ impl Ui {
             self.monitor = monitor.name.clone();
             // The pointer is not on the bar there.
             self.page = View::Hidden;
+            self.pinned = false;
         }
-        if let Some((shown, _)) = self.flash.take_if(|(shown, _)| shown.is_warning()) {
-            self.waiting = Some(shown);
-        }
-        self.flash = None;
+        self.drop_flash();
         self.workspaces = Some(now + if self.held { HOLD_LIMIT } else { LINGER });
     }
 
@@ -871,10 +890,7 @@ impl Ui {
 
     /// Put away everything that is on show.
     fn clear(&mut self) {
-        if let Some((shown, _)) = self.flash.take_if(|(shown, _)| shown.is_warning()) {
-            self.waiting = Some(shown);
-        }
-        self.flash = None;
+        self.drop_flash();
         self.echo = None;
         self.adjusting = None;
         self.pinned = false;
@@ -986,11 +1002,12 @@ impl Ui {
                 self.hide_at = None;
             }
         }
-        if matches!(self.view(), View::Hidden | View::Bar)
-            && let Some(flash) = self.waiting.take_if(|_| !model.hypr.monitors.is_empty())
-            && flash.still_true(model)
-        {
-            self.show_flash(flash, model, now);
+        if matches!(self.view(), View::Hidden | View::Bar) && model.hypr.focused().is_some() {
+            self.waiting.retain(|flash| flash.still_true(model));
+            if !self.waiting.is_empty() {
+                let flash = self.waiting.remove(0);
+                self.show_flash(flash, model, now);
+            }
         }
         self.view() != before
     }
@@ -1273,14 +1290,65 @@ mod tests {
         // So does the launcher, and meanwhile the charger is plugged in.
         ui.command(Command::Launch(Mode::Apps), &m, t + MS(1600));
         ui.show_flash(Flash::Failed("x".into()), &m, t + MS(1700));
+        m.battery.as_mut().unwrap().plugged = true;
         ui.close(t + MS(1800));
         ui.tick(&m, t + MS(1800));
         assert_eq!(ui.flash(), Some(&Flash::Failed("x".into())));
-        ui.show_flash(Flash::BatteryLow(5), &m, t + MS(1900));
-        ui.command(Command::Launch(Mode::Apps), &m, t + MS(2000));
-        m.battery.as_mut().unwrap().plugged = true;
-        ui.close(t + MS(2100));
-        ui.tick(&m, t + MS(2100));
+        ui.tick(&m, t + MS(7900));
+        assert_eq!(ui.view(), View::Hidden);
+    }
+
+    #[test]
+    fn no_warning_replaces_another() {
+        let (mut ui, t) = ui();
+        let mut m = model(false);
+        m.battery = Some(Battery { percent: 5, plugged: false, charging: false, minutes: None });
+        m.timer = Some(Timer::Done);
+        ui.show_flash(Flash::BatteryLow(10), &m, t);
+        ui.show_flash(Flash::TimerDone, &m, t + MS(50));
+        ui.show_flash(Flash::BatteryLow(5), &m, t + MS(100));
+        let mut seen = Vec::new();
+        for ms in (0..20_000).step_by(100) {
+            ui.tick(&m, t + MS(ms));
+            if ui.flash() != seen.last() {
+                seen.extend(ui.flash().cloned());
+            }
+        }
+        assert_eq!(seen, [Flash::BatteryLow(10), Flash::TimerDone, Flash::BatteryLow(5)]);
+
+        // Behind the workspaces nobody would see it.
+        ui.command(Command::Hold, &m, t);
+        ui.tick(&m, t + MS(300));
+        ui.show_flash(Flash::TimerDone, &m, t + MS(400));
+        ui.command(Command::Release, &m, t + MS(4000));
+        ui.tick(&m, t + MS(4600));
+        ui.tick(&m, t + MS(9000));
+        assert_eq!(ui.flash(), Some(&Flash::TimerDone));
+    }
+
+    #[test]
+    fn the_bar_waits_for_news_it_shows() {
+        let (mut ui, t) = ui();
+        let m = model(false);
+        ui.command(Command::Peek, &m, t);
+        ui.show_flash(Flash::Volume, &m, t + MS(2950));
+        ui.tick(&m, t + MS(3500));
+        assert_eq!((ui.view(), ui.adjusting()), (View::Bar, true));
+        ui.tick(&m, t + MS(4300));
+        assert_eq!(ui.view(), View::Hidden);
+    }
+
+    #[test]
+    fn another_monitor_going_fullscreen_leaves_the_bar_alone() {
+        let (mut ui, t) = ui();
+        let m = model(false);
+        ui.command(Command::Peek, &m, t);
+        ui.edge_gone("b", t);
+        ui.tick(&m, t + MS(1000));
+        assert_eq!(ui.view(), View::Bar);
+        ui.island_enter();
+        ui.edge_gone("a", t + MS(1000));
+        ui.tick(&m, t + MS(1400));
         assert_eq!(ui.view(), View::Hidden);
     }
 

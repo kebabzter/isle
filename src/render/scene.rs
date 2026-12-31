@@ -16,7 +16,7 @@ pub const LINE: i32 = 2;
 /// Base-coloured margin outside the frame line.
 const MARGIN: i32 = 4;
 const PAD_X: i32 = 14;
-/// Width of a gauge block with the gap after it, in cells.
+/// Most that a gauge block takes up with the gap after it, in cells.
 pub const BLOCK: f32 = 11.0 / 9.0;
 /// Extra room below the labels in the top frame line.
 const TITLE_GAP: i32 = 6;
@@ -52,6 +52,26 @@ impl Border {
     fn margin(self) -> i32 {
         if self == Border::Frame { MARGIN } else { 0 }
     }
+
+    /// Thickness of the line.
+    fn width(self) -> i32 {
+        match self {
+            Border::Frame | Border::Edge => LINE,
+            Border::Hairline => 1,
+            Border::None => 0,
+        }
+    }
+}
+
+/// Pixels from one gauge block to the next. Rounded down, so that a gauge never
+/// outgrows its place.
+fn pitch(cell: Cell) -> i32 {
+    cell.w * 11 / 9
+}
+
+/// Pixels that a filled chip leaves free above and below in its row.
+fn chip_inset(cell: Cell) -> i32 {
+    cell.h / 11
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -132,6 +152,18 @@ pub struct Hit {
     pub scroll: Option<Target>,
     /// What gets the focus when the pointer comes here.
     pub focus: Option<PanelItem>,
+    /// This covers a gauge of so many blocks, which decides the width.
+    pub blocks: u16,
+}
+
+impl Hit {
+    /// Width in cells.
+    fn width(&self, cell: Cell) -> f32 {
+        match self.blocks {
+            0 => self.cols,
+            n => (n as i32 * pitch(cell)) as f32 / cell.w as f32,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -197,9 +229,25 @@ impl Scene {
             cols: to - from,
             rows: 1.5,
             click: action,
-            scroll: None,
             focus: Some(item),
+            ..Hit::default()
         });
+    }
+
+    /// A gauge that can be dragged, or only looked at without an action.
+    pub fn slider(
+        &mut self,
+        (col, row): (f32, f32),
+        blocks: u16,
+        (value, color): (f32, Rgb),
+        action: Option<Action>,
+    ) {
+        self.ops.push(Op::Gauge { col, row, blocks, value, color });
+        if action.is_some() {
+            let cols = blocks as f32 * BLOCK;
+            let click = action;
+            self.hits.push(Hit { col, row, cols, rows: 1.0, click, blocks, ..Hit::default() });
+        }
     }
 
     /// Page dots that go to these slides. Call this once the size is known.
@@ -287,7 +335,7 @@ impl Scene {
             col = col.clamp(-0.99, self.cols as f32 + 0.99);
         }
         let inside = move |h: &&Hit| {
-            col >= h.col && col < h.col + h.cols && row >= h.row && row < h.row + h.rows
+            col >= h.col && col < h.col + h.width(cell) && row >= h.row && row < h.row + h.rows
         };
         self.hits.iter().rev().filter(inside)
     }
@@ -310,7 +358,7 @@ impl Scene {
     /// Left edge and width of a hit area in pixels, for sliders.
     pub fn extent(&self, cell: Cell, centre: i32, hit: &Hit) -> (f64, f64) {
         let (ox, _) = self.origin(cell, centre, 0);
-        (ox as f64 + (hit.col * cell.w as f32) as f64, (hit.cols * cell.w as f32) as f64)
+        (ox as f64 + (hit.col * cell.w as f32) as f64, (hit.width(cell) * cell.w as f32) as f64)
     }
 }
 
@@ -412,7 +460,8 @@ impl Paint<'_> {
             outer.h - self.frame.inset - margin,
         );
 
-        canvas.set_clip(line.inset(LINE).intersect(&outer));
+        let width = if self.scene.frame.is_some() { LINE } else { self.scene.border.width() };
+        canvas.set_clip(line.inset(width).intersect(&outer));
         let (ox, oy) = self.scene.origin(cell, self.centre, self.top);
         let ox = ox + self.shift;
         let px = |col: f32| ox + (col * cell.w as f32).round() as i32;
@@ -432,18 +481,22 @@ impl Paint<'_> {
         if let Some(h) = self.hover.filter(|h| !answers(h)) {
             let (x, y) = (px(h.col), py(h.row));
             let (right, bottom) = (px(h.col + h.cols), py(h.row + h.rows));
-            canvas.fill(Rect::new(x, y, right - x, bottom - y), t.faint.mix(t.base, 0.45));
+            // As high as a chip, which may be next to it.
+            let inset = chip_inset(cell);
+            let r = Rect::new(x, y + inset, right - x, bottom - y - 2 * inset);
+            canvas.fill(r, t.faint.mix(t.base, 0.45));
         }
 
         for op in &self.scene.ops {
             match op {
                 Op::Text { col, row, text, color, bold, bg } => {
                     // Text that brings no space of its own gets some.
-                    let tight = if text.starts_with(' ') { 0 } else { 4 };
+                    let spaced = text.starts_with(' ') && text.ends_with(' ');
+                    let tight = if spaced { 0 } else { 4 };
                     if let Some(bg) = bg.filter(|_| self.sweep(*col, *row) == Sweep::Done) {
                         let wide = cells(text) as i32 * cell.w + 2 * tight;
-                        canvas
-                            .fill(Rect::new(px(*col) - tight, py(*row) + 2, wide, cell.h - 4), bg);
+                        let (y, h) = (py(*row) + chip_inset(cell), cell.h - 2 * chip_inset(cell));
+                        canvas.fill(Rect::new(px(*col) - tight, y, wide, h), bg);
                     }
                     for (at, g) in grid(text) {
                         let c = col + at as f32;
@@ -464,7 +517,7 @@ impl Paint<'_> {
                 }
                 Op::Gauge { col, row, blocks, value, color } => {
                     let value = self.gauge.unwrap_or(*value).clamp(0.0, 1.0);
-                    let pitch = (BLOCK * cell.w as f32).round() as i32;
+                    let pitch = pitch(cell);
                     let block = pitch - 2;
                     for i in 0..*blocks as i32 {
                         if self.sweep(col + i as f32 * BLOCK, *row) == Sweep::Pending {
@@ -494,13 +547,15 @@ impl Paint<'_> {
                 Op::Bars { col, row, levels, color } => {
                     // Quantised to whole steps, like a hardware level meter.
                     let steps = 5;
-                    let step = 3;
+                    let step = ((cell.h * 3 + 11) / 23).max(2);
+                    let pitch = ((cell.w * 5 + 4) / 9).max(2);
                     let bottom = py(*row) + cell.h / 2 + (steps * step) / 2;
                     for (i, level) in levels.iter().enumerate() {
-                        let x = px(*col) + i as i32 * 5;
+                        let x = px(*col) + i as i32 * pitch;
                         let on = (level.clamp(0.0, 1.0) * steps as f32).ceil().max(1.0) as i32;
                         for s in 0..on {
-                            canvas.fill(Rect::new(x, bottom - (s + 1) * step, 4, step - 1), *color);
+                            let y = bottom - (s + 1) * step;
+                            canvas.fill(Rect::new(x, y, pitch - 1, step - 1), *color);
                         }
                     }
                 }
@@ -562,7 +617,9 @@ impl Paint<'_> {
         let color = self.scene.frame.unwrap_or(t.bright);
         let cell_w = fonts.cell().w;
         canvas.set_clip(outer);
-        let shape = Rounded::new(outer, self.radius + MARGIN as f32);
+        // Parallel to the frame inside, or just as square.
+        let radius = if self.radius > 0.0 { self.radius + MARGIN as f32 } else { 0.0 };
+        let shape = Rounded::new(outer, radius);
         match (self.scene.border, self.scene.frame) {
             (Border::Frame, _) => {
                 let shape = Rounded::new(line, self.radius);
