@@ -14,7 +14,7 @@ use serde::Deserialize;
 use super::{Tx, watch};
 use crate::{
     ipc,
-    state::{Command, Event, Hypr, Monitor, Workspace},
+    state::{Call, Command, Event, Hypr, Monitor, Workspace},
 };
 
 fn socket(name: &str) -> Result<PathBuf> {
@@ -46,12 +46,19 @@ fn send(commands: Vec<String>) {
     });
 }
 
-pub fn focus_workspace(id: i64) {
+pub fn focus_workspace(name: &str) {
+    let target = target(name);
     send(vec![
-        format!("dispatch hl.dsp.focus({{ workspace = {id} }})"),
+        format!("dispatch hl.dsp.focus({{ workspace = {target:?} }})"),
         // For setups still on hyprland.conf.
-        format!("dispatch workspace {id}"),
+        format!("dispatch workspace {target}"),
     ]);
+}
+
+/// How to ask for a workspace: `3`, or `name:mail`.
+fn target(name: &str) -> String {
+    let numbered = name.parse::<u32>().is_ok();
+    if numbered { name.to_owned() } else { format!("name:{name}") }
 }
 
 /// Go to a window of a program. Returns whether it has one.
@@ -65,10 +72,16 @@ pub fn focus_class(program: &str) -> bool {
 /// Go to the window that a process runs in, such as a shell in a terminal.
 pub fn focus_process(pid: u32) -> bool {
     let list = clients().unwrap_or_default();
-    // Up through its parents until one has a window.
     let parents = std::iter::successors(Some(pid), |pid| parent(*pid));
-    let mut windows = parents.filter_map(|pid| list.iter().find(|c| c.pid == pid as i64));
-    windows.next().is_some_and(|c| focus_window(&c.address))
+    window_of(parents, &list).is_some_and(|c| focus_window(&c.address))
+}
+
+/// The window of the first of these processes that has any. A process with
+/// several does not tell which of them it is.
+fn window_of(pids: impl Iterator<Item = u32>, list: &[Client]) -> Option<&Client> {
+    let windows = |pid: u32| list.iter().filter(move |c| c.pid == pid as i64);
+    let mut windows = pids.map(windows).find(|w| w.clone().next().is_some())?;
+    windows.next().filter(|_| windows.next().is_none())
 }
 
 fn clients() -> Result<Vec<Client>> {
@@ -119,8 +132,9 @@ pub fn start(tx: Tx) {
 }
 
 /// Events after which workspaces, monitors or layouts may differ.
-const RELEVANT: [&str; 15] = [
+const RELEVANT: [&str; 16] = [
     "urgent",
+    "activespecial",
     "workspace",
     "createworkspace",
     "destroyworkspace",
@@ -213,7 +227,6 @@ fn query(seen: &mut Seen) -> Result<Hypr> {
 
 #[derive(Deserialize)]
 struct RawWorkspace {
-    id: i64,
     name: String,
     monitor: Option<String>,
 }
@@ -241,9 +254,12 @@ struct Client {
     fullscreen: i32,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default, PartialEq)]
 struct Active {
-    id: i64,
+    /// The only thing that every workspace has. Scratchpads and named ones have
+    /// no id since Hyprland 0.57.
+    #[serde(default)]
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -252,6 +268,9 @@ struct RawMonitor {
     name: String,
     focused: bool,
     active_workspace: Active,
+    /// The scratchpad on top of it. Its name is empty if there is none.
+    #[serde(default)]
+    special_workspace: Active,
 }
 
 #[derive(Deserialize)]
@@ -268,10 +287,13 @@ struct Devices {
     keyboards: Vec<Keyboard>,
 }
 
+/// Scratchpads are called `special:magic`.
+const SPECIAL: &str = "special:";
+
 /// The apps on a workspace, each once.
-fn apps(clients: &[Client], workspace: i64) -> Vec<String> {
+fn apps(clients: &[Client], workspace: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    for client in clients.iter().filter(|c| c.workspace.id == workspace) {
+    for client in clients.iter().filter(|c| c.workspace.name == workspace) {
         let name = short(&client.class);
         if !name.is_empty() && !names.contains(&name) {
             names.push(name);
@@ -296,46 +318,50 @@ fn parse(
     let raw: Vec<RawWorkspace> = serde_json::from_str(workspaces).context("workspaces")?;
     let monitors: Vec<RawMonitor> = serde_json::from_str(monitors).context("monitors")?;
     let clients: Vec<Client> = serde_json::from_str(clients).context("clients")?;
-    let covered = |id| clients.iter().any(|c| c.workspace.id == id && c.fullscreen >= 2);
+    let covered =
+        |name: &str| clients.iter().any(|c| c.workspace.name == name && c.fullscreen >= 2);
     let keyboards = serde_json::from_str::<Devices>(devices).context("devices")?.keyboards;
 
     // Whoever looks at a workspace has seen what is on it.
-    let visible = |id| monitors.iter().any(|m| m.active_workspace.id == id);
+    let visible =
+        |w: &Active| monitors.iter().any(|m| m.active_workspace == *w || m.special_workspace == *w);
     // Events leave out the `0x` that addresses start with elsewhere.
     let caller = |address: &String| {
         let same = |c: &&Client| c.address.trim_start_matches("0x") == address;
-        clients.iter().find(same).filter(|c| !visible(c.workspace.id))
+        clients.iter().find(same).filter(|c| !visible(&c.workspace))
     };
     seen.urgent.retain(|address| caller(address).is_some());
-    let urgent = |id| {
-        let callers = seen.urgent.iter().rev().filter_map(caller);
-        callers.filter(|c| c.workspace.id == id).map(|c| short(&c.class)).next()
-    };
-    let urgent: Vec<Option<String>> = raw.iter().map(|w| urgent(w.id)).collect();
+    let callers: Vec<&Client> = seen.urgent.iter().filter_map(caller).collect();
+    let calls = callers.iter().map(|c| Call {
+        window: c.address.clone(),
+        app: short(&c.class),
+        workspace: c.workspace.name.trim_start_matches(SPECIAL).to_owned(),
+    });
+    let calls = calls.collect();
+    let urgent =
+        |name: &str| callers.iter().rfind(|c| c.workspace.name == name).map(|c| short(&c.class));
 
     let monitors = monitors
         .into_iter()
         .map(|m| Monitor {
-            fullscreen: covered(m.active_workspace.id),
+            fullscreen: covered(&m.active_workspace.name),
             name: m.name,
             focused: m.focused,
-            workspace: m.active_workspace.id,
+            workspace: m.active_workspace.name,
         })
         .collect();
-    // Special workspaces have negative ids.
     let mut workspaces: Vec<Workspace> = raw
         .into_iter()
-        .zip(urgent)
-        .filter(|(w, _)| w.id > 0)
-        .map(|(w, urgent)| Workspace {
-            apps: apps(&clients, w.id),
-            urgent,
-            id: w.id,
+        .filter(|w| !w.name.starts_with(SPECIAL))
+        .map(|w| Workspace {
+            apps: apps(&clients, &w.name),
+            urgent: urgent(&w.name),
             name: w.name,
             monitor: w.monitor.unwrap_or_default(),
         })
         .collect();
-    workspaces.sort_by_key(|w| w.id);
+    // By number, then those with a name.
+    workspaces.sort_by_cached_key(|w| (w.name.parse::<u32>().unwrap_or(u32::MAX), w.name.clone()));
 
     let used = keyboards
         .iter()
@@ -346,7 +372,7 @@ fn parse(
         .map(|k| k.layout.split(',').map(|l| l.trim().to_owned()).collect())
         .unwrap_or_default();
     let layout = used.map_or(0, |k| k.active_layout_index).min(layouts.len().saturating_sub(1));
-    Ok(Hypr { workspaces, monitors, layouts, layout })
+    Ok(Hypr { workspaces, monitors, calls, layouts, layout })
 }
 
 #[cfg(test)]
@@ -356,10 +382,13 @@ mod tests {
     const WORKSPACES: &str = r#"[
         {"id":3,"name":"3","monitor":"eDP-1","windows":1},
         {"id":4,"name":"4","monitor":"eDP-1"},
-        {"id":-98,"name":"special:magic","monitor":"eDP-1"},
+        {"name":"special:magic","monitor":"eDP-1"},
+        {"name":"mail","monitor":"eDP-1"},
+        {"id":10,"name":"10","monitor":"eDP-1"},
         {"id":1,"name":"1","monitor":"HDMI-A-1"}]"#;
     const MONITORS: &str = r#"[
-        {"id":1,"name":"eDP-1","focused":true,"activeWorkspace":{"id":3,"name":"3"}},
+        {"id":1,"name":"eDP-1","focused":true,"activeWorkspace":{"id":3,"name":"3"},
+         "specialWorkspace":{"address":"","type":"","name":""}},
         {"id":0,"name":"HDMI-A-1","focused":false,"activeWorkspace":{"id":1,"name":"1"}}]"#;
     const CLIENTS: &str = r#"[
         {"workspace":{"id":3,"name":"3"},"class":"org.pwmt.zathura","fullscreen":2},
@@ -375,7 +404,9 @@ mod tests {
     #[test]
     fn reads_the_state() {
         let h = parse(WORKSPACES, MONITORS, CLIENTS, DEVICES, &mut Seen::default()).unwrap();
-        assert_eq!(h.workspaces.iter().map(|w| w.id).collect::<Vec<_>>(), [1, 3, 4]);
+        let names: Vec<_> = h.workspaces.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(names, ["1", "3", "4", "10", "mail"]);
+        assert_eq!((target("10"), target("mail")), ("10".into(), "name:mail".into()));
         assert_eq!(h.workspaces[1].apps, ["zathura", "kitty"]);
         assert!(h.workspaces[0].apps.is_empty());
         assert_eq!(h.focused().unwrap().name, "eDP-1");
@@ -399,7 +430,7 @@ mod tests {
         let mut seen = Seen::default();
         let urgent = |monitors: &str, seen: &mut Seen| {
             let h = parse(WORKSPACES, monitors, CLIENTS, DEVICES, seen).unwrap();
-            h.workspaces.iter().find(|w| w.id == 4).unwrap().urgent.clone()
+            h.workspaces.iter().find(|w| w.name == "4").unwrap().urgent.clone()
         };
         assert!(digest("urgent>>55d0c0\n", &mut seen));
         assert_eq!(urgent(MONITORS, &mut seen), Some("zen".into()));
@@ -408,8 +439,42 @@ mod tests {
         assert_eq!(urgent(MONITORS, &mut seen), None);
         // Looking at the workspace is enough, and it stays that way.
         digest("urgent>>55d0c0\n", &mut seen);
-        assert_eq!(urgent(&MONITORS.replace("\"id\":3", "\"id\":4"), &mut seen), None);
+        assert_eq!(urgent(&MONITORS.replace("\"name\":\"3\"", "\"name\":\"4\""), &mut seen), None);
         assert_eq!(urgent(MONITORS, &mut seen), None);
+    }
+
+    #[test]
+    fn a_hidden_scratchpad_can_call_too() {
+        let clients =
+            r#"[{"workspace":{"name":"special:magic"},"class":"kitty","address":"0xab"}]"#;
+        let mut seen = Seen::default();
+        digest("urgent>>ab\n", &mut seen);
+        let mut calls = |monitors: &str| {
+            parse(WORKSPACES, monitors, clients, DEVICES, &mut seen).unwrap().calls
+        };
+        let call = Call { window: "0xab".into(), app: "kitty".into(), workspace: "magic".into() };
+        assert_eq!(calls(MONITORS), [call]);
+        // Not once it is open.
+        let open = r#""name":"special:magic"}"#;
+        assert_eq!(calls(&MONITORS.replace(r#""name":""}"#, open)), []);
+        assert!(digest("activespecial>>special:magic,eDP-1\n", &mut Seen::default()));
+    }
+
+    #[test]
+    fn a_process_with_several_windows_is_no_answer() {
+        let client = |pid, address: &str| Client {
+            pid,
+            address: address.into(),
+            focus_history: 0,
+            workspace: Active::default(),
+            class: String::new(),
+            fullscreen: 0,
+        };
+        let list = [client(7, "a"), client(8, "b"), client(8, "c")];
+        let find = |pids: &[u32]| window_of(pids.iter().copied(), &list).map(|c| c.address.clone());
+        assert_eq!(find(&[5, 7, 8]), Some("a".into()));
+        assert_eq!(find(&[5, 8, 7]), None);
+        assert_eq!(find(&[5]), None);
     }
 
     #[test]

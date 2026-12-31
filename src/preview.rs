@@ -19,12 +19,15 @@ use crate::{
     views,
 };
 
-pub const SAMPLES: [&str; 42] = [
+pub const SAMPLES: [&str; 45] = [
     "bar",
     "ws",
     "ws-many",
     "ws-call",
+    "ws-calls",
+    "ws-names",
     "call",
+    "calls",
     "timer-on",
     "bar-quiet",
     "bar-long",
@@ -82,7 +85,6 @@ fn entry(title: &str, detail: &str) -> Entry {
 fn model() -> Model {
     let mut m = Model::new(date(2026, 12, 31).at(18, 42, 7, 0), 1_000_000);
     let workspace = |id: i64, monitor: &str, apps: &[&str]| Workspace {
-        id,
         name: id.to_string(),
         monitor: monitor.into(),
         apps: apps.iter().map(|a| a.to_string()).collect(),
@@ -96,9 +98,20 @@ fn model() -> Model {
             workspace(5, "eDP-1", &["zathura"]),
         ],
         monitors: vec![
-            Monitor { name: "eDP-1".into(), focused: true, workspace: 2, fullscreen: false },
-            Monitor { name: "HDMI-A-1".into(), focused: false, workspace: 1, fullscreen: false },
+            Monitor {
+                name: "eDP-1".into(),
+                focused: true,
+                workspace: "2".into(),
+                fullscreen: false,
+            },
+            Monitor {
+                name: "HDMI-A-1".into(),
+                focused: false,
+                workspace: "1".into(),
+                fullscreen: false,
+            },
         ],
+        calls: Vec::new(),
         layouts: vec!["us".into(), "bg".into()],
         layout: 0,
     };
@@ -160,7 +173,7 @@ fn launcher(mode: Mode, query: &str) -> Launcher {
     l
 }
 
-fn sample(name: &str) -> Result<(Model, Ui)> {
+pub fn sample(name: &str) -> Result<(Model, Ui)> {
     let mut m = model();
     let mut ui = Ui::new(launcher(Mode::Apps, ""));
     ui.monitor = "eDP-1".into();
@@ -172,14 +185,30 @@ fn sample(name: &str) -> Result<(Model, Ui)> {
             ui.command(Command::Peek, &m, now);
             ui.volume_changed(now);
         }
-        "ws" | "ws-many" | "ws-call" => {
+        "ws" | "ws-many" | "ws-call" | "ws-calls" | "ws-names" => {
+            if name == "ws-calls" || name == "ws-names" {
+                m.battery.as_mut().unwrap().percent = 14;
+                let shown = if name == "ws-calls" { ["2", "3"] } else { ["mail 2", "mail 3"] };
+                m.hypr.monitors.iter_mut().zip(shown).for_each(|(m, w)| m.workspace = w.into());
+                m.hypr.workspaces = (1..=10)
+                    .map(|id| Workspace {
+                        name: if name == "ws-calls" {
+                            id.to_string()
+                        } else {
+                            format!("mail {id}")
+                        },
+                        monitor: "eDP-1".into(),
+                        apps: vec!["google-chrome".into(), "kitty".into()],
+                        urgent: (id > 6).then(|| "google-chrome".into()),
+                    })
+                    .collect();
+            }
             if name == "ws-call" {
                 m.hypr.workspaces[3].urgent = Some("discord".into());
                 m.battery.as_mut().unwrap().percent = 14;
             }
             if name == "ws-many" {
                 m.hypr.workspaces.extend((6..=10).map(|id| Workspace {
-                    id,
                     name: id.to_string(),
                     monitor: "eDP-1".into(),
                     apps: vec!["some-long-app-name".into()],
@@ -242,7 +271,12 @@ fn sample(name: &str) -> Result<(Model, Ui)> {
             m.timer = Some(Timer::Paused(2232));
             flash(&m, Flash::Timer);
         }
-        "call" => flash(&m, Flash::Urgent { app: "discord".into(), workspace: "5".into() }),
+        "call" => {
+            flash(&m, Flash::Urgent { app: "discord".into(), workspace: "5".into(), more: 0 });
+        }
+        "calls" => {
+            flash(&m, Flash::Urgent { app: "zen".into(), workspace: "magic".into(), more: 2 });
+        }
         "time" => {
             m.timer = Some(Timer::Running(m.unix + 5077));
             ui.command(Command::Panel(Some(Slide::Time)), &m, now);

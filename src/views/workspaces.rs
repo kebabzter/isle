@@ -12,22 +12,32 @@ const GAP: f32 = 2.0;
 pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
     let mut s = Scene { rows: 1.0, pad_y: 3, ..Scene::default() };
     let list = &model.hypr.workspaces;
-    let monitor = |w: &Workspace| model.hypr.monitors.iter().find(|m| m.workspace == w.id);
-    let full: usize = list.iter().map(|w| cells(&label(w, true)) + 1).sum();
+    let monitor = |w: &Workspace| model.hypr.monitors.iter().find(|m| m.workspace == w.name);
     let time = model.now.strftime("%H:%M").to_string();
     // The battery only matters here once it runs low.
     let battery = model.battery.as_ref().filter(|b| !b.plugged && b.percent <= 20);
     let charge = battery.map(|b| format!("{}%", b.percent));
     let status = cells(&time) + charge.as_ref().map_or(0, |c| cells(c) + 5) + GAP as usize;
-    // Without room for them, only the visible workspaces keep their app names.
-    let roomy = full + status <= bar::MAX as usize - 2;
+    // Without room for all of them, the app names go one group after the other:
+    // hidden workspaces, those that call, which keep their colour, and the rest.
+    // Long names of the workspaces themselves are cut last.
+    let named = |w: &Workspace, tight: usize| match tight {
+        0 => true,
+        1 => monitor(w).is_some() || w.urgent.is_some(),
+        2 => monitor(w).is_some(),
+        _ => false,
+    };
+    let wide =
+        |tight| list.iter().map(|w| cells(&label(w, named(w, tight), tight)) + 1).sum::<usize>();
+    let room = (bar::MAX as usize - 2).saturating_sub(status);
+    let tight = (0..4).find(|tight| wide(*tight) <= room).unwrap_or(4);
 
     // The padding of the names reaches into the margin of the box.
     let mut col = -1.0;
     for w in list {
         let here = monitor(w);
-        let text = label(w, roomy || here.is_some() || w.urgent.is_some());
-        s.click(col, 0.0, cells(&text) as f32, Action::Workspace(w.id));
+        let text = label(w, named(w, tight), tight);
+        s.click(col, 0.0, cells(&text) as f32, Action::Workspace(w.name.clone()));
         col = match here {
             Some(m) if m.name == ui.monitor => s.inverse(col, 0.0, text, t.base, t.bright),
             // Visible on another monitor.
@@ -52,13 +62,14 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
     s
 }
 
-fn label(w: &Workspace, apps: bool) -> String {
+fn label(w: &Workspace, apps: bool, tight: usize) -> String {
+    let name = fit(&w.name, if tight < 4 { 12 } else { 4 });
     match (&w.urgent, w.apps.as_slice()) {
+        _ if !apps => format!(" {name} "),
         // Name the app that calls, not the first one.
-        (Some(app), _) => format!(" {} {} ", w.name, fit(app, 12)),
-        (_, []) => format!(" {} ", w.name),
-        _ if !apps => format!(" {} ", w.name),
-        (_, [one]) => format!(" {} {} ", w.name, fit(one, 12)),
-        (_, [first, rest @ ..]) => format!(" {} {} +{} ", w.name, fit(first, 12), rest.len()),
+        (Some(app), _) => format!(" {name} {} ", fit(app, 12)),
+        (_, []) => format!(" {name} "),
+        (_, [one]) => format!(" {name} {} ", fit(one, 12)),
+        (_, [first, rest @ ..]) => format!(" {name} {} +{} ", fit(first, 12), rest.len()),
     }
 }

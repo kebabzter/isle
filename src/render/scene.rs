@@ -685,6 +685,10 @@ impl Paint<'_> {
         } else {
             grid_start.max(self.radius as i32)
         };
+        // In a small box with large corners, the title goes in the middle rather
+        // than missing.
+        let title: usize = self.scene.title.iter().map(|(text, _)| cells(text) + 2).sum();
+        let lead = lead.min((line.w - title as i32 * cell.w).max(0) / 2);
         let end = line.x + line.w - lead;
         let mut label = |canvas: &mut Canvas, x: i32, text: &str, color: Rgb| {
             let w = (cells(text) as i32 + 2) * cell.w;

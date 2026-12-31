@@ -425,7 +425,7 @@ impl App {
             event => {
                 self.model.instant = now;
                 let hypr = matches!(event, Event::Hypr(_));
-                let active = |m: &Model| m.hypr.focused().map(|m| m.workspace);
+                let active = |m: &Model| m.hypr.focused().map(|m| m.workspace.clone());
                 let track = |m: &Model| m.player.as_ref().map(|p| p.id.clone());
                 let (before, played) = (active(&self.model), track(&self.model));
                 if let Some(flash) = self.model.apply(event) {
@@ -851,9 +851,15 @@ impl App {
             }
             Action::ToggleTimer => {
                 self.toggle_timer(now);
-                self.ui.show_flash(Flash::Timer, &self.model, now);
+                if self.model.timer_left().is_some() {
+                    self.ui.show_flash(Flash::Timer, &self.model, now);
+                }
             }
             Action::TimerStep(minutes) => {
+                if self.model.timer == Some(Timer::Done) {
+                    // Make room for the next one, whose length this is about.
+                    self.change_timer(|_| None, now);
+                }
                 if self.model.timer_left().is_none() {
                     return self.ui.step_minutes(*minutes);
                 }
@@ -1030,7 +1036,7 @@ impl App {
             return;
         }
         match button {
-            RIGHT_BUTTON => self.ui.close(now),
+            RIGHT_BUTTON => self.ui.dismiss(now),
             MIDDLE_BUTTON => {
                 if self.scene.scroll_at(cell, centre, top, at) == Some(Target::Volume) {
                     self.act(Action::ToggleMute);
@@ -1132,8 +1138,9 @@ impl App {
             }
             Target::Timer => {
                 let minutes = -gesture.rows(down, now);
-                if minutes != 0 {
-                    self.act(Action::TimerStep(minutes));
+                // One by one, as larger steps go to round numbers.
+                for _ in 0..minutes.abs() {
+                    self.act(Action::TimerStep(minutes.signum()));
                 }
             }
             Target::Slides => {

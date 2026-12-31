@@ -85,9 +85,9 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
             let (icon, color) = if paused { ("󰏤", t.dim) } else { ("󰔛", t.bright) };
             line(&mut s, icon, &clock(model.timer_left().unwrap_or(0)), color, t);
         }
-        Flash::Urgent { app, workspace } => {
+        Flash::Urgent { app, workspace, more } => {
             title(&format!("workspace {}", fit(workspace, 12)), t.clay);
-            line(&mut s, "󰂞", &fit(app, 24), t.clay, t);
+            line(&mut s, "󰂞", &format!("{}{}", fit(app, 24), others(*more)), t.clay, t);
         }
         Flash::TimerDone => {
             title("timer", t.clay);
@@ -100,8 +100,14 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
             line(&mut s, "󰅖", &fit(why, 60), t.red, t);
         }
     }
-    s.cols = s.cols.max(MIN);
+    // The frame needs a cell on either side of the title.
+    let title: usize = s.title.iter().map(|(text, _)| cells(text) + 2).sum();
+    s.cols = s.cols.max(MIN).max(title as u16);
     s
+}
+
+fn others(more: usize) -> String {
+    if more == 0 { String::new() } else { format!(" +{more}") }
 }
 
 /// The same in a few words, for the frame of the panel or the launcher.
@@ -130,7 +136,9 @@ pub fn echo(flash: &Flash, model: &Model, t: &Theme) -> (String, Rgb) {
             let left = clock(model.timer_left().unwrap_or(0));
             (format!("{} {left}", if paused { "paused" } else { "timer" }), t.bright)
         }
-        Flash::Urgent { app, workspace } => (format!("{app} on {workspace}"), t.clay),
+        Flash::Urgent { app, workspace, more } => {
+            (format!("{app}{} on {workspace}", others(*more)), t.clay)
+        }
         // Warnings wait until they can be shown in full.
         Flash::BatteryLow(_) | Flash::TimerDone | Flash::Failed(_) => (String::new(), t.red),
     };

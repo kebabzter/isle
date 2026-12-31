@@ -269,16 +269,17 @@ fn time(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
         let x = CALENDAR + (at % 7) as f32 * 3.0;
         let y = 1.0 + (at / 7) as f32;
         let text = format!("{:>2}", day.day());
+        let outside = day.first_of_month() != month;
+        if outside {
+            let way = if day < month { -1 } else { 1 };
+            s.click(x - 0.5, y, 3.0, Action::TurnMonth(way));
+        }
         if day == today {
             s.inverse(x, y, text, t.base, t.plum);
             continue;
         }
         let color = match day {
-            _ if day.first_of_month() != month => {
-                let way = if day < month { -1 } else { 1 };
-                s.click(x - 0.5, y, 3.0, Action::TurnMonth(way));
-                t.dim.mix(t.base, 0.5)
-            }
+            _ if outside => t.dim.mix(t.base, 0.5),
             _ if day < today => t.dim,
             _ => t.text,
         };
@@ -386,6 +387,26 @@ mod tests {
         ] {
             assert_eq!(weeks(month), count, "{month}");
         }
+    }
+
+    #[test]
+    fn today_leads_back_from_the_next_month() {
+        let (model, mut ui) = crate::preview::sample("time").unwrap();
+        ui.turn_month(1);
+        let mut s = Scene::default();
+        time(&mut s, &ui, &model, &Theme::default());
+        // The first week of January 2027: 28 29 30 31 1 2 3.
+        let click = |at: usize| {
+            let col = CALENDAR + at as f32 * 3.0;
+            let hit =
+                s.hits.iter().find(|h| h.click.is_some() && h.row == 1.0 && h.col == col - 0.5);
+            hit.and_then(|h| h.click.clone())
+        };
+        assert_eq!(
+            [click(2), click(3)],
+            [Some(Action::TurnMonth(-1)), Some(Action::TurnMonth(-1))]
+        );
+        assert_eq!(click(4), None);
     }
 
     #[test]

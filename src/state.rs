@@ -15,7 +15,8 @@ use crate::{
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    Workspace(i64),
+    /// Go to the workspace of this name.
+    Workspace(String),
     Show(Slide),
     /// The volume slider. Pressing it sets the volume, dragging changes it.
     VolumeSlider,
@@ -51,7 +52,7 @@ pub enum Action {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Workspace {
-    pub id: i64,
+    /// What identifies it. Only numbered ones have an id as well.
     pub name: String,
     pub monitor: String,
     /// Short names of the apps on it, each once.
@@ -64,14 +65,26 @@ pub struct Workspace {
 pub struct Monitor {
     pub name: String,
     pub focused: bool,
-    pub workspace: i64,
+    pub workspace: String,
     pub fullscreen: bool,
+}
+
+/// A window out of sight that wants attention.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Call {
+    /// Its address.
+    pub window: String,
+    pub app: String,
+    /// The name of the workspace or scratchpad it is on.
+    pub workspace: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hypr {
     pub workspaces: Vec<Workspace>,
     pub monitors: Vec<Monitor>,
+    /// The latest is last.
+    pub calls: Vec<Call>,
     /// Short layout names, such as `us` and `bg`.
     pub layouts: Vec<String>,
     pub layout: usize,
@@ -247,6 +260,8 @@ pub enum Flash {
     Urgent {
         app: String,
         workspace: String,
+        /// How many others began at the same moment.
+        more: usize,
     },
     /// Something could not be started.
     Failed(String),
@@ -490,12 +505,10 @@ impl Model {
                 if self.dnd == Some(true) {
                     return None;
                 }
-                let known = |w: &Workspace| {
-                    old.workspaces.iter().any(|o| o.id == w.id && o.urgent == w.urgent)
-                };
-                let calling = |w: &&Workspace| w.urgent.is_some() && !known(w);
-                let w = self.hypr.workspaces.iter().find(calling)?;
-                Some(Flash::Urgent { app: w.urgent.clone()?, workspace: w.name.clone() })
+                let known = |c: &Call| old.calls.iter().any(|o| o.window == c.window);
+                let mut fresh = self.hypr.calls.iter().rev().filter(|c| !known(c));
+                let Call { app, workspace, .. } = fresh.next()?.clone();
+                Some(Flash::Urgent { app, workspace, more: fresh.count() })
             }
             Event::Audio(new) => {
                 let new = new.map(|a| self.reconcile(a));
@@ -898,7 +911,7 @@ impl Ui {
             }
             Command::Peek => {
                 if self.page == View::Bar {
-                    return self.close(now);
+                    return self.dismiss(now);
                 }
                 self.open(View::Bar, monitor);
                 self.hide_at = Some(now + PEEK);
@@ -967,6 +980,12 @@ impl Ui {
         self.clear();
         self.page = View::Hidden;
         self.closed = Some(now);
+    }
+
+    /// Close because someone asked for it. A warning on show has been seen then.
+    pub fn dismiss(&mut self, now: Instant) {
+        self.flash = None;
+        self.close(now);
     }
 
     /// Put away everything that is on show.
@@ -1127,7 +1146,7 @@ mod tests {
         let monitor = |name: &str, focused, fullscreen| Monitor {
             name: name.into(),
             focused,
-            workspace: 1,
+            workspace: "1".into(),
             fullscreen,
         };
         m.hypr.monitors = vec![monitor("a", true, fullscreen), monitor("b", false, false)];
@@ -1541,22 +1560,46 @@ mod tests {
     #[test]
     fn attention_is_called_for_once() {
         let mut m = model(false);
-        let hypr = |urgent: Option<&str>| {
-            let mut h = model(false).hypr;
-            let urgent = urgent.map(str::to_owned);
-            h.workspaces =
-                vec![Workspace { id: 3, name: "3".into(), urgent, ..Default::default() }];
-            Event::Hypr(h)
+        let hypr = |calls: &[&str]| {
+            let call = |app: &&str| Call {
+                window: format!("0x{app}"),
+                app: app.to_string(),
+                workspace: "3".into(),
+            };
+            Event::Hypr(Hypr { calls: calls.iter().map(call).collect(), ..model(false).hypr })
         };
-        let call = |app: &str| Some(Flash::Urgent { app: app.into(), workspace: "3".into() });
-        assert_eq!(m.apply(hypr(None)), None);
-        assert_eq!(m.apply(hypr(Some("zen"))), call("zen"));
-        assert_eq!(m.apply(hypr(Some("zen"))), None);
-        assert_eq!(m.apply(hypr(Some("kitty"))), call("kitty"));
-        assert_eq!(m.apply(hypr(None)), None);
+        let call =
+            |app: &str, more| Some(Flash::Urgent { app: app.into(), workspace: "3".into(), more });
+        assert_eq!(m.apply(hypr(&[])), None);
+        assert_eq!(m.apply(hypr(&["zen"])), call("zen", 0));
+        assert_eq!(m.apply(hypr(&["zen"])), None);
+        assert_eq!(m.apply(hypr(&["zen", "kitty"])), call("kitty", 0));
+        // One that is still there is not news when the other goes.
+        assert_eq!(m.apply(hypr(&["zen"])), None);
+        assert_eq!(m.apply(hypr(&["zen", "kitty", "mpv"])), call("mpv", 1));
+        assert_eq!(m.apply(hypr(&[])), None);
         m.dnd = Some(true);
-        assert_eq!(m.apply(hypr(Some("zen"))), None);
-        assert!(m.hypr.workspaces[0].urgent.is_some());
+        assert_eq!(m.apply(hypr(&["zen"])), None);
+        m.dnd = Some(false);
+        assert_eq!(m.apply(hypr(&["zen"])), None);
+    }
+
+    #[test]
+    fn a_dismissed_warning_stays_away() {
+        let (mut ui, t) = ui();
+        let m = model(false);
+        ui.command(Command::Peek, &m, t);
+        let warning = Flash::Failed("x".into());
+        ui.show_flash(warning.clone(), &m, t);
+        assert_eq!(ui.view(), View::Flash);
+        ui.dismiss(t + MS(500));
+        ui.tick(&m, t + MS(500));
+        assert_eq!(ui.view(), View::Hidden);
+        // Unlike one that something else got in front of.
+        ui.show_flash(warning.clone(), &m, t + MS(600));
+        ui.close(t + MS(700));
+        ui.tick(&m, t + MS(700));
+        assert_eq!(ui.flash(), Some(&warning));
     }
 
     #[test]

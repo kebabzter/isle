@@ -130,7 +130,8 @@ impl Controls {
     /// Go to the tmux session of a project.
     pub fn enter_project(&self, dir: PathBuf) {
         self.attempt(move |config| {
-            launch::enter_project(&dir, &config.terminal, hyprland::focus_process)
+            let focus = hyprland::focus_process;
+            launch::enter_project(&dir, &config.project_dirs, &config.terminal, focus)
         });
     }
 
@@ -147,12 +148,16 @@ impl Controls {
         let tx = self.tx.clone();
         self.attempt(move |config| {
             let script = &config.timer;
-            if !script.to_str().is_some_and(launch::in_path) {
-                let _ = tx.send(Event::Timer(None));
-                bail!("{} is not installed", script.display());
-            }
-            timer::begin(script, end).inspect_err(|_| {
-                let _ = tx.send(Event::Timer(None));
+            let start = || {
+                if !script.to_str().is_some_and(launch::in_path) {
+                    bail!("{} is not installed", script.display());
+                }
+                timer::begin(script, end)
+            };
+            start().inspect_err(|_| {
+                // Back to what is really there. One that is over is old news.
+                let timer = timer::current().filter(|timer| *timer != Timer::Done);
+                let _ = tx.send(Event::Timer(timer));
             })
         });
     }
@@ -181,7 +186,7 @@ impl Controls {
             let _ = self.bus.send(call);
         };
         match action {
-            Action::Workspace(id) => hyprland::focus_workspace(*id),
+            Action::Workspace(name) => hyprland::focus_workspace(name),
             Action::CycleLayout => hyprland::set_layout(None),
             Action::Layout(at) => hyprland::set_layout(Some(*at)),
             Action::Mute(on) => self.audio.send(audio::Command::Mute(*on)),
