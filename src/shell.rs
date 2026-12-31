@@ -83,6 +83,11 @@ const WAKE: f64 = 4.0;
 /// unless the pointer moved in between.
 const SURPRISE: Duration = Duration::from_millis(300);
 
+/// Room for the largest view.
+pub fn size(cell: Cell) -> (i32, i32) {
+    (cell.w * 96 + 60, cell.h * 13 + 80)
+}
+
 /// The small box the island grows out of and shrinks back into.
 pub fn closed_frame(cell: Cell) -> Frame {
     Frame { w: cell.w * 16, h: cell.h + 8, inset: 4 }
@@ -421,16 +426,17 @@ impl App {
             Event::Command(Command::Clear) => self.act(Action::ClearNotes),
             Event::Command(Command::ToggleDnd) => self.act(Action::ToggleDnd),
             Event::Command(Command::Dismiss) => {
-                if let Some(id) = self.ui.note() {
+                if let Some(id) = self.ui.target_note() {
                     self.act(Action::DismissNote(id));
                 }
             }
-            Event::Command(Command::Open) if self.ui.note().is_some() => {
-                self.act(Action::OpenNote(self.ui.note().unwrap_or_default()));
+            Event::Command(Command::Open) if self.ui.target_note().is_some() => {
+                self.act(Action::OpenNote(self.ui.target_note().unwrap_or_default()));
             }
             Event::Note(note) => self.note_came(note, now),
             Event::NoteGone(id) => {
                 self.take_note(id, now);
+                self.rest_on_inbox(now);
             }
             Event::Failed(why) => self.fail(why, now),
             Event::Command(command) => {
@@ -446,6 +452,7 @@ impl App {
             event => {
                 self.model.instant = now;
                 let hypr = matches!(event, Event::Hypr(_));
+                let news = matches!(event, Event::Player(_) | Event::Timer(_));
                 let active = |m: &Model| m.hypr.focused().map(|m| m.workspace.clone());
                 let track = |m: &Model| m.player.as_ref().map(|p| p.id.clone());
                 let (before, played) = (active(&self.model), track(&self.model));
@@ -457,6 +464,9 @@ impl App {
                     // The song ended below the pointer. The next one has not
                     // asked for this position.
                     (self.drag, self.model.seeking) = (None, None);
+                }
+                if news {
+                    self.drop_told(now);
                 }
                 if hypr {
                     if active(&self.model) != before {
@@ -474,8 +484,7 @@ impl App {
         self.touch_clock(now);
         note.at = self.model.unix;
         let quiet = self.model.dnd == Some(true) && !note.is_critical();
-        let timer = self.config.timer.file_name().unwrap_or_default().to_string_lossy();
-        let told = self.model.is_told(&note, &timer, &self.config.players);
+        let told = self.is_told(&note);
         let id = note.id;
         if told || (note.transient && quiet) {
             self.take_note(id, now);
@@ -488,10 +497,28 @@ impl App {
         if !quiet {
             self.ui.show_note(id, &self.model, now);
         }
+        self.rest_on_inbox(now);
+    }
+
+    /// The list below the pointer may have moved.
+    fn rest_on_inbox(&mut self, now: Instant) {
         if self.shown == View::Panel && self.slide == Slide::Inbox {
-            // The list below the pointer has moved.
             self.moved_at = now;
             self.rest_pointer();
+        }
+    }
+
+    fn is_told(&self, note: &Note) -> bool {
+        let timer = self.config.timer.file_name().unwrap_or_default().to_string_lossy();
+        self.model.is_told(note, &timer, &self.config.players)
+    }
+
+    /// An app can be faster than the news that the island gets about it.
+    fn drop_told(&mut self, now: Instant) {
+        let told = self.model.notes.iter().filter(|n| self.is_told(n)).map(|n| n.id);
+        for id in told.collect::<Vec<_>>() {
+            self.take_note(id, now);
+            self.controls.close_note(id, Reason::Expired);
         }
     }
 
@@ -686,10 +713,10 @@ impl App {
         if slide == self.slide {
             return;
         }
-        if self.slide == Slide::Inbox {
-            self.model.notes.iter_mut().for_each(|n| n.seen = true);
-        }
         if self.shown == View::Panel && self.scene.dots.is_some() {
+            if self.slide == Slide::Inbox {
+                self.model.notes.iter_mut().for_each(|n| n.seen = true);
+            }
             let forward = slide as u8 > self.slide as u8;
             let distance = 5.0 * self.fonts.cell().w as f32;
             self.motion.push(if forward { distance } else { -distance }, now);
@@ -830,10 +857,8 @@ impl App {
         self.dirty = true;
     }
 
-    /// Room for the largest view.
     fn size(&self) -> (i32, i32) {
-        let cell = self.fonts.cell();
-        (cell.w * 96 + 60, cell.h * 13 + 80)
+        size(self.fonts.cell())
     }
 
     /// Keyboard focus and the scrim follow the launcher and the panel.

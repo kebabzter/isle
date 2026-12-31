@@ -15,7 +15,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail};
@@ -31,6 +31,7 @@ use zbus::{
 
 use super::{Tx, dnd, hyprland, watch};
 use crate::{
+    launch,
     notes::{self, Note, Urgency},
     state::{Command, Event, Slide},
 };
@@ -56,11 +57,21 @@ struct Shared {
     file: PathBuf,
     /// The bus while the island is on it.
     bus: Mutex<Option<Connection>>,
+    calls: mpsc::Sender<Call>,
 }
 
 impl Shared {
     fn ids(&self) -> MutexGuard<'_, Ids> {
         self.ids.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Take a notification off the list. Returns whether it was there.
+    fn close(&self, id: u32) -> bool {
+        let open = self.ids().close(id);
+        if open {
+            let _ = self.calls.send(Call::Count);
+        }
+        open
     }
 
     fn set_dnd(&self, on: bool) {
@@ -88,6 +99,12 @@ struct Ids {
 }
 
 impl Ids {
+    /// Apps go on using numbers from before a restart. So count from the time,
+    /// which is always further than any earlier run got.
+    fn starting_at(unix: i64) -> Ids {
+        Ids { last: (unix & 0x3FFF_FFFF) as u32, ..Ids::default() }
+    }
+
     /// The number for a new notification, or for one that replaces another.
     fn take(&mut self, replaces: u32, app: &str, tag: Option<String>) -> u32 {
         let tag = tag.map(|tag| (app.to_owned(), tag));
@@ -210,10 +227,14 @@ impl Service {
             [&hints.x_canonical_private_synchronous, &hints.synchronous, &hints.x_dunst_stack_tag];
         let tag = tags.into_iter().find_map(Loose::text);
 
-        let pids = match header.sender() {
+        let mut pids = match header.sender() {
             Some(sender) => self.processes(BusName::from(sender.clone())).await,
             None => Vec::new(),
         };
+        let pane = launch::pane_of(&pids).map(|(pane, client)| {
+            pids.extend(hyprland::ancestry(client));
+            pane
+        });
         let window = hyprland::window_of_app(&pids, &[&entry, &app]);
 
         let (mut keys, mut offers) = (actions.into_iter(), Vec::new());
@@ -222,6 +243,7 @@ impl Service {
         }
         let default = offers.iter().any(|(key, _)| key == "default");
         offers.retain(|(key, label)| key != "default" && !label.is_empty());
+        offers.truncate(notes::OFFERS);
 
         let (mut title, mut body) = (notes::line(&title), notes::body(&body));
         if title.is_empty() {
@@ -230,6 +252,7 @@ impl Service {
             body = body.split_once('\n').map(|(_, rest)| rest.to_owned()).unwrap_or_default();
         }
         let id = self.shared.ids().take(replaces, &app, tag);
+        let _ = self.shared.calls.send(Call::Count);
         let note = Note {
             id,
             title,
@@ -247,6 +270,7 @@ impl Service {
             entry,
             app,
             pids,
+            pane,
             window,
             at: 0,
             seen: false,
@@ -256,7 +280,7 @@ impl Service {
     }
 
     async fn close_notification(&self, id: u32, #[zbus(signal_emitter)] out: SignalEmitter<'_>) {
-        if self.shared.ids().close(id) {
+        if self.shared.close(id) {
             let _ = self.shared.tx.send(Event::NoteGone(id));
             let _ = Self::notification_closed(&out, id, Reason::Closed as u32).await;
         }
@@ -291,16 +315,14 @@ impl Swaync {
         self.0.dnd.load(Ordering::Relaxed)
     }
 
-    async fn set_dnd(&self, on: bool, #[zbus(signal_emitter)] out: SignalEmitter<'_>) {
+    fn set_dnd(&self, on: bool) {
         self.0.set_dnd(on);
-        let (count, dnd, ..) = self.state();
-        let _ = Self::subscribe(&out, count, dnd, false).await;
-        let _ = Self::subscribe_v2(&out, count, dnd, false, false).await;
+        let _ = self.0.calls.send(Call::Count);
     }
 
-    async fn toggle_dnd(&self, #[zbus(signal_emitter)] out: SignalEmitter<'_>) -> bool {
+    fn toggle_dnd(&self) -> bool {
         let on = !self.get_dnd();
-        self.set_dnd(on, out).await;
+        self.set_dnd(on);
         on
     }
 
@@ -308,9 +330,10 @@ impl Swaync {
         self.state().0
     }
 
-    fn get_subscribe_data(&self) -> (bool, bool, u32, bool) {
-        let (count, dnd, ..) = self.state();
-        (dnd, false, count, false)
+    /// One value with four parts.
+    fn get_subscribe_data(&self) -> ((bool, bool, u32, bool),) {
+        let (count, dnd) = self.state();
+        ((dnd, false, count, false),)
     }
 
     fn get_visibility(&self) -> bool {
@@ -349,44 +372,71 @@ impl Swaync {
     }
 }
 
+/// News for the bus.
 enum Call {
-    Close(u32, Reason),
-    Open(Box<Note>, Option<String>),
+    Closed(u32, Reason),
+    Invoked(u32, String),
+    /// Do Not Disturb or the number of notifications changed.
+    Count,
 }
 
 /// For the island to tell apps what became of their notifications.
-pub struct Handle(mpsc::Sender<Call>);
+pub struct Handle(Arc<Shared>);
 
 impl Handle {
+    /// The number is free at once, so a later answer cannot close a newer one.
     pub fn close(&self, id: u32, reason: Reason) {
-        let _ = self.0.send(Call::Close(id, reason));
+        if self.0.close(id) {
+            let _ = self.0.calls.send(Call::Closed(id, reason));
+        }
     }
 
     pub fn open(&self, note: Note, key: Option<String>) {
-        let _ = self.0.send(Call::Open(Box::new(note), key));
+        if let Some(key) = &key {
+            hyprland::expect_window();
+            let _ = self.0.calls.send(Call::Invoked(note.id, key.clone()));
+        }
+        if !note.resident {
+            self.close(note.id, Reason::Dismissed);
+        }
+        // There is no field for a reply here, so that needs the app too.
+        if key.is_none_or(|key| key == "default" || key.to_lowercase().contains("reply")) {
+            thread::spawn(move || go_to(&note));
+        }
+    }
+}
+
+/// Go to where a notification came from.
+fn go_to(note: &Note) {
+    let in_tmux = |pane: &String| launch::enter_pane(pane, hyprland::focus_process);
+    if !note.pane.as_ref().is_some_and(|pane| in_tmux(pane).unwrap_or(false)) {
+        hyprland::follow_app(&note.pids, note.window.as_deref(), &[&note.entry, &note.app]);
     }
 }
 
 /// Offer the service. `file` is where Do Not Disturb is remembered.
 pub fn start(tx: Tx, file: PathBuf) -> Result<Handle> {
+    let (calls, inbox) = mpsc::channel();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let shared = Arc::new(Shared {
         tx,
-        ids: Mutex::default(),
+        ids: Mutex::new(Ids::starting_at(now.as_secs() as i64)),
+        calls,
         dnd: AtomicBool::new(file.exists()),
         file,
         bus: Mutex::default(),
     });
     let ours = shared.clone();
     watch("notifications", move || serve(&ours));
-    let (calls, inbox) = mpsc::channel();
+    let ours = shared.clone();
     thread::Builder::new().name("notes".into()).spawn(move || {
         for call in inbox {
-            if let Err(e) = answer(&shared, call) {
+            if let Err(e) = tell(&ours, call) {
                 eprintln!("isle: notifications: {e:#}");
             }
         }
     })?;
-    Ok(Handle(calls))
+    Ok(Handle(shared))
 }
 
 fn serve(shared: &Arc<Shared>) -> Result<()> {
@@ -429,29 +479,22 @@ fn serve(shared: &Arc<Shared>) -> Result<()> {
     }
 }
 
-fn answer(shared: &Shared, call: Call) -> Result<()> {
+fn tell(shared: &Shared, call: Call) -> Result<()> {
     let bus = shared.bus.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let bus = bus.context("not on the session bus")?;
-    let closed = |id: u32, reason: Reason| {
-        let body = (id, reason as u32);
-        bus.emit_signal(None::<BusName>, PATH, NAME, "NotificationClosed", &body)
-    };
+    let to = None::<BusName>;
     match call {
-        Call::Close(id, reason) => {
-            if shared.ids().close(id) {
-                closed(id, reason)?;
-            }
+        Call::Closed(id, reason) => {
+            bus.emit_signal(to, PATH, NAME, "NotificationClosed", &(id, reason as u32))?;
         }
-        Call::Open(note, key) => {
-            if let Some(key) = &key {
-                bus.emit_signal(None::<BusName>, PATH, NAME, "ActionInvoked", &(note.id, key))?;
-            }
-            if !note.resident && shared.ids().close(note.id) {
-                closed(note.id, Reason::Dismissed)?;
-            }
-            if key.is_none_or(|key| key == "default") {
-                hyprland::follow_app(&note.pids, note.window.as_deref(), &[&note.entry, &note.app]);
-            }
+        Call::Invoked(id, key) => {
+            bus.emit_signal(to, PATH, NAME, "ActionInvoked", &(id, key))?;
+        }
+        Call::Count => {
+            let (count, dnd) = (shared.ids().open.len() as u32, shared.dnd.load(Ordering::Relaxed));
+            let two = (count, dnd, false, false);
+            bus.emit_signal(to.clone(), dnd::PATH, dnd::NAME, "Subscribe", &(count, dnd, false))?;
+            bus.emit_signal(to, dnd::PATH, dnd::NAME, "SubscribeV2", &two)?;
         }
     }
     Ok(())
@@ -503,5 +546,7 @@ mod tests {
         assert_eq!(ids.take(0, "a", tag()), 4, "its name is free again");
         ids.last = 8;
         assert_eq!(ids.take(0, "a", None), 10, "never one that is taken");
+        let first = |unix| Ids::starting_at(unix).take(0, "a", None);
+        assert!(first(1_798_752_125) > 1000 && first(1_798_752_126) > first(1_798_752_125));
     }
 }

@@ -4,6 +4,8 @@ use std::time::Duration;
 
 /// Older ones make room when more than this many are open.
 pub const MOST: usize = 50;
+/// Things an app may offer to do. More than this is no longer a choice.
+pub const OFFERS: usize = 6;
 /// Characters worth keeping. Nobody reads more than this in a notification.
 const LONGEST: usize = 1000;
 
@@ -40,6 +42,8 @@ pub struct Note {
     pub entry: String,
     /// The process that sent it, and those that started that one.
     pub pids: Vec<u32>,
+    /// The tmux pane it came from.
+    pub pane: Option<String>,
     /// The window it came from, if it has one.
     pub window: Option<String>,
     /// Unix time it came in.
@@ -96,7 +100,9 @@ pub fn name(app: &str) -> String {
 
 /// The plain text of a body. Blank lines and spaces at the ends are left out.
 pub fn body(markup: &str) -> String {
-    let text = clean(&plain(markup));
+    // Tags and entities can be longer than what they stand for.
+    let end = markup.char_indices().nth(8 * LONGEST).map_or(markup.len(), |(at, _)| at);
+    let text = clean(&plain(&markup[..end]));
     let lines = text.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "));
     lines.filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
 }
@@ -126,14 +132,13 @@ fn plain(markup: &str) -> String {
             rest = &rest[len..];
             continue;
         }
-        let tag = rest.strip_prefix('<').and_then(|r| r.split_once('>'));
-        let name = tag.map(|(tag, _)| {
-            let tag = tag.trim_start_matches('/');
-            tag.split([' ', '/', '\n', '\t']).next().unwrap_or_default().to_lowercase()
-        });
+        // Look at the name first, as the end of the tag may be far away.
+        let name = rest[1..].trim_start_matches('/').split(|c: char| !c.is_alphanumeric()).next();
+        let name = name.and_then(|name| TAGS.into_iter().find(|t| t.eq_ignore_ascii_case(name)));
+        let tag = name.and_then(|_| rest[1..].split_once('>'));
         match (tag, name) {
-            (Some((tag, after)), Some(name)) if TAGS.contains(&name.as_str()) => {
-                match name.as_str() {
+            (Some((tag, after)), Some(name)) => {
+                match name {
                     "br" | "p" => out.push('\n'),
                     "img" => out.push_str(&plain(attribute(tag, "alt").unwrap_or_default())),
                     _ => {}
@@ -159,7 +164,8 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 
 /// The character for an entity at the start of a text, and its length there.
 fn entity(text: &str) -> Option<(char, usize)> {
-    let name = text.strip_prefix('&')?.split_once(';')?.0;
+    let rest = text.strip_prefix('&')?;
+    let name = &rest[..rest.bytes().take(10).position(|b| b == b';')?];
     let c = match name {
         "amp" => '&',
         "lt" => '<',
@@ -203,6 +209,10 @@ mod tests {
             ("one<br/>two<img src='x.png' alt='a &lt; b'/>", "one\ntwoa < b"),
             ("tab\tbell\u{7} \u{202E}right\u{202C}", "tab bell right"),
             ("", ""),
+            (
+                "a <B>b</B ><br><span foreground='red'>c</span> <bad> <é> &é; &",
+                "a b\nc <bad> <é> &é; &",
+            ),
             ("Привет <b>мир", "Привет мир"),
         ] {
             assert_eq!(body(markup), text, "{markup:?}");
@@ -213,6 +223,10 @@ mod tests {
         let short = ["Calendar", "notify-send", "App 1.2.3", "v1.2.3", "a..b", ""];
         assert_eq!(names.map(name), short);
         assert_eq!(body(&"x".repeat(1_000_000)).len(), LONGEST);
+        // None of these may take long.
+        for hostile in ["<", "&", "<b", "<a href='", "<é", "&#"] {
+            assert!(body(&(hostile.repeat(300_000) + ">")).chars().count() <= LONGEST);
+        }
     }
 
     #[test]

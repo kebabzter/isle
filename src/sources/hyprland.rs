@@ -4,8 +4,9 @@ use std::{
     net::Shutdown,
     os::unix::net::UnixStream,
     path::PathBuf,
+    sync::Mutex,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -88,10 +89,30 @@ pub fn window_of_app(pids: &[u32], names: &[&str]) -> Option<String> {
 }
 
 fn app_window<'a>(pids: &[u32], names: &[&str], list: &'a [Client]) -> Option<&'a Client> {
-    window_of(pids.iter().copied(), list).or_else(|| {
-        let named = |c: &&Client| names.iter().any(|n| !n.is_empty() && belongs(&c.class, n));
-        list.iter().filter(named).min_by_key(|c| c.focus_history)
-    })
+    let latest = |of: &dyn Fn(&Client) -> bool| {
+        list.iter().filter(|c| of(c)).min_by_key(|c| c.focus_history)
+    };
+    let named = |c: &Client| names.iter().any(|n| !n.is_empty() && belongs(&c.class, n));
+    // The nearest process with a window, as further up there may be the terminal
+    // that the app was started from.
+    pids.iter().find_map(|pid| latest(&|c| c.pid == *pid as i64)).or_else(|| latest(&named))
+}
+
+/// When a window that wants attention should simply get it.
+static EXPECTED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// An app was told to do something. Hyprland does not let it come to the front
+/// by itself, so for a moment take its wish for the user's.
+pub fn expect_window() {
+    *EXPECTED.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(Instant::now() + Duration::from_secs(1));
+}
+
+/// The window that the user is waiting for, if one of these events is about it.
+fn expected(lines: &str) -> Option<String> {
+    let address = lines.lines().rev().find_map(|l| l.strip_prefix("urgent>>"))?;
+    let until = EXPECTED.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+    (Instant::now() < until).then(|| format!("0x{address}"))
 }
 
 /// Go to an app after one of its notifications was opened, unless it came to
@@ -99,16 +120,12 @@ fn app_window<'a>(pids: &[u32], names: &[&str], list: &'a [Client]) -> Option<&'
 pub fn follow_app(pids: &[u32], window: Option<&str>, names: &[&str]) {
     thread::sleep(Duration::from_millis(250));
     let list = clients().unwrap_or_default();
-    let ours = |c: &Client| {
-        pids.contains(&(c.pid as u32))
-            || names.iter().any(|n| !n.is_empty() && belongs(&c.class, n))
-    };
-    if list.iter().any(|c| c.focus_history == 0 && ours(c)) {
-        return;
-    }
     let same = list.iter().find(|c| Some(c.address.as_str()) == window);
-    if let Some(c) = same.or_else(|| app_window(pids, names, &list)) {
-        focus_window(&c.address);
+    let Some(target) = same.or_else(|| app_window(pids, names, &list)) else { return };
+    // Which of its own windows it shows is up to the app.
+    let active = active_window();
+    if !list.iter().any(|c| c.address == active && c.pid == target.pid) {
+        focus_window(&target.address);
     }
 }
 
@@ -139,6 +156,12 @@ fn belongs(class: &str, program: &str) -> bool {
     class == program || class.ends_with(&format!(".{program}"))
 }
 
+/// The address of the window with the keyboard. Empty on an empty workspace.
+fn active_window() -> String {
+    let active = request("j/activewindow").unwrap_or_default();
+    serde_json::from_str(&active).map_or(String::new(), |w: Window| w.address)
+}
+
 fn focus_window(address: &str) -> bool {
     // Hyprland refuses while the panel still has the keyboard, which it gives
     // back at about the same time. So ask until it worked.
@@ -149,8 +172,7 @@ fn focus_window(address: &str) -> bool {
             let _ = request(&format!("dispatch focuswindow address:{address}"));
         }
         thread::sleep(Duration::from_millis(15));
-        let active = request("j/activewindow").unwrap_or_default();
-        if serde_json::from_str::<Window>(&active).is_ok_and(|w| w.address == address) {
+        if active_window() == address {
             return true;
         }
     }
@@ -205,10 +227,19 @@ fn follow(tx: &Tx) -> Result<()> {
             continue;
         };
         let lines: Vec<u8> = pending.drain(..=end).collect();
-        for command in commands(&String::from_utf8_lossy(&lines)) {
+        let mut lines = String::from_utf8_lossy(&lines).into_owned();
+        for command in commands(&lines) {
             tx.send(Event::Command(command))?;
         }
-        if digest(&String::from_utf8_lossy(&lines), &mut seen) {
+        if let Some(address) = expected(&lines) {
+            // No need to point it out as well.
+            lines = lines
+                .lines()
+                .filter(|l| !l.starts_with("urgent>>"))
+                .fold(String::new(), |all, line| all + line + "\n");
+            thread::spawn(move || focus_window(&address));
+        }
+        if digest(&lines, &mut seen) {
             tx.send(Event::Hypr(query(&mut seen)?))?;
         }
     }
@@ -511,6 +542,32 @@ mod tests {
         assert_eq!(find(&[5, 7, 8]), Some("a".into()));
         assert_eq!(find(&[5, 8, 7]), None);
         assert_eq!(find(&[5]), None);
+    }
+
+    #[test]
+    fn notifications_lead_to_the_nearest_window() {
+        let client = |address: &str, pid: i64, class: &str, focus_history| Client {
+            address: address.into(),
+            pid,
+            class: class.into(),
+            focus_history,
+            ..serde_json::from_str(r#"{"workspace":{"name":"1"}}"#).unwrap()
+        };
+        let list = [
+            client("0xa", 10, "kitty", 0),
+            client("0xb", 20, "discord", 3),
+            client("0xc", 30, "zen", 2),
+            client("0xd", 30, "zen", 1),
+            client("0xe", 40, "zen", 4),
+        ];
+        let to = |pids: &[u32], names: &[&str]| {
+            app_window(pids, names, &list).map(|c| c.address.clone()).unwrap_or_default()
+        };
+        assert_eq!(to(&[20, 15, 10], &["discord"]), "0xb", "not the terminal it started in");
+        assert_eq!(to(&[30], &["zen"]), "0xd", "the one used last");
+        assert_eq!(to(&[40], &["zen"]), "0xe", "not one of another profile");
+        assert_eq!(to(&[99], &["", "Zen"]), "0xd", "by name, as for a sandbox");
+        assert_eq!(to(&[99], &["", "mail"]), "");
     }
 
     #[test]

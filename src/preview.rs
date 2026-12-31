@@ -20,7 +20,7 @@ use crate::{
     views,
 };
 
-pub const SAMPLES: [&str; 63] = [
+pub const SAMPLES: [&str; 65] = [
     "bar",
     "ws",
     "ws-many",
@@ -74,6 +74,8 @@ pub const SAMPLES: [&str; 63] = [
     "note-bare",
     "note-long",
     "note-cut",
+    "note-most",
+    "inbox-most",
     "echo-note",
     "inbox",
     "inbox-one",
@@ -455,6 +457,28 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
                 ui.island_hover();
             }
         }
+        "note-most" | "inbox-most" => {
+            let mut all = notes(m.unix);
+            let actions =
+                ["Mark as read", "Archive it", "Snooze for a day", "Reply", "Block", "Mute"];
+            let title =
+                "A title that is far too long for one line, and then some more of it".into();
+            all.push(Note {
+                id: 7,
+                title,
+                body: "Words that go on and on. ".repeat(40),
+                actions: actions.map(|a| (a.into(), a.into())).to_vec(),
+                ..all[5].clone()
+            });
+            m.notes = all;
+            if name == "note-most" {
+                ui.show_note(7, &m, now);
+                ui.island_hover();
+            } else {
+                ui.command(Command::Panel(Some(Slide::Inbox)), &m, now);
+                (0..6).for_each(|_| ui.step_item(1, 0, &m));
+            }
+        }
         "inbox" | "inbox-one" | "inbox-few" | "inbox-action" | "inbox-critical" | "inbox-empty" => {
             m.inbox = true;
             m.notes = notes(m.unix);
@@ -579,11 +603,15 @@ mod tests {
     /// No view may draw past its own box, whatever the data.
     #[test]
     fn every_sample_fits_its_box() {
+        let config = Config::default();
+        let cell = Fonts::new(&config.font, &config.icon_font, config.font_size).cell();
         for name in SAMPLES {
             let (model, ui) = sample(name).unwrap();
             let s = views::scene(&ui, &model, &Config::default().colors);
             assert!(s.cols > 0 && s.rows > 0.0, "{name} is empty");
             assert!(s.cols <= 96, "{name} is {} cells wide", s.cols);
+            let (frame, (_, high)) = (s.frame_target(cell), crate::shell::size(cell));
+            assert!(frame.h + 10 <= high, "{name} is {} pixels high", frame.h);
             for op in &s.ops {
                 if let crate::render::scene::Op::Text { col, row, text, .. } = op {
                     let end = col + crate::render::cells(text.trim_end()) as f32;

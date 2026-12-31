@@ -182,15 +182,56 @@ pub fn enter(
             tmux(&new)?.trim().to_owned()
         }
     };
-    for client in clients(&id) {
-        if focus(client.pid) {
-            if client.session != id {
-                tmux(&["switch-client", "-c", &client.tty, "-t", &id])?;
-            }
-            return Ok(());
-        }
+    if visit(&id, &id, focus)? {
+        return Ok(());
     }
     super::run::detach(&[terminal, "-e", "tmux", "attach-session", "-t", &id], dir)
+}
+
+/// Show a session, window or pane in a terminal that has tmux open. Returns
+/// whether there is one.
+fn visit(session: &str, target: &str, focus: impl Fn(u32) -> bool) -> Result<bool> {
+    for client in clients(session) {
+        if focus(client.pid) {
+            if client.session != target {
+                tmux(&["switch-client", "-c", &client.tty, "-t", target])?;
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The tmux pane that one of these processes runs in, and the process of a
+/// terminal that shows tmux. The parents of a process end at the tmux server,
+/// which belongs to no terminal.
+pub fn pane_of(pids: &[u32]) -> Option<(String, u32)> {
+    let comm = |pid: &u32| fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    if !pids.iter().any(|pid| comm(pid).starts_with("tmux: server")) {
+        return None;
+    }
+    let list = tmux(&["list-panes", "-a", "-F", "#{pane_pid} #{pane_id} #{session_id}"]).ok()?;
+    let (pane, session) = find_pane(&list, pids)?;
+    Some((pane, clients(&session).first()?.pid))
+}
+
+/// The pane and session of the nearest of these processes.
+fn find_pane(list: &str, pids: &[u32]) -> Option<(String, String)> {
+    let panes: Vec<(u32, &str, &str)> = list
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split(' ');
+            Some((parts.next()?.parse().ok()?, parts.next()?, parts.next()?))
+        })
+        .collect();
+    let of = |pid: &u32| panes.iter().find(|(shell, ..)| shell == pid);
+    pids.iter().find_map(of).map(|(_, pane, session)| (pane.to_string(), session.to_string()))
+}
+
+/// Go to a tmux pane.
+pub fn enter_pane(pane: &str, focus: impl Fn(u32) -> bool) -> Result<bool> {
+    let session = tmux(&["display-message", "-p", "-t", pane, "#{session_id}"])?;
+    visit(session.trim(), pane, focus)
 }
 
 #[derive(Debug, PartialEq)]
@@ -222,6 +263,13 @@ fn parse_client(line: &str) -> Option<Client> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_pane_of_a_process() {
+        let list = "100 %0 $0\n200 %4 $1\nbroken\n";
+        assert_eq!(find_pane(list, &[7, 200, 50]), Some(("%4".into(), "$1".into())));
+        assert_eq!(find_pane(list, &[7]), None);
+    }
 
     #[test]
     fn looks_into_folders_that_hold_projects() {

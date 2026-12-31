@@ -13,7 +13,7 @@ It looks like a terminal: one font, few colours, no gradients. One box grows and
 | Sound | Volume, output device, microphone | `isle sound` |
 | Time | Clock, calendar, timer with controls | `isle time` |
 | System | Layout, DND, network, battery | `isle system` |
-| Notification | App, title and the first two lines. All of it, and what the app offers, below the pointer | By itself, until you read it |
+| Notification | App, title and the first two lines. More of it, and what the app offers, below the pointer | By itself, until you read it |
 | Inbox | Notifications you have not dealt with | `isle inbox` |
 | Launcher | Apps, PDFs and projects | `isle apps`, `isle pdf`, `isle projects` |
 
@@ -130,7 +130,7 @@ A project opens in its tmux session, which gets the name that `tmux-sessionizer`
 | Volume on the sound slide | Scroll, middle-click | Volume, with `Shift` 1% for each notch. Mute |
 | Timer | Scroll, click the words below it | A minute for each notch. Start, pause, resume, stop |
 | Calendar | Click a day of another month | Go to that month |
-| Notification | Rest on it | It stays, and shows all it has |
+| Notification | Rest on it | It stays, and shows up to ten lines and what the app offers |
 | Notification | Click, right-click | Open, dismiss |
 | Inbox | Click one, click it again | Show what it says, open it |
 | Panel | Click the name of the slide | Open the full tool |
@@ -155,7 +155,7 @@ isle is a notification daemon (`org.freedesktop.Notifications`). Only one progra
 
 A notification stays for 4 to 10 seconds, depending on its length, or for as long as the app asks. A critical one stays until you act. If you do not act on the others, they wait in the inbox, and the bar shows a bell with their number. The inbox holds 50 and is empty after a restart.
 
-Opening one tells the app, and goes to the window it came from. For `notify-send` in a terminal, that is the terminal.
+Opening one tells the app, and goes to the window it came from. For `notify-send` in a terminal, that is the terminal, and in tmux the pane. Replying does the same, as there is no field for typing here. For anything else, isle tells the app, and goes to its window only if the app asks for that.
 
 With Do Not Disturb, notifications go to the inbox without appearing, apart from critical ones. isle remembers the setting. It leaves out what it shows itself: the end of the timer, and new tracks of the players it follows.
 
@@ -198,7 +198,7 @@ bright = "#E8DDB5"
 
 ## Limits
 
-- Notifications show no pictures, and there is no field for typing a reply. Replying opens the app.
+- Notifications show no pictures. Very long ones end in `…`.
 - A mistake in `config.toml` is shown on the island, which then runs with the defaults.
 - `project_dirs` are searched one level deep, and two for folders that only hold other projects.
 - There is no Wi-Fi picker, Bluetooth, tray or album art.

@@ -9,9 +9,12 @@ use crate::{
 const WIDTH: usize = 44;
 /// Narrower boxes look lost.
 const MIN: usize = 16;
-/// Lines of the text at first, and once the pointer rests on it.
+/// Lines of the text at first. Below the pointer there are more.
 const BRIEF: usize = 2;
-const FULL: usize = 8;
+/// Lines that a notification with everything it has may take.
+pub const TALLEST: usize = 13;
+/// Cells between two words.
+const GAP: usize = 3;
 /// Longest label of something the app offers.
 const LABEL: usize = 14;
 
@@ -35,9 +38,10 @@ pub fn scene(note: &Note, ui: &Ui, t: &Theme) -> Scene {
     }
 
     let titles = wrap(&note.title, WIDTH, 2);
-    let body = wrap(&note.body, WIDTH, FULL);
     let words = words(note);
-    let row = words.iter().map(|(text, _)| cells(text) + 3).sum::<usize>().saturating_sub(3);
+    let row = words.iter().map(|(text, _)| cells(text) + GAP).sum::<usize>().saturating_sub(GAP);
+    let (_, rows) = flow(&words, WIDTH, GAP);
+    let body = wrap(&note.body, WIDTH, TALLEST - titles.len() - rows);
     let head = cells(&s.title[0].0) + s.note.as_ref().map_or(0, |(n, _)| cells(n) + 2) + 2;
     let widest = titles.iter().chain(&body).map(|l| cells(l)).max().unwrap_or(0);
     let cols = widest.max(row).max(head).clamp(MIN, WIDTH);
@@ -59,8 +63,12 @@ pub fn scene(note: &Note, ui: &Ui, t: &Theme) -> Scene {
     s.hits.push(Hit { col: -1.0, row: -0.5, cols: wide, rows, click, ..Hit::default() });
     if reading {
         y += 0.3;
-        offer(&mut s, y, cols as f32, words, t);
-        y += 1.0;
+        // With the final width there may be more rows than without.
+        let (places, rows) = flow(&words, cols, GAP);
+        for ((text, action), (col, row)) in words.into_iter().zip(places) {
+            word(&mut s, col, y + row, &text, action, t);
+        }
+        y += rows as f32;
     }
     s.rows = y;
     s
@@ -81,18 +89,36 @@ pub fn words(note: &Note) -> Vec<(String, Action)> {
     words
 }
 
-/// The words in a row, the last one at the end. Those without room are left out.
-fn offer(s: &mut Scene, row: f32, cols: f32, mut words: Vec<(String, Action)>, t: &Theme) {
-    let Some((last, away)) = words.pop() else { return };
-    let end = cols - cells(&last) as f32;
-    word(s, end, row, &last, away, t);
-    let mut col = 0.0;
-    for (text, action) in words {
-        let next = col + cells(&text) as f32 + 3.0;
-        if next > end {
-            break;
+/// Places for words in rows of this many cells, and the number of rows. The
+/// last word sits at the end, away from the others.
+pub fn flow(words: &[(String, Action)], cols: usize, gap: usize) -> (Vec<(f32, f32)>, usize) {
+    let (mut places, mut col, mut row) = (Vec::new(), 0, 0);
+    for (i, (text, _)) in words.iter().enumerate() {
+        let wide = cells(text);
+        if col > 0 && col + wide > cols {
+            (col, row) = (0, row + 1);
         }
-        word(s, col, row, &text, action, t);
-        col = next;
+        let last = i + 1 == words.len();
+        let at = if last { cols.saturating_sub(wide) } else { col };
+        places.push((at as f32, row as f32));
+        col += wide + gap;
+    }
+    (places, row + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_go_on_in_the_next_row() {
+        let words = |words: &[&str]| -> Vec<(String, Action)> {
+            words.iter().map(|w| (w.to_string(), Action::ClearNotes)).collect()
+        };
+        let row = words(&["open", "reply", "dismiss"]);
+        assert_eq!(flow(&row, 30, 3), (vec![(0.0, 0.0), (7.0, 0.0), (23.0, 0.0)], 1));
+        assert_eq!(flow(&row, 22, 3), (vec![(0.0, 0.0), (7.0, 0.0), (15.0, 0.0)], 1));
+        assert_eq!(flow(&row, 21, 3), (vec![(0.0, 0.0), (7.0, 0.0), (14.0, 1.0)], 2));
+        assert_eq!(flow(&words(&["dismiss"]), 16, 3), (vec![(9.0, 0.0)], 1));
     }
 }

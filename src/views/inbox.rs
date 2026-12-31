@@ -9,8 +9,8 @@ use crate::{
     state::{Action, INBOX, PanelItem},
 };
 
-/// Most lines of text shown of the focused notification.
-const LINES: usize = 4;
+/// Cells between the words at the bottom.
+const GAP: usize = 2;
 /// Longest name of an app.
 const APP: usize = 9;
 
@@ -42,6 +42,7 @@ pub fn slide(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
     let mut y = 0.0;
     s.scroll(-1.0, -0.5, cols as f32 + 2.0, page.len() as f32 + 0.5, Target::Notes);
     let newest: Vec<&Note> = model.notes.iter().rev().collect();
+    let listed = page.len();
     for note in &newest[page] {
         let focused = focus.and_then(PanelItem::note) == Some(note.id);
         let when = age(note.at, model.unix);
@@ -80,7 +81,9 @@ pub fn slide(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
     };
     y += 0.5;
     s.ops.push(Op::Rule { col: 0.0, row: y - 0.12, cells: Some(cols as u16) });
-    let lines = detail(note, cols);
+    let words = note::words(note);
+    let (places, rows) = note::flow(&words, cols, GAP);
+    let lines = detail(note, cols, note::TALLEST - listed - rows);
     let below = if lines.is_empty() { 0.2 } else { lines.len() as f32 + 0.5 };
     for (i, (line, title)) in lines.into_iter().enumerate() {
         let row = y + 0.2 + i as f32;
@@ -91,43 +94,27 @@ pub fn slide(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
         };
     }
     y += below;
-    offer(s, y, note, focus, t);
-    y + 1.0
+    // `h` and `l` go through these.
+    for ((text, action), (col, row)) in words.into_iter().zip(places) {
+        let row = y + row;
+        match action {
+            Action::Offer(id, i) if focus == Some(PanelItem::NoteAction(id, i)) => {
+                s.bold(col, row, &*text, t.bright);
+                s.ops.push(Op::Mark { col, row });
+                s.click(col - 1.0, row, cells(&text) as f32 + 2.0, action);
+            }
+            _ => word(s, col, row, &text, action, t),
+        }
+    }
+    y + rows as f32
 }
 
-/// The lines about one notification: the whole title if the list cut it, and
-/// the text.
-fn detail(note: &Note, cols: usize) -> Vec<(String, bool)> {
+/// The lines about one notification, at most this many: the whole title if the
+/// list cut it, and the text.
+fn detail(note: &Note, cols: usize, most: usize) -> Vec<(String, bool)> {
     let app = cells(&fit(&note.app, APP));
     let cut = cells(&note.title) > cols - 5 - app;
     let title = if cut { wrap(&note.title, cols, 2) } else { Vec::new() };
-    let body = wrap(&note.body, cols, LINES);
+    let body = wrap(&note.body, cols, most.saturating_sub(title.len()));
     title.into_iter().map(|l| (l, true)).chain(body.into_iter().map(|l| (l, false))).collect()
-}
-
-/// What the notification offers. `h` and `l` go through these.
-fn offer(s: &mut Scene, row: f32, note: &Note, focus: Option<PanelItem>, t: &Theme) {
-    let mut words = note::words(note);
-    let Some((last, away)) = words.pop() else { return };
-    let end = s.cols as f32 - cells(&last) as f32;
-    word(s, end, row, &last, away, t);
-    let mut col = 0.0;
-    for (text, action) in words {
-        let next = col + cells(&text) as f32 + 2.0;
-        if next > end + 1.0 {
-            break;
-        }
-        let item = match action {
-            Action::Offer(id, i) => PanelItem::NoteAction(id, i),
-            _ => PanelItem::Note(note.id),
-        };
-        if focus == Some(item) && matches!(item, PanelItem::NoteAction(..)) {
-            s.bold(col, row, &*text, t.bright);
-            s.ops.push(Op::Mark { col, row });
-            s.click(col - 1.0, row, cells(&text) as f32 + 2.0, action);
-        } else {
-            word(s, col, row, &text, action, t);
-        }
-        col = next;
-    }
 }
