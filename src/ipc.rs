@@ -45,6 +45,7 @@ pub fn parse(line: &str) -> Option<Command> {
         "peek" => Command::Peek,
         "hold" => Command::Hold,
         "release" => Command::Release,
+        "combo" => Command::Combo,
         "mute" => Command::ToggleMute,
         "mic" => Command::ToggleMic,
         "timer" => Command::ToggleTimer,

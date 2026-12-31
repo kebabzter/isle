@@ -437,6 +437,8 @@ pub enum Command {
     /// The main key went down or up.
     Hold,
     Release,
+    /// Another key or button went down while the main key is.
+    Combo,
     /// Change the volume by this many percent.
     Volume(i32),
     ToggleMute,
@@ -858,7 +860,8 @@ const LINGER: Duration = Duration::from_millis(500);
 const READ: Duration = Duration::from_millis(1500);
 /// Notifications listed at a time.
 pub const INBOX: usize = 5;
-/// In case the release never arrives, as when the screen locks.
+/// In case the release never arrives, as when the screen locks. Then the main
+/// key counts as up again after this long.
 const HOLD_LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
@@ -900,7 +903,7 @@ pub struct Ui {
     edge: Option<(String, Instant)>,
     /// Hide the bar at this time, unless the pointer returns.
     hide_at: Option<Instant>,
-    held: bool,
+    held: Option<Instant>,
     /// Show the workspaces at this time, if the key is still held.
     workspaces_at: Option<Instant>,
     /// Workspaces are visible until then.
@@ -930,7 +933,7 @@ impl Ui {
             closed: None,
             edge: None,
             hide_at: None,
-            held: false,
+            held: None,
             workspaces_at: None,
             workspaces: None,
         }
@@ -1287,7 +1290,7 @@ impl Ui {
                 self.hide_at = Some(now + PEEK);
             }
             Command::Hold => {
-                self.held = true;
+                self.held = Some(now + HOLD_LIMIT);
                 if self.workspaces.is_some() {
                     // Still there from last time, so just stay.
                     self.workspaces = Some(now + HOLD_LIMIT);
@@ -1296,7 +1299,16 @@ impl Ui {
                 }
             }
             Command::Release => {
-                self.held = false;
+                self.held = None;
+                self.workspaces_at = None;
+                if self.workspaces.is_some() {
+                    self.workspaces = Some(now + LINGER);
+                }
+            }
+            // This is a shortcut and no wish to see the workspaces. If it goes
+            // to another one, they show up all the same.
+            Command::Combo => {
+                self.held = Some(now + HOLD_LIMIT);
                 self.workspaces_at = None;
                 if self.workspaces.is_some() {
                     self.workspaces = Some(now + LINGER);
@@ -1313,7 +1325,7 @@ impl Ui {
         if self.is_modal() {
             self.close(now);
         }
-        if self.held || self.workspaces.is_some() {
+        if self.is_held(now) || self.workspaces.is_some() {
             self.show_workspaces(model, now);
         }
     }
@@ -1332,7 +1344,13 @@ impl Ui {
         }
         self.aside = self.note();
         self.drop_flash();
-        self.workspaces = Some(now + if self.held { HOLD_LIMIT } else { LINGER });
+        let held = self.is_held(now);
+        self.workspaces = Some(now + if held { HOLD_LIMIT } else { LINGER });
+        self.held = self.workspaces.filter(|_| held);
+    }
+
+    fn is_held(&self, now: Instant) -> bool {
+        self.held.is_some_and(|until| now < until)
     }
 
     fn open(&mut self, page: View, monitor: String) {
@@ -1476,10 +1494,7 @@ impl Ui {
                 // It may go away below a pointer at the edge.
                 self.closed = Some(now);
             }
-            if self.workspaces.take_if(over).is_some() {
-                // The release got lost.
-                self.held = false;
-            }
+            self.workspaces.take_if(over);
         }
         let over = self.covered.extract_if(.., |(_, until)| now >= *until);
         self.shown.extend(over.map(|(id, _)| id));
@@ -1658,6 +1673,35 @@ mod tests {
         ui.workspace_changed(&m, t);
         assert_eq!(ui.view(), View::Workspaces);
         ui.tick(&m, t + MS(6000));
+        assert_eq!(ui.view(), View::Hidden);
+    }
+
+    #[test]
+    fn a_shortcut_does_not_show_the_workspaces() {
+        let (mut ui, t) = ui();
+        let m = model(false);
+        // The main key often stays down for a while after the other one.
+        ui.command(Command::Hold, &m, t);
+        ui.command(Command::Combo, &m, t + MS(80));
+        ui.tick(&m, t + MS(900));
+        assert_eq!((ui.view(), ui.next_deadline()), (View::Hidden, None));
+        // The next one goes to another workspace.
+        ui.command(Command::Combo, &m, t + MS(1000));
+        ui.workspace_changed(&m, t + MS(1010));
+        ui.tick(&m, t + MS(3000));
+        assert_eq!(ui.view(), View::Workspaces, "they stay while the key is down");
+        // And one after that does something else, so they make way.
+        ui.command(Command::Combo, &m, t + MS(3000));
+        ui.tick(&m, t + MS(3600));
+        assert_eq!(ui.view(), View::Hidden);
+        ui.command(Command::Release, &m, t + MS(4000));
+        ui.workspace_changed(&m, t + MS(4100));
+        assert_eq!(ui.view(), View::Hidden);
+
+        // Locking the screen swallows the release.
+        ui.command(Command::Hold, &m, t + MS(5000));
+        ui.command(Command::Combo, &m, t + MS(5080));
+        ui.workspace_changed(&m, t + MS(60_000));
         assert_eq!(ui.view(), View::Hidden);
     }
 

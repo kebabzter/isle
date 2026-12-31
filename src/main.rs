@@ -34,6 +34,7 @@ Without a command, isle runs the island. Commands talk to the running one:
   peek     show the bar for a moment
   hold     show the workspaces if no release follows shortly
   release  hide the workspaces again
+  combo    the main key is part of a shortcut, so do not show them
   vol +N, vol -N
            change the volume by this many percent
   light +N, light -N
