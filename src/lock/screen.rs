@@ -424,7 +424,7 @@ impl Screen {
     fn line_on(&self, monitor: &str) -> (Line, bool) {
         let line = Line::new(&self.hypr, monitor).at(time_now(&self.config), &self.fonts);
         let full = self.hypr.monitors.iter().any(|m| m.name == monitor && m.fullscreen);
-        let lined = !full && line.rect(0).h > 0;
+        let lined = self.config.line && !full && line.rect(0).h > 0;
         (line, lined)
     }
 

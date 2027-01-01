@@ -1258,6 +1258,7 @@ impl App {
             let covered = covered.contains(&&*screen.name);
             let line = match covered {
                 true => Line::default(),
+                false if !self.config.line => Line::none(screen.scale.share()),
                 false => {
                     Line::new(&self.model.hypr, &screen.name).at(self.model.clock(), &self.fonts)
                 }
@@ -1458,7 +1459,7 @@ impl App {
     fn line_on(&mut self, monitor: &str) -> Line {
         let screen = self.screens.iter().find(|s| s.name == monitor);
         let Some(Screen { scale, edge, .. }) = screen else { return Line::default() };
-        if !edge.as_ref().is_some_and(|e| e.mapped) {
+        if !self.config.line || !edge.as_ref().is_some_and(|e| e.mapped) {
             return Line::none(scale.share());
         }
         self.fonts.scale_to(scale.share());

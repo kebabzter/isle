@@ -58,6 +58,8 @@ pub struct Config {
     pub edge_width: u32,
     /// Gap in pixels between the top of the screen and the island.
     pub top: i32,
+    /// The line at the top edge while the island is away.
+    pub line: bool,
     /// Close the island after this many seconds without a key or the pointer. 0
     /// leaves it open.
     pub idle: f32,
@@ -249,6 +251,7 @@ impl Default for Config {
             motion: true,
             edge_width: 480,
             top: 10,
+            line: true,
             idle: 5.0,
             tabs: Slide::ALL.into(),
             hours: Hours::default(),

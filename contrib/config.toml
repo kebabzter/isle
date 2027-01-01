@@ -14,6 +14,9 @@
 #radius = 14.0
 # Gap above the island, in pixels. A notch has none.
 #top = 10
+# false hides the line with the workspaces and the time at the top edge, so that
+# nothing shows until you call isle. The pointer at the top edge still opens it.
+#line = true
 # Seconds without a key or the pointer until the island closes. 0 is never.
 #idle = 5
 # false switches views at once.
