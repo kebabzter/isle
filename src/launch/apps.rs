@@ -26,6 +26,19 @@ fn scan_dirs(dirs: impl Iterator<Item = PathBuf>, locales: &[String], desktop: &
     found
 }
 
+/// What the windows of apps that open web links are called.
+pub fn browsers() -> Vec<String> {
+    let opens_links = |e: &DesktopEntry| {
+        e.mime_type().is_some_and(|types| types.contains(&"x-scheme-handler/http"))
+    };
+    let mut names = Vec::new();
+    for e in Iter::new(default_paths()).entries(None::<&[&str]>).filter(opens_links) {
+        names.extend(e.startup_wm_class().map(str::to_owned));
+        names.push(e.id().to_owned());
+    }
+    names
+}
+
 fn convert(e: &DesktopEntry, locales: &[String], desktop: &str) -> Option<Entry> {
     let ours = |names: Vec<&str>| {
         names.iter().any(|n| desktop.split(':').any(|d| d.eq_ignore_ascii_case(n)))

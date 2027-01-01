@@ -98,6 +98,8 @@ pub struct Call {
     pub app: String,
     /// The name of the workspace or scratchpad it is on.
     pub workspace: String,
+    /// How many links were opened there meanwhile, if it is a browser.
+    pub links: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -823,12 +825,13 @@ impl Model {
                 if changed {
                     return Some(Flash::Layout);
                 }
-                // Quiet means quiet. The workspaces still show it.
-                if self.dnd == Some(true) {
-                    return None;
-                }
-                let known = |c: &Call| old.calls.iter().any(|o| o.window == c.window);
-                let mut fresh = self.hypr.calls.iter().rev().filter(|c| !known(c));
+                // Quiet means quiet, and the workspaces still show it. But who
+                // opens a link wants to know where it went, each time.
+                let quiet = self.dnd == Some(true);
+                let wanted = |c: &&Call| !quiet || c.links > 0;
+                let same = |o: &Call, c: &Call| (&o.window, o.links) == (&c.window, c.links);
+                let known = |c: &Call| old.calls.iter().any(|o| same(o, c));
+                let mut fresh = self.hypr.calls.iter().rev().filter(|c| !known(c)).filter(wanted);
                 let Call { app, workspace, .. } = fresh.next()?.clone();
                 Some(Flash::Urgent { app, workspace, more: fresh.count() })
             }
@@ -2473,6 +2476,7 @@ mod tests {
                 window: format!("0x{app}"),
                 app: app.to_string(),
                 workspace: "3".into(),
+                links: 0,
             };
             Event::Hypr(Hypr { calls: calls.iter().map(call).collect(), ..model(false).hypr })
         };
@@ -2490,6 +2494,21 @@ mod tests {
         assert_eq!(m.apply(hypr(&["zen"])), None);
         m.dnd = Some(false);
         assert_eq!(m.apply(hypr(&["zen"])), None);
+    }
+
+    #[test]
+    fn a_link_says_where_it_went() {
+        let mut m = model(false);
+        m.dnd = Some(true);
+        let hypr = |links| {
+            let (window, app, workspace) = ("0x1".into(), "zen".into(), "3".into());
+            let calls = vec![Call { window, app, workspace, links }];
+            Event::Hypr(Hypr { calls, ..model(false).hypr })
+        };
+        let flash = Flash::Urgent { app: "zen".into(), workspace: "3".into(), more: 0 };
+        assert_eq!(m.apply(hypr(1)), Some(flash.clone()));
+        assert_eq!(m.apply(hypr(1)), None);
+        assert_eq!(m.apply(hypr(2)), Some(flash), "nobody went there, but it is another link");
     }
 
     #[test]

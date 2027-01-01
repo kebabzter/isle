@@ -15,7 +15,7 @@ use serde::Deserialize;
 use super::{Tx, watch};
 use crate::{
     ipc,
-    launch::{Window, belongs},
+    launch::{self, Window, belongs},
     state::{Call, Command, Event, Hypr, Monitor, Shortcut, Workspace},
 };
 
@@ -260,6 +260,10 @@ fn follow(tx: &Tx) -> Result<()> {
         if lines.lines().any(|l| l.starts_with("configreloaded>>")) {
             tx.send(Event::Shortcuts(shortcuts()))?;
         }
+        if lines.lines().any(|l| l.starts_with("urgent>>")) {
+            // Rare enough to look again, as one may be new.
+            seen.browsers = launch::browsers();
+        }
         if digest(&lines, &mut seen) {
             tx.send(Event::Hypr(query(&mut seen)?))?;
         }
@@ -298,8 +302,11 @@ fn commands(lines: &str) -> impl Iterator<Item = Command> {
 struct Seen {
     /// The keyboard whose layout changed last, since each has its own.
     keyboard: Option<String>,
-    /// Addresses of windows that want attention, the latest last.
-    urgent: Vec<String>,
+    /// Addresses of windows that want attention, and how often they asked. The
+    /// latest is last.
+    urgent: Vec<(String, usize)>,
+    /// What the windows of browsers are called.
+    browsers: Vec<String>,
 }
 
 /// Whether any of these events matter. Remembers what cannot be asked for.
@@ -312,12 +319,13 @@ fn digest(lines: &str, seen: &mut Seen) -> bool {
         match name {
             "activelayout" => seen.keyboard = data.split(',').next().map(str::to_owned),
             "urgent" => {
-                seen.urgent.retain(|address| address != data);
-                seen.urgent.push(data.to_owned());
+                let before = seen.urgent.iter().position(|(address, _)| address == data);
+                let times = before.map_or(0, |at| seen.urgent.remove(at).1);
+                seen.urgent.push((data.to_owned(), times + 1));
             }
             // It got the attention.
-            "activewindowv2" if seen.urgent.iter().any(|address| address == data) => {
-                seen.urgent.retain(|address| address != data);
+            "activewindowv2" if seen.urgent.iter().any(|(address, _)| address == data) => {
+                seen.urgent.retain(|(address, _)| address != data);
                 relevant = true;
             }
             _ => {}
@@ -453,16 +461,20 @@ fn parse(
         let same = |c: &&Client| c.address.trim_start_matches("0x") == address;
         clients.iter().find(same).filter(|c| !visible(&c.workspace))
     };
-    seen.urgent.retain(|address| caller(address).is_some());
-    let callers: Vec<&Client> = seen.urgent.iter().filter_map(caller).collect();
-    let calls = callers.iter().map(|c| Call {
+    seen.urgent.retain(|(address, _)| caller(address).is_some());
+    let callers = seen.urgent.iter().filter_map(|(address, times)| Some((caller(address)?, times)));
+    let callers: Vec<(&Client, &usize)> = callers.collect();
+    let browses = |c: &Client| seen.browsers.iter().any(|name| name.eq_ignore_ascii_case(&c.class));
+    let calls = callers.iter().map(|(c, times)| Call {
+        links: if browses(c) { **times } else { 0 },
         window: c.address.clone(),
         app: short(&c.class),
         workspace: c.workspace.name.trim_start_matches(SPECIAL).to_owned(),
     });
     let calls = calls.collect();
-    let urgent =
-        |name: &str| callers.iter().rfind(|c| c.workspace.name == name).map(|c| short(&c.class));
+    let urgent = |name: &str| {
+        callers.iter().rfind(|(c, _)| c.workspace.name == name).map(|(c, _)| short(&c.class))
+    };
 
     let monitors: Vec<Monitor> = monitors
         .into_iter()
@@ -574,6 +586,24 @@ mod tests {
     }
 
     #[test]
+    fn counts_the_links_that_a_browser_opened() {
+        let clients = r#"[{"workspace":{"name":"4"},"class":"app.zen_browser.zen","address":"0xab"},
+            {"workspace":{"name":"4"},"class":"kitty","address":"0xcd"}]"#;
+        let browsers = vec![String::new(), "App.zen_browser.zen".into()];
+        let mut seen = Seen { browsers, ..Seen::default() };
+        let mut links = |event: &str| {
+            digest(event, &mut seen);
+            let h = parse(WORKSPACES, MONITORS, clients, DEVICES, &mut seen).unwrap();
+            h.calls.iter().map(|c| (c.app.clone(), c.links)).collect::<Vec<_>>()
+        };
+        assert_eq!(links("urgent>>ab\n"), [("zen".into(), 1)]);
+        assert_eq!(links("urgent>>cd\nurgent>>ab\n"), [("kitty".into(), 0), ("zen".into(), 2)]);
+        // From the start, once someone was there.
+        assert_eq!(links("activewindowv2>>ab\n"), [("kitty".into(), 0)]);
+        assert_eq!(links("urgent>>ab\n"), [("kitty".into(), 0), ("zen".into(), 1)]);
+    }
+
+    #[test]
     fn a_hidden_scratchpad_can_call_too() {
         let clients =
             r#"[{"workspace":{"name":"special:magic"},"class":"kitty","address":"0xab"}]"#;
@@ -582,8 +612,8 @@ mod tests {
         let mut calls = |monitors: &str| {
             parse(WORKSPACES, monitors, clients, DEVICES, &mut seen).unwrap().calls
         };
-        let call = Call { window: "0xab".into(), app: "kitty".into(), workspace: "magic".into() };
-        assert_eq!(calls(MONITORS), [call]);
+        let (window, app, workspace) = ("0xab".into(), "kitty".into(), "magic".into());
+        assert_eq!(calls(MONITORS), [Call { window, app, workspace, links: 0 }]);
         // Not once it is open.
         let open = r#""name":"special:magic"}"#;
         assert_eq!(calls(&MONITORS.replace(r#""name":""}"#, open)), []);

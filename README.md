@@ -182,7 +182,7 @@ isle has no timer of its own. It runs the `timer` script in the background and s
 
 ## Attention
 
-When a window asks for the focus on a workspace or scratchpad you cannot see, a notice names it, and the workspaces show it in red until you go there. Examples are a link that opens in a browser elsewhere, or a terminal bell. With Do Not Disturb there is no notice, only the colour.
+When a window asks for the focus on a workspace or scratchpad you cannot see, a notice names it, and the workspaces show it in red until you go there. Examples are a link that opens in a browser elsewhere, or a terminal bell. With Do Not Disturb there is only the colour, except for browsers: whoever opens a link wants to know where it went.
 
 ## Notifications
 

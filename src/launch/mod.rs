@@ -19,7 +19,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-pub use apps::scan as scan_apps;
+pub use apps::{browsers, scan as scan_apps};
 pub use clips::Clips;
 pub use commands::{commands, modes};
 pub use history::History;
