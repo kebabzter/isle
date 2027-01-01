@@ -142,15 +142,23 @@ pub fn fit_left(s: &str, max: usize) -> String {
     out
 }
 
+/// Whether there is a font of this name.
+pub fn is_installed(family: &str) -> bool {
+    has(family, FontSystem::new().db())
+}
+
+fn has(family: &str, fonts: &fontdb::Database) -> bool {
+    fonts.faces().any(|f| f.families.iter().any(|(name, _)| name == family))
+}
+
 /// This font, or else the one for terminals if it is not installed. In a font
 /// that is not monospaced, nothing would fit its place.
 fn installed(family: &str, fonts: &fontdb::Database) -> String {
-    let has = |name: &str| fonts.faces().any(|f| f.families.iter().any(|(n, _)| n == name));
-    if has(family) {
+    if has(family, fonts) {
         return family.into();
     }
     let asked = Command::new("fc-match").args(["-f", "%{family[0]}", "monospace"]).output();
-    let asked = asked.ok().and_then(|o| String::from_utf8(o.stdout).ok()).filter(|n| has(n));
+    let asked = asked.ok().and_then(|o| String::from_utf8(o.stdout).ok()).filter(|n| has(n, fonts));
     let any = || fonts.faces().find(|f| f.monospaced).map(|f| f.families[0].0.clone());
     let other = asked.or_else(any).unwrap_or_else(|| family.into());
     eprintln!("isle: the font {family} is not installed, so this is {other}");

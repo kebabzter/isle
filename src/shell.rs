@@ -743,6 +743,7 @@ impl App {
             self.change_help(now);
             let mut scene = views::scene(&self.ui, &self.model, &self.config.colors);
             scene.border = self.config.border();
+            scene.style = self.config.style;
             if scene != self.scene {
                 // The load has nothing to do with the volume, so neither may
                 // start where the other one was.
@@ -828,6 +829,7 @@ impl App {
                 let colors = &self.config.colors;
                 let mut scene = views::workspaces(&twin.island.monitor, &self.model, colors);
                 scene.border = self.config.border();
+                scene.style = self.config.style;
                 if std::mem::take(&mut twin.leaving) || scene != twin.scene {
                     twin.motion.open(scene.frame_target(cell), top, now);
                     twin.scene = scene;

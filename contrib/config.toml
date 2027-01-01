@@ -6,9 +6,11 @@
 # If it is not installed, isle takes the font that fc-match finds for monospace.
 #font = "CaskaydiaCove Nerd Font Mono"
 #font_size = 15.0
+# island floats below the top edge, and notch is attached to it.
+#style = "island"
 # Corners, in pixels. 0 is square, as in a terminal.
 #radius = 14.0
-# Gap above the island, in pixels.
+# Gap above the island, in pixels. A notch has none.
 #top = 10
 # Seconds without a key or the pointer until the island closes. 0 is never.
 #idle = 5

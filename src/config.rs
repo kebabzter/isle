@@ -4,7 +4,10 @@ use serde::Deserialize;
 
 use crate::{
     launch::in_path,
-    render::{Palette, Rgb, Shade, Theme, scene::Border},
+    render::{
+        Palette, Rgb, Shade, Theme,
+        scene::{Border, Style},
+    },
 };
 
 /// Every setting with its default, to start from. They have a `#` in front, so
@@ -28,6 +31,8 @@ pub struct Config {
     pub font_size: f32,
     /// Corner radius of the frame. 0 is square.
     pub radius: f32,
+    /// Whether the island floats or hangs from the edge of the screen.
+    pub style: Style,
     /// Outline of the box. By default it goes with the corners.
     pub border: Option<Border>,
     /// Animate. When off, views switch instantly.
@@ -108,6 +113,38 @@ pub enum Bound {
     Media,
 }
 
+impl Bound {
+    pub fn name(self) -> &'static str {
+        match self {
+            Bound::Apps => "apps",
+            Bound::Pdf => "pdf",
+            Bound::Projects => "projects",
+            Bound::Clipboard => "clipboard",
+            Bound::Panel => "panel",
+            Bound::Music => "music",
+            Bound::Sound => "sound",
+            Bound::Time => "time",
+            Bound::Timer => "timer",
+            Bound::System => "system",
+            Bound::Load => "load",
+            Bound::Inbox => "inbox",
+            Bound::Peek => "peek",
+            Bound::Open => "open",
+            Bound::Dismiss => "dismiss",
+            Bound::Clear => "clear",
+            Bound::Dnd => "dnd",
+            Bound::Mute => "mute",
+            Bound::Mic => "mic",
+            Bound::Keys => "keys",
+            Bound::Lock => "lock",
+            Bound::Restart => "restart",
+            Bound::Urgent => "urgent",
+            Bound::Hold => "hold",
+            Bound::Media => "media",
+        }
+    }
+}
+
 /// The keys for something. `false` is none, `true` those it has anyway.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(untagged)]
@@ -150,6 +187,7 @@ impl Default for Config {
             icon_font: "CaskaydiaCove Nerd Font".into(),
             font_size: 15.0,
             radius: 14.0,
+            style: Style::Island,
             border: None,
             motion: true,
             edge_width: 480,
@@ -274,7 +312,7 @@ impl Config {
         self.radius = self.radius.clamp(0.0, 40.0);
         self.font_size = self.font_size.clamp(8.0, 40.0);
         self.edge_width = self.edge_width.clamp(16, 4000);
-        self.top = self.top.clamp(0, 200);
+        self.top = if self.style == Style::Notch { 0 } else { self.top.clamp(0, 200) };
         // Nobody can do anything with it in less than a second.
         self.idle = if self.idle > 0.0 { self.idle.clamp(1.0, 3600.0) } else { 0.0 };
         self.timer_minutes = self.timer_minutes.clamp(1, 24 * 60 - 1);
@@ -370,6 +408,18 @@ fn distance(a: &str, b: &str) -> usize {
     row.last().copied().unwrap_or(0)
 }
 
+/// The example with everything in it turned on.
+fn all_on() -> String {
+    let setting = |l: &str| l.starts_with(|c: char| c.is_ascii_lowercase());
+    let on = |l: &str| l.strip_prefix('#').filter(|l| setting(l)).unwrap_or(l).to_owned();
+    EXAMPLE.lines().map(on).collect::<Vec<_>>().join("\n")
+}
+
+/// The keys that isle takes if the settings say nothing else.
+pub fn default_keys() -> BTreeMap<Bound, Keys> {
+    Config::parse(&all_on()).0.keys
+}
+
 /// Keys from the settings, for `contrib/hyprland.lua`: a command on each line,
 /// then its keys after tabs. Without any, it is to have none.
 pub fn bindings(keys: &BTreeMap<Bound, Keys>) -> String {
@@ -381,7 +431,7 @@ pub fn bindings(keys: &BTreeMap<Bound, Keys>) -> String {
             Keys::One(key) => std::slice::from_ref(key),
             Keys::Several(keys) => keys,
         };
-        lines += &format!("{bound:?}").to_lowercase();
+        lines += bound.name();
         for key in keys.iter().filter(|k| !k.trim().is_empty()) {
             lines += &format!("\t{}", key.replace(char::is_control, " ").trim());
         }
@@ -417,6 +467,8 @@ mod tests {
         assert_eq!(c.border(), Border::None);
         assert_eq!(parse("radius = 0").border(), Border::Frame);
         assert_eq!(parse("border = 'edge'").border(), Border::Edge);
+        let notch = parse("style = 'notch'\ntop = 20");
+        assert_eq!((notch.style, notch.top), (Style::Notch, 0), "it hangs from the edge");
     }
 
     #[test]
@@ -424,10 +476,7 @@ mod tests {
         // Nothing counts until someone takes the `#` away.
         let defaults = format!("{:?}", Config::default().checked());
         assert_eq!(format!("{:?}", parse(EXAMPLE)), defaults);
-        let setting = |l: &str| l.starts_with(|c: char| c.is_ascii_lowercase());
-        let on = |l: &str| l.strip_prefix('#').filter(|l| setting(l)).unwrap_or(l).to_owned();
-        let all = EXAMPLE.lines().map(on).collect::<Vec<_>>().join("\n");
-        let mut all = parse(&all);
+        let mut all = parse(&all_on());
         assert_eq!(all.own_colors.len(), 12);
         all.own_colors.clear();
         let lua = include_str!("../contrib/hyprland.lua");

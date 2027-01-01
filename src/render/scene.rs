@@ -61,6 +61,17 @@ fn lit_blocks(value: f32, blocks: u16, place: Over) -> (f32, f32) {
 }
 
 /// How the box is outlined.
+/// Where the box is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Style {
+    /// Floats below the edge of the screen.
+    #[default]
+    Island,
+    /// Hangs from it, like the notch of a laptop.
+    Notch,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Border {
@@ -250,6 +261,7 @@ pub struct Scene {
     /// Frame colour, if not the usual one.
     pub frame: Option<Rgb>,
     pub border: Border,
+    pub style: Style,
     pub pad_y: i32,
     pub ops: Vec<Op>,
     pub hits: Vec<Hit>,
@@ -545,15 +557,32 @@ impl Paint<'_> {
 
     /// All that it draws on, with the shadow.
     pub fn extent(&self) -> Rect {
-        let shadow = if self.scene.border == Border::None { canvas::SHADOW } else { 0 };
-        self.rect().inset(-shadow)
+        let bare = self.scene.border != Border::None && self.scene.style == Style::Island;
+        self.rect().inset(if bare { 0 } else { -canvas::SHADOW })
+    }
+
+    /// Corner radius of the box. Parallel to the frame inside, or just as square.
+    fn corner(&self) -> f32 {
+        if self.radius > 0.0 { self.radius + MARGIN as f32 } else { 0.0 }
+    }
+
+    /// Length of the curves between the edge of the screen and a notch.
+    fn ears(&self) -> i32 {
+        let size = (self.corner() * canvas::REACH / 2.0).min(canvas::SHADOW as f32);
+        if self.scene.style == Style::Notch { (size * self.grown).round() as i32 } else { 0 }
     }
 
     /// The outline of the box. The line has square corners at the top.
     fn shape(&self, outer: Rect) -> Rounded {
-        // Parallel to the frame inside, or just as square.
-        let radius = if self.radius > 0.0 { self.radius + MARGIN as f32 } else { 0.0 };
+        let radius = self.corner();
         let bottom = line::CORNER + (radius - line::CORNER) * self.grown;
+        if self.scene.style == Style::Notch {
+            // It goes on above the screen, and so do its line and its shadow.
+            let more = 2 * canvas::SHADOW;
+            let room = (outer.h - self.ears()).max(0) as f32 / canvas::REACH;
+            let outer = Rect { y: outer.y - more, h: outer.h + more, ..outer };
+            return Rounded::uneven(outer, 0.0, bottom.min(room));
+        }
         Rounded::uneven(outer, radius * self.grown, bottom)
     }
 
@@ -922,22 +951,21 @@ impl Paint<'_> {
             canvas.veil(outer, t.base, &slides, share);
             self.time(canvas, fonts);
         }
-        match (self.scene.border, self.scene.frame) {
-            (Border::Frame, _) => {}
+        let (wide, color) = match (self.scene.border, self.scene.frame) {
+            (Border::Frame, _) => (0, color),
             // The line has no outline.
-            _ if self.grown <= 0.0 => {}
-            (Border::Edge, _) | (_, Some(_)) => {
-                canvas.rounded_frame(&shape, LINE, color, color);
-            }
-            (Border::Hairline, _) => {
-                let color = early(t.dim.mix(t.base, 0.35));
-                canvas.rounded_frame(&shape, 1, color, color);
-            }
-            (Border::None, _) => {}
+            _ if self.grown <= 0.0 => (0, color),
+            (Border::Edge, _) | (_, Some(_)) => (LINE, color),
+            (Border::Hairline, _) => (1, early(t.dim.mix(t.base, 0.35))),
+            (Border::None, _) => (0, color),
+        };
+        if wide > 0 {
+            canvas.rounded_frame(&shape, wide, color, color);
         }
         canvas.cut(&shape);
+        canvas.set_clip(outer.inset(-canvas::SHADOW));
+        canvas.ears(outer, self.ears(), wide, color, t.base);
         if self.scene.border == Border::None {
-            canvas.set_clip(outer.inset(-canvas::SHADOW));
             canvas.shadow(&shape, 0.5 * self.grown);
         }
     }

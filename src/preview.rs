@@ -799,6 +799,7 @@ fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) 
     let (model, ui) = sample(name)?;
     let mut scene = views::scene(&ui, &model, &config.colors);
     scene.border = config.border();
+    scene.style = config.style;
     let mut frame = scene.frame_target(fonts.cell());
     let mut top = config.top as f32;
     let (mut reveal, mut grown) = (1.0, 1.0);
@@ -921,6 +922,7 @@ mod tests {
             let (model, ui) = sample(name).unwrap();
             let mut s = views::scene(&ui, &model, &config.colors);
             s.border = config.border();
+            s.style = config.style;
             assert!(s.cols > 0 && s.rows > 0.0, "{name} is empty");
             assert!(s.cols <= 96, "{name} is {} cells wide", s.cols);
             let (frame, (_, high)) = (s.frame_target(cell), crate::shell::size(cell, config.top));

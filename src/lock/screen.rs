@@ -425,6 +425,7 @@ impl Screen {
         };
         let mut scene = lock::scene(&field, &self.config.colors);
         scene.border = self.config.border();
+        scene.style = self.config.style;
         Some(scene)
     }
 

@@ -13,6 +13,7 @@ mod notes;
 mod preview;
 mod render;
 mod settings;
+mod setup;
 mod shell;
 mod sources;
 mod state;
@@ -61,6 +62,9 @@ Without a command, isle runs the island. Commands talk to the running one:
            try another outline until the next start
   quit     stop the island
 
+  setup [--yes] [--undo]
+           connect isle with Hyprland, and turn off other bars and notification
+           daemons. It asks before each change. Undo takes it all back
   settings open the settings in your editor. They apply when you save
   config   print all settings with their defaults
   lock [--now]
@@ -110,6 +114,9 @@ fn run(args: &[&str]) -> Result<()> {
             Ok(())
         }
         ["settings"] => settings::edit(),
+        ["setup", rest @ ..] if rest.iter().all(|a| ["--yes", "--undo"].contains(a)) => {
+            setup::run(rest)
+        }
         ["bindings"] => {
             // For `contrib/hyprland.lua`.
             print!("{}", config::bindings(&Config::load().0.keys));

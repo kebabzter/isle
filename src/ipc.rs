@@ -10,6 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use rustix::process::Pid;
 
 use crate::{
     launch::Mode,
@@ -84,6 +85,12 @@ pub fn send(word: &str) -> Result<()> {
         bail!("{}", reply.trim());
     }
     Ok(())
+}
+
+/// The process of the running island.
+pub fn running() -> Option<Pid> {
+    let stream = UnixStream::connect(path().ok()?).ok()?;
+    Some(rustix::net::sockopt::socket_peercred(&stream).ok()?.pid)
 }
 
 /// Removes the socket when the island quits.

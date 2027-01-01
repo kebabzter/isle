@@ -270,6 +270,33 @@ fn follow(tx: &Tx) -> Result<()> {
     }
 }
 
+/// A key and what it does.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Bind {
+    pub modmask: u32,
+    pub key: String,
+    pub description: String,
+    /// What kind of thing it does, as `HL.Dispatcher(close)`.
+    pub dispatcher: String,
+}
+
+/// All keys of Hyprland.
+pub fn binds() -> Result<Vec<Bind>> {
+    Ok(serde_json::from_str(&request("j/binds")?)?)
+}
+
+/// What Hyprland finds wrong with its config.
+pub fn config_errors() -> Result<String> {
+    Ok(request("configerrors")?.trim().to_owned())
+}
+
+/// Start a program as Hyprland would.
+pub fn start_program(line: &str) -> Result<()> {
+    let quoted = line.replace('\\', "\\\\").replace('"', "\\\"");
+    ask(&[format!("dispatch hl.dsp.exec_cmd(\"{quoted}\")"), format!("dispatch exec {line}")])
+}
+
 /// The keys that lead to isle.
 fn shortcuts() -> Vec<Shortcut> {
     request("j/binds").map(|binds| described(&binds)).unwrap_or_default()
@@ -278,13 +305,6 @@ fn shortcuts() -> Vec<Shortcut> {
 /// With a config in Lua, Hyprland does not say what a key does. So those for
 /// isle have the command as their description, such as `isle apps`.
 fn described(binds: &str) -> Vec<Shortcut> {
-    #[derive(Deserialize)]
-    struct Bind {
-        modmask: u32,
-        key: String,
-        #[serde(default)]
-        description: String,
-    }
     let binds: Vec<Bind> = serde_json::from_str(binds).unwrap_or_default();
     let command = |b: &Bind| Some(b.description.strip_prefix("isle ")?.trim().to_owned());
     let shortcut = |b: Bind| Some(Shortcut { command: command(&b)?, mods: b.modmask, name: b.key });

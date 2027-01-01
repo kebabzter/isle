@@ -51,7 +51,7 @@ impl Rect {
 const SQUIRCLE: f32 = 4.0;
 /// Corner length, relative to the radius of the circle it stands in for. This
 /// makes both pass through the same point on the diagonal.
-const REACH: f32 = 1.84;
+pub const REACH: f32 = 1.84;
 
 /// A rectangle with superellipse corners.
 #[derive(Clone, Copy, Debug)]
@@ -171,6 +171,33 @@ impl<'a> Canvas<'a> {
                 [mix(line.2, outside.2), mix(line.1, outside.1), mix(line.0, outside.0), alpha]
             });
         }
+    }
+
+    /// The curves that lead from the edge of the screen into the sides of a box
+    /// that hangs from it, `size` pixels long. A line goes along them, `t`
+    /// pixels wide.
+    pub fn ears(&mut self, r: Rect, size: i32, t: i32, line: Rgb, inside: Rgb) {
+        if size <= 0 {
+            return;
+        }
+        // They are what the corner of another box would leave out, if it stood
+        // right next to this one.
+        let other = Rect::new(0, 0, 4 * size, 4 * size);
+        let other = Rounded { rect: other, top: size as f32, bottom: 0.0 };
+        // `x` counts from the side of the box, and is negative inside.
+        let pixel = |x: i32, y: i32| {
+            let away = other.distance(x, y);
+            let fill = if x < 0 { 1.0 } else { (away + 0.5).clamp(0.0, 1.0) };
+            let on_line = if t > 0 { (t as f32 + 0.5 - away).clamp(0.0, 1.0) } else { 0.0 };
+            let c = inside.mix(line, on_line);
+            let part = |v: u8| (v as f32 * fill) as u8;
+            [part(c.2), part(c.1), part(c.0), (255.0 * fill) as u8]
+        };
+        // The line of the box itself would go on up to the edge.
+        let w = size + t;
+        let at = |i: usize| (i as i32 % w, i as i32 / w);
+        self.blit(Rect::new(r.x - size, r.y, w, size), |i| pixel(size - 1 - at(i).0, at(i).1));
+        self.blit(Rect::new(r.x + r.w - t, r.y, w, size), |i| pixel(at(i).0 - t, at(i).1));
     }
 
     /// Make everything outside a rounded box transparent.
@@ -327,6 +354,35 @@ mod tests {
         // On the diagonal it matches a circle of the same radius.
         let edge = (0..n).find(|&i| at(i, i) > 127).unwrap();
         assert!((3..=5).contains(&edge), "{edge}");
+    }
+
+    #[test]
+    fn ears_meet_the_edge_and_the_box() {
+        let (w, h, size) = (60, 30, 10);
+        let (line, inside) = (Rgb(200, 0, 0), Rgb(0, 0, 90));
+        let draw = |t: i32| {
+            let mut buf = vec![0; (w * h * 4) as usize];
+            let r = Rect::new(20, 0, 20, 30);
+            let mut c = Canvas::new(&mut buf, w, h);
+            c.fill(r, inside);
+            c.ears(r, size, t, line, inside);
+            move |x: i32, y: i32| {
+                <[u8; 4]>::try_from(&buf[((y * w + x) * 4) as usize..][..4]).unwrap()
+            }
+        };
+        let plain = draw(0);
+        assert_eq!(plain(19, 0), [90, 0, 0, 255], "next to the box");
+        assert!(plain(12, 0)[3] > 0 && plain(9, 0)[3] == 0, "{:?}", plain(12, 0));
+        assert_eq!((plain(12, 8)[3], plain(19, size)[3]), (0, 0), "only a curve");
+        for y in 0..h {
+            for x in 0..w {
+                assert_eq!(plain(x, y), plain(w - 1 - x, y), "{x} {y}");
+            }
+        }
+        let lined = draw(2);
+        assert_eq!(lined(21, 0), [90, 0, 0, 255], "no line across the way in");
+        assert_eq!(lined(20, size - 1), [0, 0, 200, 255], "it goes on along the box");
+        assert!((10..20).any(|x| lined(x, 1)[2] > 150), "and along the curve");
     }
 
     #[test]
