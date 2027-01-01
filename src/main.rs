@@ -50,8 +50,8 @@ Without a command, isle runs the island. Commands talk to the running one:
   mute, mic
            mute or unmute the sound or the microphone
   timer [MINUTES]
-           pause the timer, or let it go on. Without one, open its slide, or
-           start one of this many minutes, such as 25 or 1:30
+           open the timer, or start one of this many minutes, such as 25 or
+           1:30
   open     open the notification on screen, or else the inbox
   dismiss  put away the notification on screen
   clear    put away all notifications

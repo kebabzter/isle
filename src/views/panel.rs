@@ -439,7 +439,7 @@ fn timer(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
         s.ops.push(Op::Track { col: 0.0, row: MIDDLE, cells: WIDTH, value, color, handle: false });
         let first = if paused { "resume" } else { "pause" };
         word(s, 0.0, LAST, first, Action::ToggleTimer, t);
-        word(s, SECOND, LAST, "stop", Action::StopTimer, t);
+        word(s, SECOND, LAST, "reset", Action::ResetTimer, t);
         word(s, end - 7.0, LAST, "-5", Action::TimerStep(-5), t);
         word(s, end - 2.0, LAST, "+5", Action::TimerStep(5), t);
     } else {

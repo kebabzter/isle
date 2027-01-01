@@ -52,6 +52,9 @@ pub enum Action {
     StartTimer(u32),
     /// Make it longer or shorter by this many minutes.
     TimerStep(i32),
+    /// Back to the start, without running.
+    ResetTimer,
+    /// Put away one that is over.
     StopTimer,
     /// Show what is planned on a day.
     PickDay(Date),
@@ -639,9 +642,7 @@ pub enum Command {
     Volume(i32),
     ToggleMute,
     ToggleMic,
-    /// Pause or continue the timer, or go to its slide to start one.
-    ToggleTimer,
-    /// Start one of this many minutes.
+    /// Start a timer of this many minutes.
     StartTimer(u32),
     ToggleDnd,
     /// Make the screen brighter by this many percent.
@@ -762,6 +763,12 @@ impl Model {
             };
         }
         old
+    }
+
+    /// The length of the timer in minutes, to start it once more.
+    pub fn timer_minutes(&self) -> Option<u32> {
+        self.timer_left()?;
+        Some(((self.timer_length + 59) / 60).clamp(1, LONGEST as i64) as u32)
     }
 
     /// How much of the timer is over, from 0 to 1.
@@ -1621,6 +1628,9 @@ impl Ui {
                     slide.unwrap_or(if self.page == View::Panel { self.slide } else { last });
                 if self.page == View::Panel && self.slide == slide {
                     return self.close(now);
+                }
+                if slide == Slide::Timer {
+                    self.end_alarm(now);
                 }
                 if self.page != View::Panel {
                     self.open(View::Panel, monitor);
@@ -2728,7 +2738,9 @@ mod tests {
         assert_eq!(m.timer_length, 600);
         m.set_timer(Some(Timer::Paused(599)));
         assert_eq!(m.timer_length, 900, "five minutes more");
+        assert_eq!(m.timer_minutes(), Some(15), "all of it, to start again");
         m.set_timer(Some(Timer::Done));
+        assert_eq!(m.timer_minutes(), None);
         m.set_timer(Some(Timer::Running(1300 + 60)));
         assert_eq!(m.timer_length, 60, "another one");
     }

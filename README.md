@@ -55,7 +55,7 @@ dnd = false          # no key
 
 ## Timer
 
-Press `SUPER + SHIFT + T`, type the minutes and press `Enter`. `1:30` is an hour and a half. The same key pauses it.
+Press `SUPER + SHIFT + T`, type the minutes and press `Enter`. `1:30` is an hour and a half. While it runs, `Space` pauses it and `R` resets it.
 
 ## Lock screen
 

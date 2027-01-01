@@ -60,7 +60,8 @@ const PANEL: [&[(&str, &str, &str)]; 3] = [
     &[
         ("", "d", "do not disturb"),
         ("", "t", "timer"),
-        ("", "x", "dismiss, stop"),
+        ("", "r", "reset timer"),
+        ("", "x", "dismiss"),
         ("shift", "x", "dismiss all"),
         ("", "e", "full app"),
         ("", "q", "close"),

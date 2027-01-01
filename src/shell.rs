@@ -432,12 +432,6 @@ impl App {
             }
             Event::Command(Command::ToggleMute) => self.act(Action::ToggleMute),
             Event::Command(Command::ToggleMic) => self.act(Action::ToggleMic),
-            Event::Command(Command::ToggleTimer) if self.model.timer_left().is_none() => {
-                self.ui.end_alarm(now);
-                self.ui.command(Command::Panel(Some(Slide::Timer)), &self.model, now);
-                self.typed_at = now;
-            }
-            Event::Command(Command::ToggleTimer) => self.act(Action::ToggleTimer),
             Event::Command(Command::StartTimer(minutes)) => {
                 self.act(Action::StartTimer(minutes));
             }
@@ -1278,6 +1272,12 @@ impl App {
                 let (minutes, unix) = (*minutes, self.model.unix);
                 self.change_timer(|timer| Some(timer.stepped(minutes, unix)), now);
             }
+            Action::ResetTimer => {
+                if let Some(minutes) = self.model.timer_minutes() {
+                    self.ui.choose(minutes);
+                }
+                self.change_timer(|_| None, now);
+            }
             Action::StopTimer => {
                 self.ui.end_alarm(now);
                 self.change_timer(|_| None, now);
@@ -1826,8 +1826,10 @@ impl App {
             (Some('t'), _) if !on_timer => Action::Show(Slide::Timer),
             (Some('t'), _) => Action::ToggleTimer,
             // Only where it can be seen, as there is no way back.
-            (Some('x'), _) if on_timer && self.ui.is_typing() => return self.ui.untype(true),
-            (Some('x'), _) if on_timer => Action::StopTimer,
+            (Some('r' | 'x'), _) if on_timer && self.ui.is_typing() => {
+                return self.ui.untype(true);
+            }
+            (Some('r' | 'x'), _) if on_timer => Action::ResetTimer,
             (Some('x'), _) if self.ui.slide() == Slide::Inbox => {
                 if fine {
                     Action::ClearNotes
