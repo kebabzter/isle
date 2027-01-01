@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use super::{text::scaled, theme::Rgb};
 
 /// Integer pixel rectangle.
@@ -51,15 +53,13 @@ impl Rect {
     }
 }
 
-/// Exponent of the corner curve. Above 2 the curvature falls to zero where the
-/// corner meets the straight edge, so the outline is G2 continuous: no visible
-/// seam, unlike a circular arc.
-const SQUIRCLE: f32 = 4.0;
 /// Corner length, relative to the radius of the circle it stands in for. This
 /// makes both pass through the same point on the diagonal.
 pub const REACH: f32 = 1.84;
 
-/// A rectangle with superellipse corners.
+/// A rectangle with superellipse corners, x⁴ + y⁴ = r⁴. With an exponent above 2
+/// the curvature falls to zero where the corner meets the straight edge, so the
+/// outline is G2 continuous: no visible seam, unlike a circular arc.
 #[derive(Clone, Copy, Debug)]
 pub struct Rounded {
     rect: Rect,
@@ -92,11 +92,13 @@ impl Rounded {
         if u <= 0.0 || v <= 0.0 {
             return u.max(v) - reach;
         }
-        let sum = u.powf(SQUIRCLE) + v.powf(SQUIRCLE);
-        let norm = sum.powf(1.0 / SQUIRCLE);
+        // This runs for every pixel at a corner in every frame, and roots are far
+        // faster than powers.
+        let (uu, vv) = (u * u, v * v);
+        let sum = uu * uu + vv * vv;
+        let norm = sum.sqrt().sqrt();
         // Dividing by the slope turns the implicit value into a distance.
-        let slope = (u.powf(2.0 * SQUIRCLE - 2.0) + v.powf(2.0 * SQUIRCLE - 2.0)).sqrt()
-            / sum.powf(1.0 - 1.0 / SQUIRCLE);
+        let slope = (uu * uu * uu + vv * vv * vv).sqrt() / (sum / norm);
         (norm - reach) / slope
     }
 
@@ -140,6 +142,69 @@ const SHADOWS: [Shadow; 3] = [
 fn blurred(at: f32) -> f32 {
     let t = ((1.0 - at) / 2.0).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// The nearest part of a colour. `f32::round` is a slow call on most processors.
+fn rounded(part: f32) -> u8 {
+    (part + 0.5) as u8
+}
+
+/// The shadow of a box without its plain parts: in the middle of a side, all rows
+/// or columns are the same. So boxes of most sizes have the same one, and it is
+/// only worked out again while the box grows out of the line.
+#[derive(Default)]
+struct Halo {
+    /// Columns from the side to the middle, and all rows.
+    size: (i32, i32),
+    /// Radius, strength and scale.
+    looks: (f32, f32, f32),
+    /// Rows from the top or the bottom to where they are all the same.
+    near: i32,
+    dark: Vec<f32>,
+}
+
+thread_local! {
+    static HALO: RefCell<Halo> = RefCell::default();
+}
+
+impl Halo {
+    /// The one for a box like this, not drawn yet.
+    fn around(r: Rect, radius: f32, strength: f32, scale: f32) -> Halo {
+        let reach = scaled(SHADOW, scale);
+        // Further in than this, only the distance to one edge counts.
+        let fall = SHADOWS.iter().map(|s| s.drop + s.spread.abs()).fold(0.0, f32::max);
+        let near = reach + (radius + fall * scale).ceil() as i32 + 1;
+        let cols = (near + 1).min((r.w + 2 * reach + 1) / 2);
+        let rows = (2 * near + 3).min(r.h + 2 * reach);
+        Halo { size: (cols, rows), looks: (radius, strength, scale), near, dark: Vec::new() }
+    }
+
+    fn drawn(mut self, reach: i32) -> Halo {
+        let ((cols, rows), (radius, strength, scale)) = (self.size, self.looks);
+        let outside = |at: i32| (reach - at) as f32 - 0.5;
+        for y in 0..rows {
+            let (above, below) = (outside(y), outside(rows - 1 - y));
+            self.dark.extend((0..cols).map(|x| {
+                1.0 - SHADOWS.iter().fold(1.0, |light, s| {
+                    let (more, drop) = (radius - s.spread * scale, s.drop * scale);
+                    let (qx, qy) = (outside(x) + more, (above + drop).max(below - drop) + more);
+                    let (ox, oy) = (qx.max(0.0), qy.max(0.0));
+                    // How far outside of this shadow, or inside if negative.
+                    let away = (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - radius;
+                    light * (1.0 - s.dark * strength * blurred(away / (s.blur * scale)))
+                })
+            }));
+        }
+        self
+    }
+
+    /// The row that is this far down in a shadow of some height.
+    fn row(&self, y: i32, height: i32) -> &[f32] {
+        let (cols, rows) = self.size;
+        let up = height - 1 - y;
+        let y = if up <= self.near { rows - 1 - up } else { y.min(self.near + 1) };
+        &self.dark[(y * cols) as usize..][..cols as usize]
+    }
 }
 
 /// A view on a premultiplied BGRA buffer, the byte order of `wl_shm` ARGB8888.
@@ -240,35 +305,47 @@ impl<'a> Canvas<'a> {
     /// Darken what is around a box, as if it floated above it. At a `strength`
     /// below 1 it is fainter.
     pub fn shadow(&mut self, shape: &Rounded, strength: f32, scale: f32) {
-        let r = shape.rect;
-        let area = r.inset(-scaled(SHADOW, scale)).intersect(&self.clip);
-        let (half_w, half_h) = (r.w as f32 / 2.0, r.h as f32 / 2.0);
-        let (cx, cy) = (r.x as f32 + half_w, r.y as f32 + half_h);
-        let radius = shape.bottom / REACH;
-        for y in area.y..area.y + area.h {
-            let inside = y >= r.y + shape.top as i32 && y < r.y + r.h - shape.bottom as i32;
-            let mut x = area.x;
-            while x < area.x + area.w {
-                if inside && x == r.x {
-                    x += r.w;
-                    continue;
-                }
-                let px = &mut self.data[((y * self.w + x) * 4) as usize + 3];
-                x += 1;
-                if *px == 255 {
-                    continue;
-                }
-                let (dx, dy) = ((x as f32 - 0.5 - cx).abs(), y as f32 + 0.5 - cy);
-                let light = SHADOWS.iter().fold(1.0, |light, s| {
-                    let qx = dx - half_w - s.spread * scale + radius;
-                    let qy = (dy - s.drop * scale).abs() - half_h - s.spread * scale + radius;
-                    // How far outside of this shadow, or inside if negative.
-                    let away = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
-                    light * (1.0 - s.dark * strength * blurred(away / (s.blur * scale)))
-                });
-                *px += ((255 - *px) as f32 * (1.0 - light)).round() as u8;
+        HALO.with_borrow_mut(|halo| {
+            let (r, reach) = (shape.rect, scaled(SHADOW, scale));
+            let wanted = Halo::around(r, shape.bottom / REACH, strength, scale);
+            if halo.size != wanted.size || halo.looks != wanted.looks {
+                *halo = wanted.drawn(reach);
             }
-        }
+            let whole = r.inset(-reach);
+            let area = whole.intersect(&self.clip);
+            let (left, right) = (area.x, area.x + area.w);
+            for y in area.y..area.y + area.h {
+                let row = halo.row(y - whole.y, whole.h);
+                let inside = y >= r.y + shape.top as i32 && y < r.y + r.h - shape.bottom as i32;
+                // All of these columns are in the middle, where it is the same.
+                let plain = (whole.x + halo.size.0, whole.x + whole.w - halo.size.0);
+                let within = y >= r.y && y < r.y + r.h;
+                let skipped = match (inside, within) {
+                    (true, _) => (r.x, r.x + r.w),
+                    // The box covers them.
+                    (_, true) => (plain.0.max(r.x), plain.1.min(r.x + r.w)),
+                    _ => plain,
+                };
+                let skipped = (skipped.0.clamp(left, right), skipped.1.clamp(left, right));
+                let skipped = (skipped.0, skipped.1.max(skipped.0));
+                let at = |x: i32| ((y * self.w + x) * 4) as usize;
+                for part in [left..skipped.0, skipped.1..right] {
+                    let under = self.data[at(part.start)..at(part.end)].chunks_exact_mut(4);
+                    for (x, px) in part.zip(under) {
+                        let end = (x - whole.x).min(whole.x + whole.w - 1 - x) as usize;
+                        px[3] += rounded((255 - px[3]) as f32 * row[end.min(row.len() - 1)]);
+                    }
+                }
+                if !within {
+                    let dark = u32::from_le_bytes([0, 0, 0, rounded(255.0 * row[row.len() - 1])]);
+                    let under = self.data[at(skipped.0)..at(skipped.1)].as_chunks_mut().0;
+                    for px in under {
+                        // Nothing else is drawn out here.
+                        *px = (u32::from_le_bytes(*px) | dark).to_le_bytes();
+                    }
+                }
+            }
+        });
     }
 
     /// Fade an opaque area towards another picture: some boxes on a plain colour.
@@ -277,18 +354,25 @@ impl<'a> Canvas<'a> {
             return;
         }
         let r = area.intersect(&self.clip);
+        let share = share.min(1.0);
         for y in r.y..r.y + r.h {
-            let boxed = boxes.iter().any(|(b, _)| y >= b.y && y < b.y + b.h);
-            for x in r.x..r.x + r.w {
-                let on = boxes
-                    .iter()
-                    .filter(|_| boxed)
-                    .find(|(b, _)| x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h);
-                let to = on.map_or(plain, |(_, c)| *c);
-                let o = ((y * self.w + x) * 4) as usize;
-                let px = &mut self.data[o..o + 3];
-                let c = Rgb(px[2], px[1], px[0]).mix(to, share.min(1.0));
-                px.copy_from_slice(&[c.2, c.1, c.0]);
+            let (from, to) = (((y * self.w + r.x) * 4) as usize, (r.w * 4) as usize);
+            let row = &mut self.data[from..from + to];
+            let on: Vec<_> = boxes.iter().filter(|(b, _)| y >= b.y && y < b.y + b.h).collect();
+            if on.is_empty() {
+                // Most rows, and quick without a look at each pixel.
+                let to = [plain.2, plain.1, plain.0].map(|c| c as f32 * share + 0.5);
+                for px in row.chunks_exact_mut(4) {
+                    for (c, to) in px.iter_mut().zip(to) {
+                        *c = (*c as f32 * (1.0 - share) + to) as u8;
+                    }
+                }
+                continue;
+            }
+            for (x, px) in (r.x..).zip(row.chunks_exact_mut(4)) {
+                let to = on.iter().find(|(b, _)| x >= b.x && x < b.x + b.w).map_or(plain, |b| b.1);
+                let c = Rgb(px[2], px[1], px[0]).mix(to, share);
+                px[..3].copy_from_slice(&[c.2, c.1, c.0]);
             }
         }
     }
@@ -297,20 +381,38 @@ impl<'a> Canvas<'a> {
         let r = area.intersect(&self.clip);
         for y in r.y..r.y + r.h {
             for x in r.x..r.x + r.w {
-                let o = ((y * self.w + x) * 4) as usize;
                 let k = by(x, y);
-                self.data[o..o + 4].iter_mut().for_each(|b| *b = (*b as f32 * k).round() as u8);
+                if k < 1.0 {
+                    let o = ((y * self.w + x) * 4) as usize;
+                    self.data[o..o + 4].iter_mut().for_each(|b| *b = rounded(*b as f32 * k));
+                }
             }
         }
     }
 
     /// Blend an 8-bit coverage mask in a single colour.
     pub fn mask(&mut self, x: i32, y: i32, w: i32, h: i32, mask: &[u8], c: Rgb) {
-        self.blit(Rect::new(x, y, w, h), |i| {
-            let a = mask[i] as u32;
-            let pm = |v: u8| (v as u32 * a / 255) as u8;
-            [pm(c.2), pm(c.1), pm(c.0), a as u8]
-        });
+        let r = Rect::new(x, y, w, h).intersect(&self.clip);
+        if r.is_empty() {
+            return;
+        }
+        let c = [c.2, c.1, c.0, 255].map(u32::from);
+        for row in r.y..r.y + r.h {
+            let from = ((row - y) * w + r.x - x) as usize;
+            let to = ((row * self.w + r.x) * 4) as usize;
+            let under = self.data[to..to + (r.w * 4) as usize].chunks_exact_mut(4);
+            for (px, a) in under.zip(&mask[from..from + r.w as usize]) {
+                match *a as u32 {
+                    0 => {}
+                    255 => px.copy_from_slice(&c.map(|v| v as u8)),
+                    a => {
+                        for (d, v) in px.iter_mut().zip(c) {
+                            *d = (v * a / 255 + (*d as u32 * (255 - a) + 127) / 255) as u8;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Blend a straight-alpha RGBA image, used for colour emoji.

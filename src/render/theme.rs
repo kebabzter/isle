@@ -7,7 +7,8 @@ pub struct Rgb(pub u8, pub u8, pub u8);
 impl Rgb {
     /// This colour with a share of another one mixed in.
     pub fn mix(self, other: Rgb, share: f32) -> Rgb {
-        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * share).round() as u8;
+        // `f32::round` is a slow call, and this runs for whole areas of pixels.
+        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * share + 0.5) as u8;
         Rgb(mix(self.0, other.0), mix(self.1, other.1), mix(self.2, other.2))
     }
 
