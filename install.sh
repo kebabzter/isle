@@ -67,10 +67,23 @@ from_archive() {
         die "the build does not run on this system. To make your own, see $repo#from-source"
 
     install -Dm755 "$dir/isle/isle" "$prefix/bin/isle"
-    install -Dm644 "$dir/isle/hyprland.lua" "$prefix/share/isle/hyprland.lua"
-    install -Dm644 "$dir/isle/config.toml" "$prefix/share/isle/config.toml"
+    share hyprland.lua isle/hyprland.lua
+    share config.toml isle/config.toml
+    share isle.1 man/man1/isle.1
+    share completions/isle.bash bash-completion/completions/isle
+    share completions/_isle zsh/site-functions/_isle
+    share completions/isle.fish fish/vendor_completions.d/isle.fish
+    for path in "$dir"/isle/tabs/* "$dir"/isle/colors/*; do
+        name=${path#"$dir/isle/"}
+        share "$name" "isle/$name"
+    done
     isle=$prefix/bin/isle
     printf 'isle is in %s\n' "$isle"
+}
+
+# Put a file from the archive below `share`. Older releases do not have all.
+share() {
+    [ ! -f "$dir/isle/$1" ] || install -Dm644 "$dir/isle/$1" "$prefix/share/$2"
 }
 
 main "$@"

@@ -26,6 +26,14 @@ use edit::{Change, Comment};
 
 /// What to load in Hyprland, for those who only have the program.
 const LUA: &str = include_str!("../../contrib/hyprland.lua");
+/// What `install.sh` puts into `share` next to the program.
+const SHARED: [&str; 5] = [
+    "isle",
+    "man/man1/isle.1",
+    "bash-completion/completions/isle",
+    "zsh/site-functions/_isle",
+    "fish/vendor_completions.d/isle.fish",
+];
 
 pub fn run(args: &[&str]) -> Result<()> {
     let mut talk = Talk { yes: args.contains(&"--yes") };
@@ -610,9 +618,24 @@ fn undo(talk: &mut Talk) -> Result<()> {
     if this() == "/usr/bin/isle" {
         println!("To remove the program: sudo pacman -R isle");
     } else {
-        println!("To remove the program: rm -r ~/.local/bin/isle ~/.local/share/isle");
+        let files = installed(&place.home, Path::new(&this()));
+        let files: Vec<String> = files.iter().map(|path| place.short(path)).collect();
+        println!("To remove the program: rm -r {}", files.join(" "));
     }
     Ok(())
+}
+
+/// The program and what came with it, as far as it is there.
+fn installed(home: &Path, exe: &Path) -> Vec<PathBuf> {
+    let prefix = exe.parent().and_then(Path::parent).unwrap_or(home);
+    let mut all: Vec<PathBuf> = SHARED.map(|file| prefix.join("share").join(file)).into();
+    // Setup may have put something there as well.
+    all.push(home.join(".local/share/isle"));
+    all.sort();
+    all.dedup();
+    all.retain(|path| path.exists());
+    all.insert(0, exe.to_owned());
+    all
 }
 
 /// Services that setup turned off, to turn them on again.
@@ -698,6 +721,33 @@ mod tests {
         assert!(own.contains(&(Bound::Apps, "F1".into())));
         assert!(!own.iter().any(|(b, _)| *b == Bound::Load));
         assert_eq!(own.len(), usual.len() - 2);
+    }
+
+    #[test]
+    fn knows_what_was_installed() {
+        let home = env::temp_dir().join(format!("isle-installed-{}", std::process::id()));
+        let share = home.join(".local/share");
+        for file in &SHARED[..3] {
+            fs::create_dir_all(share.join(file)).unwrap();
+        }
+        let exe = home.join(".local/bin/isle");
+        let all =
+            [exe.clone(), share.join(SHARED[2]), share.join(SHARED[0]), share.join(SHARED[1])];
+        assert_eq!(installed(&home, &exe), all);
+        // One that was only built, and then connected.
+        let exe = home.join("isle/target/release/isle");
+        assert_eq!(installed(&home, &exe), [exe.clone(), share.join("isle")]);
+        fs::remove_dir_all(home).unwrap();
+        // Nothing else ends up there.
+        let script = include_str!("../../install.sh");
+        let shared = script.lines().filter_map(|l| l.trim().strip_prefix("share "));
+        let mut count = 0;
+        for to in shared.filter_map(|files| files.split(' ').nth(1)) {
+            let to = to.trim_matches('"');
+            assert!(SHARED.iter().any(|known| to.starts_with(known)), "{to}");
+            count += 1;
+        }
+        assert!(count >= SHARED.len());
     }
 
     #[test]

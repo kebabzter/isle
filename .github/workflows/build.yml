@@ -35,7 +35,9 @@ jobs:
       - name: pack
         run: |
           mkdir isle
-          cp target/release/isle contrib/hyprland.lua contrib/config.toml README.md LICENSE assets/LICENSE-phosphor isle/
+          cp target/release/isle contrib/hyprland.lua contrib/config.toml contrib/isle.1 README.md LICENSE assets/LICENSE-phosphor isle/
+          cp -r contrib/completions contrib/tabs isle/
+          [ ! -d contrib/colors ] || cp -r contrib/colors isle/
           tar -czf isle-x86_64-linux.tar.gz isle
       - uses: actions/upload-artifact@v4
         with:
