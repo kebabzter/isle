@@ -452,7 +452,10 @@ impl Config {
                 problems.extend(problem(line_of(text, "keys", name), name, known));
             }
         }
-        self.keys.retain(|bound, _| !matches!(bound, Bound::Own(n) if !programs.contains(n)));
+        // The others work as soon as there is a program.
+        let known = Bound::BUILT_IN.map(|(_, name)| name);
+        let typo = |name: &&str| !programs.contains(name) && typo::near(name, known).is_some();
+        self.keys.retain(|bound, _| !matches!(bound, Bound::Own(name) if typo(name)));
         problems
     }
 
@@ -908,8 +911,8 @@ mod tests {
                     crypto = 'F2'\nloads = 'F3'\nrestrat = 'F4'\ntimer = 'F5'";
         let mut c = parse(text);
         let problems = c.without_programs(text, &dir);
-        // One that may not run yet may later.
-        assert_eq!(bindings(&c.keys), "timer\tF5\nloads\tF3\nweather\tF1\n");
+        // One that is not there yet, or may not run, may later.
+        assert_eq!(bindings(&c.keys), "timer\tF5\ncrypto\tF2\nloads\tF3\nweather\tF1\n");
         let mut said: Vec<String> = problems.iter().map(ToString::to_string).collect();
         said.sort();
         assert_eq!(

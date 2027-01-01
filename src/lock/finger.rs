@@ -36,6 +36,9 @@ const MOST: u32 = 5;
 const PATIENCE: Duration = Duration::from_secs(10);
 /// After sleep, a reader is not there at once.
 const TRIES: u32 = 5;
+/// Before trying a reader again that stopped by itself. Many do after some minutes
+/// of waiting, so that they do not get too hot.
+const REST: Duration = Duration::from_millis(if cfg!(test) { 400 } else { 60_000 });
 const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1000 });
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -176,9 +179,10 @@ fn follow(
     let mut judge = Judge { running: None, wrong };
     let mut reader: Option<Reader> = None;
     let mut tries = TRIES;
+    let mut rests = false;
     loop {
         if judge.had_enough() {
-            tries = 0;
+            (tries, rests) = (0, false);
         }
         if reader.is_none() && tries > 0 {
             tries -= 1;
@@ -188,16 +192,24 @@ fn follow(
                 Err(_) => {}
             }
         }
-        let patience = if reader.is_none() && tries > 0 { PAUSE } else { Duration::MAX };
+        let patience = match reader {
+            None if tries > 0 => PAUSE,
+            None if rests => REST,
+            _ => Duration::MAX,
+        };
         let message = match inbox.recv_timeout(patience) {
             Ok(Turn::Heard(message)) => message,
             Ok(Turn::Closed) => bail!("the system bus closed"),
             Ok(Turn::Over) | Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Timeout) => {
+                tries = tries.max(1);
+                continue;
+            }
         };
         // How often to try to get the reader again, if it has to let go of it.
         let next = if let Some(asleep) = sleep(&message) {
             // Anyone can send this one as well, but all it does is to start again.
+            rests = false;
             if asleep { 0 } else { TRIES }
         } else if let Some(verdict) = hear(&mut judge, &message) {
             tell(verdict);
@@ -208,7 +220,10 @@ fn follow(
                     Err(e) => report(&e),
                 },
                 (Verdict::Right, _) => break,
-                (Verdict::Failed, _) => report(&anyhow!("the reader has stopped")),
+                (Verdict::Failed, _) => {
+                    report(&anyhow!("the reader has stopped"));
+                    rests = true;
+                }
                 _ => {}
             }
             0
@@ -593,9 +608,13 @@ mod tests {
         scene.finger("verify-unknown-error", true);
         assert_eq!(scene.next(), Some(Verdict::Failed));
         scene.asked.expect(&["stop", "release"]);
-        // It has given up.
+        // It rests, and a match means nothing meanwhile.
         scene.finger("verify-match", true);
         scene.asked.nothing_more();
+        assert_eq!(scene.said.try_recv().ok(), None);
+        scene.asked.expect(&["claim", "start"]);
+        scene.finger("verify-match", true);
+        assert_eq!(scene.next(), Some(Verdict::Right));
         scene.end().unwrap();
     }
 

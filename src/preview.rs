@@ -1082,4 +1082,65 @@ mod tests {
             }
         }
     }
+
+    /// Without a line there is no time that the content has to make way for.
+    #[test]
+    fn nothing_is_cut_off_without_a_line() {
+        use crate::render::scene::Op;
+
+        let config = Config::default();
+        let mut fonts = Fonts::new(&config.font, &config.icon_font, config.font_size);
+        let (w, h) = picture(&fonts);
+        let mut seen = 0;
+        for name in SAMPLES {
+            let (model, ui) = sample(name).unwrap();
+            let scene = views::scene(&ui, &model, &config.colors);
+            // As the query of the launcher before anyone types.
+            if !scene.ops.iter().any(|op| matches!(op, Op::Text { text, .. } if text.is_empty())) {
+                continue;
+            }
+            seen += 1;
+            let mut drawn = |grown: f32| {
+                let paint = Paint {
+                    scene: &scene,
+                    theme: &config.colors,
+                    frame: scene.frame_target(fonts.cell()),
+                    centre: w / 2,
+                    top: 10,
+                    reveal: 1.0,
+                    shift: 0,
+                    cursor_on: true,
+                    gauges: &[],
+                    hinted: 1.0,
+                    shine: None,
+                    hover: None,
+                    radius: config.radius,
+                    scale: 1.0,
+                    line: &Line::none(1.0),
+                    grown,
+                };
+                let mut data = vec![0; (w * h * 4) as usize];
+                paint.draw(&mut Canvas::new(&mut data, w, h), &mut fonts);
+                let base = config.colors.base;
+                let plain = [base.2, base.1, base.0, 255];
+                data.chunks_exact(4).filter(|px| px[3] == 255 && **px != plain).count()
+            };
+            let (almost, whole) = (drawn(0.99), drawn(1.0));
+            assert!(almost * 10 > whole * 9, "{name}: {almost} of {whole} pixels");
+        }
+        assert!(seen > 0);
+    }
+
+    /// Each picture on screen asks for a look at the next one. If that differed
+    /// just because of the time in between, it would never come to rest.
+    #[test]
+    fn a_moment_later_every_view_looks_the_same() {
+        let theme = &Config::default().colors;
+        for name in SAMPLES {
+            let (mut model, ui) = sample(name).unwrap();
+            let before = views::scene(&ui, &model, theme);
+            model.instant += Duration::from_millis(6);
+            assert!(views::scene(&ui, &model, theme) == before, "{name} changes all the time");
+        }
+    }
 }

@@ -115,6 +115,17 @@ impl Place {
         if in_path("isle") { "isle".into() } else { self.isle() }
     }
 
+    /// The copy that an older version left in the home folder. Nobody else would
+    /// bring it up to date. Returns whether it was old.
+    fn renew(&self) -> Result<bool> {
+        let file = self.home.join(".local/share/isle/hyprland.lua");
+        let old = fs::read_to_string(&file).is_ok_and(|text| text != LUA);
+        if old {
+            change(&file, LUA)?;
+        }
+        Ok(old)
+    }
+
     /// The line that loads what isle needs from Hyprland.
     fn line(&self) -> Result<String> {
         let exe = PathBuf::from(this());
@@ -209,6 +220,7 @@ fn set_up(talk: &mut Talk) -> Result<()> {
 
     let loaded = files.iter().any(|(_, text)| text.lines().any(edit::loads));
     let by_hand = binds.iter().any(|b| b.description == "isle apps");
+    let renewed = place.renew()?;
     if loaded || by_hand {
         println!("Hyprland knows isle already.");
     } else {
@@ -227,7 +239,7 @@ fn set_up(talk: &mut Talk) -> Result<()> {
         change(path, text)?;
     }
     let inside = env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
-    if inside && !writes.is_empty() {
+    if inside && (renewed || !writes.is_empty()) {
         reload(&before, &files)?;
     }
     for unit in units {
@@ -492,7 +504,8 @@ pub fn restart() -> Result<()> {
     hyprland::config_errors().context("Hyprland does not answer")?;
     end()?;
     let path = this();
-    hyprland::start_program(&path)?;
+    // A shell takes it apart.
+    hyprland::start_program(&format!("'{}'", path.replace('\'', "'\\''")))?;
     for _ in 0..60 {
         if ipc::running().is_some() {
             return Ok(());

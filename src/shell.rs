@@ -483,8 +483,8 @@ impl App {
             self.sync_edges();
         }
         for edge in self.screens.iter_mut().filter_map(|s| s.edge.as_mut()) {
-            // The same, but with other colours.
-            edge.line = Line::default();
+            // The same, but with other colours. No line is ever equal to this one.
+            edge.line = Line::none(0.0);
         }
         self.twins.iter_mut().for_each(|t| t.dirty = true);
         self.dirty = self.island.is_some();

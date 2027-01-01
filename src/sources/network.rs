@@ -21,7 +21,7 @@ use zbus::{
     MatchRule,
     blocking::{Connection, Proxy, proxy::Builder},
     message::Type,
-    proxy::{CacheProperties, MethodFlags},
+    proxy::CacheProperties,
     zvariant::{ObjectPath, OwnedObjectPath, OwnedValue},
 };
 
@@ -251,12 +251,14 @@ fn percent(quality: f32) -> u8 {
 
 /// The name of the network that iwd has this interface in, and how strong it is.
 fn iwd(bus: &Bus, interface: &str) -> Result<(Option<String>, Option<u8>)> {
+    // It may be installed, but nobody asked for it to run.
+    if !bus.has(IWD)? {
+        return Ok((None, None));
+    }
     let bus = bus.calls()?;
     let all = proxy(&bus, IWD, "/", "org.freedesktop.DBus.ObjectManager")?;
-    // It may be installed, but nobody asked for it to run.
-    let flags = MethodFlags::NoAutoStart.into();
-    let objects: Option<Objects> = all.call_with_flags("GetManagedObjects", flags, &())?;
-    let Some(link) = objects.and_then(|all| station(&all, interface)) else {
+    let objects: Objects = all.call("GetManagedObjects", &())?;
+    let Some(link) = station(&objects, interface) else {
         return Ok((None, None));
     };
     let station = proxy(&bus, IWD, &link.station, STATION)?;

@@ -733,7 +733,9 @@ impl Paint<'_> {
     }
 
     fn is_time(&self, op: &Op) -> bool {
-        matches!(op, Op::Text { text, .. } if self.grown < 1.0 && *text == self.line.time)
+        // Without a line there is no time that could move.
+        let time = Some(&self.line.time).filter(|time| !time.is_empty() && self.grown < 1.0);
+        matches!(op, Op::Text { text, .. } if Some(text) == time)
     }
 
     fn sweep(&self, col: f32, row: f32) -> Sweep {
@@ -796,7 +798,10 @@ impl Paint<'_> {
                 || h.row >= self.scene.rows
                 || matches!(
                     h.click,
-                    Some(Action::VolumeSlider | Action::SeekSlider | Action::Pick(_))
+                    Some(Action::VolumeSlider
+ | Action::LightSlider
+ | Action::SeekSlider
+ | Action::Pick(_))
                 )
                 // A whole notification, which unfolds.
                 || h.rows > 1.3

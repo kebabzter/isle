@@ -2,12 +2,12 @@
 
 use std::{collections::HashMap, time::Duration};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use zbus::{
     MatchRule,
-    blocking::{Connection, Proxy, proxy::Builder},
+    blocking::{Connection, Proxy, fdo::DBusProxy, proxy::Builder},
     message::Type,
-    proxy::{CacheProperties, MethodFlags},
+    proxy::CacheProperties,
     zvariant::{ObjectPath, OwnedObjectPath, OwnedValue},
 };
 
@@ -82,11 +82,9 @@ fn proxy<'a>(bus: &Connection, path: &'a str, interface: &'a str) -> Result<Prox
 }
 
 fn read(bus: &Connection) -> Result<Vec<Device>> {
-    let manager = proxy(bus, "/", MANAGER)?;
     // Do not bring it back while someone stops it.
-    let flags = MethodFlags::NoAutoStart.into();
-    let objects: Option<Objects> = manager.call_with_flags("GetManagedObjects", flags, &())?;
-    Ok(devices(&objects.context("no answer")?))
+    ensure!(DBusProxy::new(bus)?.name_has_owner(NAME.try_into()?)?, "it does not run");
+    Ok(devices(&proxy(bus, "/", MANAGER)?.call("GetManagedObjects", &())?))
 }
 
 /// The paired ones by name. If there are too many, connected ones come first.
