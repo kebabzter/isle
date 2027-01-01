@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use rustix::process::{Pid, Signal, getuid, kill_process};
+use rustix::process::{Pid, Signal, getuid, kill_process, test_kill_process};
 
 use crate::{
     config::{self, Bound, Config, Keys},
@@ -468,21 +468,22 @@ fn lock(talk: &mut Talk, place: &Place) -> Result<bool> {
 
 /// Start isle, or the new version of it.
 fn start() -> Result<()> {
-    let path = this();
     if let Some(pid) = ipc::running() {
         let exe = fs::read_link(format!("/proc/{}/exe", pid.as_raw_nonzero())).unwrap_or_default();
-        if exe == Path::new(&path) {
+        if exe == Path::new(&this()) {
             return Ok(());
         }
         // An older one, whose file has been replaced.
-        ipc::send("quit")?;
-        for _ in 0..40 {
-            if ipc::running().is_none() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
     }
+    restart()
+}
+
+/// End the island of this compositor, and start the isle that this is.
+pub fn restart() -> Result<()> {
+    // Without it nothing would start the next one, so the old one stays.
+    hyprland::config_errors().context("Hyprland does not answer")?;
+    end()?;
+    let path = this();
     hyprland::start_program(&path)?;
     for _ in 0..60 {
         if ipc::running().is_some() {
@@ -491,6 +492,38 @@ fn start() -> Result<()> {
         thread::sleep(Duration::from_millis(50));
     }
     bail!("isle does not start. Run `{path}` to see why");
+}
+
+/// End the island, by force if it does not listen.
+fn end() -> Result<()> {
+    let Some(island) = ipc::running() else { return Ok(()) };
+    let is_gone = || {
+        (0..200).any(|_| {
+            thread::sleep(Duration::from_millis(10));
+            test_kill_process(island).is_err()
+        })
+    };
+    if ipc::send("quit").is_ok() && is_gone() {
+        return Ok(());
+    }
+    // The keeper goes first, or it would start another one.
+    for pid in keeper(island).into_iter().chain([island]) {
+        let _ = kill_process(pid, Signal::KILL);
+    }
+    if is_gone() { Ok(()) } else { bail!("the isle that runs does not end") }
+}
+
+/// The process that brings an island back. In a terminal without one, the parent
+/// is some other program.
+fn keeper(island: Pid) -> Option<Pid> {
+    let exe = |pid: u32| {
+        let path = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+        // Only one of them may have started before an update.
+        Some(path.to_string_lossy().trim_end_matches(" (deleted)").to_owned())
+    };
+    let island = island.as_raw_nonzero().get() as u32;
+    let parent = *hyprland::ancestry(island).get(1)?;
+    Pid::from_raw(parent as i32).filter(|_| exe(parent).is_some_and(|p| Some(p) == exe(island)))
 }
 
 /// What else would be nice to have.
@@ -665,6 +698,22 @@ mod tests {
         assert!(own.contains(&(Bound::Apps, "F1".into())));
         assert!(!own.iter().any(|(b, _)| *b == Bound::Load));
         assert_eq!(own.len(), usual.len() - 2);
+    }
+
+    #[test]
+    fn only_isle_itself_is_a_keeper() {
+        // What started the tests is another program.
+        assert_eq!(keeper(rustix::process::getpid()), None);
+        let mut shell = Command::new("sh");
+        let mut shell = shell.args(["-c", "sh -c 'echo $$; read line'; :"]);
+        shell = shell.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut shell = shell.spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(shell.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let inner = Pid::from_raw(line.trim().parse().unwrap()).unwrap();
+        assert_eq!(keeper(inner), Some(Pid::from_child(&shell)));
+        drop(shell.stdin.take());
+        shell.wait().unwrap();
     }
 
     #[test]

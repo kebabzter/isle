@@ -69,6 +69,7 @@ Without a command, isle runs the island. Commands talk to the running one:
            none
   welcome  show the first keys to know, as after the installation
   quit     stop the island
+  restart  stop it and start it again, which an update needs
 
   setup [--yes] [--undo]
            connect isle with Hyprland, and turn off other bars and notification
@@ -143,6 +144,7 @@ fn run(args: &[&str]) -> Result<()> {
             Ok(())
         }
         ["settings"] => settings::edit(),
+        ["restart"] => setup::restart(),
         ["setup", rest @ ..] if rest.iter().all(|a| ["--yes", "--undo"].contains(a)) => {
             setup::run(rest)
         }
@@ -189,7 +191,7 @@ mod tests {
         }
         let known = |name: &&str| ipc::parse(name).is_ok();
         let values = ["vol", "light", "radius", "border"];
-        let here = ["setup", "settings", "config", "lock", "--version", "render"];
+        let here = ["restart", "setup", "settings", "config", "lock", "--version", "render"];
         for name in all.iter().filter(|name| !known(name)) {
             assert!(values.contains(name) || here.contains(name), "{name}");
         }

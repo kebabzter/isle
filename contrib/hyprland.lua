@@ -78,9 +78,6 @@ for _, default in ipairs(defaults) do
     local keys = chosen[command]
     if keys == nil or keys == true then keys = { table.unpack(default, 2) } end
     local line = path .. " " .. command
-    if command == "restart" then
-        line = "pkill -x isle; sleep 0.2; exec " .. path
-    end
     for _, key in ipairs(keys or {}) do
         bind(key, hl.dsp.exec_cmd(line), { description = "isle " .. command, locked = command == "lock" })
     end

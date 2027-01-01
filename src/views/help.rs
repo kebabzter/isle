@@ -215,8 +215,8 @@ mod tests {
     fn lists_commands_that_exist_and_have_a_key() {
         let keys = include_str!("../../contrib/hyprland.lua");
         for (command, _) in COMMANDS.into_iter().flatten() {
-            // Restarting is up to the shell, locking to another process, and the
-            // inbox needs no key.
+            // Restarting and locking are up to another process, and the inbox
+            // needs no key.
             let elsewhere = ["restart", "lock"].contains(command);
             assert!(elsewhere || ipc::parse(command).is_ok(), "{command}");
             let described = [format!("{{ \"{command}\", "), format!("\"isle {command}\"")]
