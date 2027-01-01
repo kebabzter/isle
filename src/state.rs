@@ -430,6 +430,8 @@ impl Timer {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Player {
+    /// Its name in the settings.
+    pub app: String,
     /// What the player calls this track. Empty if it cannot seek.
     pub id: String,
     pub title: String,
@@ -2735,6 +2737,7 @@ mod tests {
     fn playback_position_advances_only_while_playing() {
         let t = Instant::now();
         let mut p = Player {
+            app: "spotify".into(),
             id: String::new(),
             title: "x".into(),
             artist: String::new(),
@@ -2904,6 +2907,7 @@ mod tests {
         assert!(told(&m, "timer"));
         m.timer = Some(Timer::Done);
         m.player = Some(Player {
+            app: "spotify".into(),
             id: String::new(),
             title: "note 1".into(),
             artist: String::new(),

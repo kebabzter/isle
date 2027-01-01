@@ -1417,8 +1417,13 @@ impl App {
     /// Go on to the full tool behind the slide.
     fn open_tool(&mut self, now: Instant) {
         let open = &self.config.open;
+        let players = &self.config.players;
         let line = match self.ui.slide() {
-            Slide::Music => &open.music,
+            // With several players, the one that it shows.
+            Slide::Music => match &self.model.player {
+                Some(player) if players.contains(&open.music) => &player.app,
+                _ => &open.music,
+            },
             Slide::Sound => &open.sound,
             Slide::Time => &open.time,
             Slide::System => &open.system,

@@ -24,7 +24,7 @@ pub struct Config {
     pub edge_width: u32,
     /// Gap in pixels between the top of the screen and the island.
     pub top: i32,
-    /// Media players to show, by MPRIS name.
+    /// Media players to show, by MPRIS name. The first one that plays wins.
     pub players: Vec<String>,
     pub terminal: String,
     pub pdf_viewer: String,
@@ -47,6 +47,7 @@ pub struct Config {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Open {
+    /// If it is one of the players, the one on show goes first.
     pub music: String,
     pub sound: String,
     pub time: String,
@@ -57,7 +58,7 @@ pub struct Open {
 impl Default for Open {
     fn default() -> Self {
         Open {
-            music: "spotify".into(),
+            music: "spotifast".into(),
             sound: "pavucontrol".into(),
             time: "gnome-calendar".into(),
             // The class gives the window a name, so it can be found again.
@@ -78,7 +79,7 @@ impl Default for Config {
             motion: true,
             edge_width: 480,
             top: 10,
-            players: vec!["spotify".into()],
+            players: ["spotifast", "spotify"].map(Into::into).into(),
             terminal: "kitty".into(),
             pdf_viewer: "zathura".into(),
             pdf_dirs: ["~/Documents", "~/books", "~/Downloads", "~/Zotero"].map(Into::into).into(),
@@ -165,7 +166,7 @@ mod tests {
         assert_eq!(c.colors.base, Rgb(0, 0, 0));
         assert_eq!(c.colors.bright, Theme::default().bright);
         assert_eq!(c.terminal, "kitty");
-        assert_eq!((c.open.sound.as_str(), c.open.music.as_str()), ("pulsemixer", "spotify"));
+        assert_eq!((c.open.sound.as_str(), c.open.music.as_str()), ("pulsemixer", "spotifast"));
         assert_eq!(c.timer, c.home.join(".local/bin/scripts/timer"));
         assert_eq!(c.border(), Border::Hairline);
         assert_eq!(Config::parse("radius = 0").unwrap().border(), Border::Frame);

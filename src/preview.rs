@@ -245,6 +245,7 @@ fn model() -> Model {
     m.net = Some(Net::Wifi { ssid: "home network".into(), strength: 78 });
     m.dnd = Some(false);
     m.player = Some(Player {
+        app: "spotifast".into(),
         id: "/track/1".into(),
         title: "Resonance".into(),
         artist: "HOME".into(),

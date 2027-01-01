@@ -106,7 +106,7 @@ In the panel:
 | `h` `l` in the inbox | Choose among what the app offers, such as a reply |
 | `Enter` in the inbox | Open the notification, or do what you chose |
 | `x` in the inbox | Dismiss it. With `Shift`: all of them |
-| `e` | Open the full tool: Spotify, pavucontrol, the calendar, nmtui or htop |
+| `e` | Open the full tool: the player, pavucontrol, the calendar, nmtui or htop |
 | `n` `p` | Next, previous track |
 | `-` `=` | Volume down, up by 5%, with `Shift` 1% |
 | `m` `i` `o` `d` `t` | Mute, mute microphone, next output, Do Not Disturb, timer |
@@ -209,7 +209,7 @@ radius = 14.0          # 0 is square
 motion = true          # false switches views at once
 edge_width = 480       # width of the strip that reveals the bar, in pixels
 top = 10               # gap above the island, in pixels
-players = ["spotify"]  # MPRIS names
+players = ["spotifast", "spotify"]  # MPRIS names. The first one that plays wins
 terminal = "kitty"     # for terminal apps
 pdf_viewer = "zathura"
 pdf_dirs = ["~/Documents", "~/books", "~/Downloads", "~/Zotero"]
@@ -218,7 +218,7 @@ timer = "~/.local/bin/scripts/timer"
 timer_minutes = 60     # length of a new timer
 
 [open]                 # what `e` starts, or goes to if it is open already
-music = "spotify"
+music = "spotifast"    # if it is one of the players, the one on show goes first
 sound = "pavucontrol"
 time = "gnome-calendar"
 system = "kitty --class nmtui nmtui"  # a class tells it apart from other terminals

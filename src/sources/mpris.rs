@@ -42,7 +42,9 @@ fn follow(tx: &Tx, players: &[String]) -> Result<()> {
     dbus.add_match_rule(signals)?;
     let messages = MessageIterator::from(bus);
     let mut report = |force: bool| -> Result<()> {
-        let player = current(&calls, players)?.and_then(|name| read(&calls, &name).ok());
+        // An app that has only just started has nothing to show.
+        let loaded = |p: &Player| p.playing || !p.title.is_empty();
+        let player = current(&calls, players)?.map(|(_, player)| player).filter(loaded);
         if force || player != sent {
             tx.send(Event::Player(player.clone()))?;
             sent = player;
@@ -62,21 +64,29 @@ fn follow(tx: &Tx, players: &[String]) -> Result<()> {
     bail!("the session bus closed")
 }
 
-/// The configured player to show: one that is playing, or else any.
-fn current(bus: &Connection, players: &[String]) -> Result<Option<String>> {
+/// The configured player to show, and its name on the bus.
+fn current(bus: &Connection, players: &[String]) -> Result<Option<(String, Player)>> {
     let names = DBusProxy::new(bus)?.list_names()?;
-    let running: Vec<String> = players
+    let mut running: Vec<(String, Player)> = players
         .iter()
         .flat_map(|p| {
-            names.iter().map(|n| n.as_str()).filter(move |n| is_player(n, p)).map(str::to_owned)
+            let names = names.iter().map(|n| n.as_str()).filter(move |n| is_player(n, p));
+            names.filter_map(|n| {
+                Some((n.to_owned(), Player { app: p.clone(), ..read(bus, n).ok()? }))
+            })
         })
         .collect();
-    let playing = running.iter().find(|n| {
-        proxy(bus, n)
-            .and_then(|p| Ok(p.get_property::<String>("PlaybackStatus")?))
-            .is_ok_and(|s| s == "Playing")
-    });
-    Ok(playing.or(running.first()).cloned())
+    let at = pick(running.iter().map(|(_, player)| player));
+    Ok((!running.is_empty()).then(|| running.swap_remove(at)))
+}
+
+/// Which of them to show: one that is playing, or else the first.
+fn pick<'a>(players: impl Iterator<Item = &'a Player> + Clone) -> usize {
+    let Some(playing) = players.clone().find(|p| p.playing) else { return 0 };
+    // Two apps for the same account show the same song, one of them a little
+    // late. Going back and forth between them would look like news.
+    let same = |p: &Player| !p.title.is_empty() && p.title == playing.title;
+    players.clone().position(|p| p.playing || same(p)).unwrap_or(0)
 }
 
 /// Players append `.instance` and an id when they run more than once.
@@ -115,6 +125,7 @@ fn player(meta: &HashMap<String, OwnedValue>, status: &str, position: i64, now: 
         _ => None,
     });
     Player {
+        app: String::new(),
         id: text("mpris:trackid"),
         title: text("xesam:title"),
         artist: text("xesam:artist"),
@@ -154,7 +165,7 @@ pub fn seek(players: &[String], id: &str, to: Duration) -> Result<()> {
 
 fn with_player(players: &[String], run: impl FnOnce(&Proxy) -> Result<()>) -> Result<()> {
     let bus = call_bus()?;
-    let name = current(&bus, players)?.context("no player is running")?;
+    let (name, _) = current(&bus, players)?.context("no player is running")?;
     run(&proxy(&bus, &name)?)?;
     // Leave only once the message is out.
     bus.graceful_shutdown();
@@ -170,6 +181,7 @@ mod tests {
         assert!(is_player("org.mpris.MediaPlayer2.spotify", "spotify"));
         assert!(is_player("org.mpris.MediaPlayer2.spotify.instance42", "spotify"));
         assert!(!is_player("org.mpris.MediaPlayer2.spotifyd", "spotify"));
+        assert!(!is_player("org.mpris.MediaPlayer2.spotifast", "spotify"));
         assert!(!is_player("org.mpris.MediaPlayer2.firefox.instance_1_87", "spotify"));
     }
 
@@ -188,6 +200,21 @@ mod tests {
             assert_eq!((p.length.as_secs(), p.position.as_secs()), (212, 83));
             assert!(p.playing && p.album.is_empty() && p.id == "/t/1");
         }
+    }
+
+    #[test]
+    fn stays_with_the_first_of_two_that_show_the_same() {
+        let p = |title: &str, playing| {
+            let p = player(&HashMap::new(), "Stopped", 0, Instant::now());
+            Player { title: title.into(), playing, ..p }
+        };
+        let at = |a: (&str, bool), b: (&str, bool)| pick([p(a.0, a.1), p(b.0, b.1)].iter());
+        assert_eq!(at(("one", true), ("one", true)), 0);
+        assert_eq!(at(("one", false), ("one", true)), 0, "the second one is late");
+        assert_eq!(at(("one", false), ("two", true)), 1);
+        assert_eq!(at(("", false), ("", true)), 1);
+        assert_eq!(at(("one", false), ("two", false)), 0);
+        assert_eq!(pick([].iter()), 0);
     }
 
     #[test]
