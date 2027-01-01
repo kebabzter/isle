@@ -701,7 +701,9 @@ impl Screen {
         if pane.back.len() != bytes || pane.size != size {
             let own = self.pictures.iter().find(|(name, _)| *name == pane.name);
             pane.back = match own.or(self.pictures.first()) {
-                Some((_, small)) => small.cover(w as usize, h as usize),
+                Some((_, small)) => {
+                    small.cover(w as usize, h as usize, self.config.colors.is_light())
+                }
                 None => backdrop::plain(w as usize, h as usize, self.config.colors.base),
             };
         }

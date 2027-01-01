@@ -929,14 +929,15 @@ fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) 
         grown,
     };
     paint.draw(&mut canvas, fonts);
-    on_window(&mut data, (w, h));
+    on_window(&mut data, (w, h), config.colors.is_light());
     Ok(data)
 }
 
 /// Put a picture on a stand-in for a window below, to judge contrast against.
-fn on_window(data: &mut [u8], (w, h): (i32, i32)) {
+fn on_window(data: &mut [u8], (w, h): (i32, i32), light: bool) {
+    let darkest = if light { 0xD8 } else { 0x30 };
     for (i, px) in data.chunks_exact_mut(4).enumerate() {
-        let v = 0x30 + (i as i32 / w * 0x18 / h) as u32;
+        let v = darkest + (i as i32 / w * 0x18 / h) as u32;
         let rest = 255 - px[3] as u32;
         for (c, below) in px.iter_mut().zip([v + 12, v + 6, v, 255]) {
             *c = (*c as u32 + below * rest / 255) as u8;
@@ -994,7 +995,7 @@ mod tests {
             let line = Line::new(&model.hypr, &ui.monitor).at(model.clock(), &fonts);
             let mut expected = vec![0; (w * h * 4) as usize];
             line.draw(&mut Canvas::new(&mut expected, w, h), &mut fonts, w, &config.colors);
-            on_window(&mut expected, (w, h));
+            on_window(&mut expected, (w, h), false);
             let start = render(name, Some(Duration::ZERO), &config, &mut fonts).unwrap();
             let wrong = start.iter().zip(&expected).position(|(a, b)| a != b);
             let wrong = wrong.map(|at| (at as i32 / 4 % w, at as i32 / 4 / w));

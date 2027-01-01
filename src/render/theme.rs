@@ -90,28 +90,57 @@ pub enum Palette {
     TokyoNight,
 }
 
+/// Which version of them.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Dark,
+    Light,
+}
+
 impl Palette {
-    pub fn colors(self) -> Theme {
-        // In the order of the fields. The base is a shade lighter than the
-        // windows usually are, as in the default.
+    pub fn colors(self, mode: Mode) -> Theme {
+        // In the order of the fields. The base is a shade away from what the
+        // windows usually have, as in the default.
         let [base, bright, text, dim, faint, red, clay, yellow, green, aqua, blue, plum] =
-            match self {
-                Palette::Isle => return Theme::default(),
-                Palette::Gruvbox => [
+            match (self, mode) {
+                (Palette::Isle, Mode::Dark) => return Theme::default(),
+                (Palette::Isle, Mode::Light) => [
+                    0xEFE6CE, 0x2E2616, 0x4E4430, 0x716649, 0xD3C8A9, 0xB3261B, 0xA44C3C, 0x876001,
+                    0x66650F, 0x3A7340, 0x2A7074, 0x9A4A70,
+                ],
+                (Palette::Gruvbox, Mode::Dark) => [
                     0x32302F, 0xFBF1C7, 0xD5C4A1, 0xA89984, 0x504945, 0xFE6752, 0xFE8019, 0xFABD2F,
                     0xB8BB26, 0x8EC07C, 0x83A598, 0xD3869B,
                 ],
-                Palette::Catppuccin => [
+                (Palette::Gruvbox, Mode::Light) => [
+                    0xF2E5BC, 0x282828, 0x504945, 0x74675C, 0xD5C4A1, 0x9D0006, 0xAF3A03, 0x8F5B01,
+                    0x6D6801, 0x38714F, 0x076678, 0x8F3F71,
+                ],
+                (Palette::Catppuccin, Mode::Dark) => [
                     0x313244, 0xCDD6F4, 0xBAC2DE, 0x9CA3C0, 0x585B70, 0xF38BA8, 0xFAB387, 0xF9E2AF,
                     0xA6E3A1, 0x94E2D5, 0x89B4FA, 0xCBA6F7,
                 ],
-                Palette::Nord => [
+                (Palette::Catppuccin, Mode::Light) => [
+                    0xE6E9EF, 0x33364D, 0x4C4F69, 0x676A80, 0xCCD0DA, 0xD00937, 0xB44402, 0x955B00,
+                    0x1F7901, 0x03747A, 0x135CEA, 0x8637ED,
+                ],
+                (Palette::Nord, Mode::Dark) => [
                     0x3B4252, 0xECEFF4, 0xD8DEE9, 0xAAB3C5, 0x5A657C, 0xF6919B, 0xE79C84, 0xEBCB8B,
                     0xA3BE8C, 0x8FBCBB, 0x8AB2DA, 0xCCA4C4,
                 ],
-                Palette::TokyoNight => [
+                (Palette::Nord, Mode::Light) => [
+                    0xE5E9F0, 0x2E3440, 0x434C5E, 0x5E6A82, 0xC5CEDD, 0xA64B55, 0x9A5641, 0x816424,
+                    0x576F41, 0x446F6E, 0x486A94, 0x815D7A,
+                ],
+                (Palette::TokyoNight, Mode::Dark) => [
                     0x24283B, 0xC0CAF5, 0xA9B1D6, 0x828BB8, 0x3B4261, 0xF7768E, 0xFF9E64, 0xE0AF68,
                     0x9ECE6A, 0x73DACA, 0x7AA2F7, 0xBB9AF7,
+                ],
+                (Palette::TokyoNight, Mode::Light) => [
+                    0xE1E2E7, 0x232946, 0x3A4268, 0x5B6497, 0xC4C8DA, 0xC8004C, 0x9B5001, 0x7E5E30,
+                    0x506C30, 0x03715D, 0x0660CA, 0x823AD7,
                 ],
             }
             .map(|hex: u32| Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8));
@@ -120,6 +149,12 @@ impl Palette {
 }
 
 impl Theme {
+    /// Dark ink on light paper.
+    pub fn is_light(&self) -> bool {
+        let sum = |c: Rgb| u16::from(c.0) + u16::from(c.1) + u16::from(c.2);
+        sum(self.base) > sum(self.bright)
+    }
+
     pub fn set(&mut self, shade: Shade, color: Rgb) {
         let field = match shade {
             Shade::Base => &mut self.base,
@@ -211,15 +246,21 @@ mod tests {
             };
             0.2126 * part(c.0) + 0.7152 * part(c.1) + 0.0722 * part(c.2)
         };
-        for palette in [
+        let palettes = [
             Palette::Isle,
             Palette::Gruvbox,
             Palette::Catppuccin,
             Palette::Nord,
             Palette::TokyoNight,
-        ] {
-            let t = palette.colors();
-            let contrast = |c: Rgb| (light(c) + 0.05) / (light(t.base) + 0.05);
+        ];
+        let modes = [Mode::Dark, Mode::Light];
+        for (palette, mode) in palettes.into_iter().flat_map(|p| modes.map(|m| (p, m))) {
+            let t = palette.colors(mode);
+            assert_eq!(t.is_light(), mode == Mode::Light, "{palette:?}");
+            let contrast = |c: Rgb| {
+                let (c, base) = (light(c) + 0.05, light(t.base) + 0.05);
+                c.max(base) / c.min(base)
+            };
             for (name, color, least) in [
                 ("bright", t.bright, 8.5),
                 ("text", t.text, 6.5),
@@ -233,18 +274,19 @@ mod tests {
                 ("plum", t.plum, 4.5),
             ] {
                 let found = contrast(color);
-                assert!(found >= least, "{palette:?} {name}: {found:.1}");
+                assert!(found >= least, "{palette:?} {mode:?} {name}: {found:.1}");
             }
         }
     }
 
     #[test]
     fn finds_the_accent_for_a_colour() {
-        let t = Theme::default();
-        let near = |hex| t.nearest(Rgb::parse(hex).unwrap());
-        assert_eq!(near("#fbe983"), t.yellow);
-        assert_eq!(near("#ff7537"), t.clay);
-        assert_eq!(near("#e01b24"), t.clay, "red would mean trouble");
-        assert_eq!(near("#c2c2c2"), t.text);
+        for t in [Mode::Dark, Mode::Light].map(|mode| Palette::Isle.colors(mode)) {
+            let near = |hex| t.nearest(Rgb::parse(hex).unwrap());
+            assert_eq!(near("#fbe983"), t.yellow);
+            assert_eq!(near("#ff7537"), t.clay);
+            assert_eq!(near("#e01b24"), t.clay, "red would mean trouble");
+            assert_eq!(near("#c2c2c2"), t.text);
+        }
     }
 }

@@ -23,6 +23,7 @@ const WIDE: usize = 640;
 /// to a Gaussian.
 const RADIUS: usize = 3;
 /// How bright the picture may be on average, so that the clock stays readable.
+/// In a light theme the clock is dark, and this is the distance from white.
 const BRIGHTEST: f32 = 70.0;
 /// Changes when the pictures on disk are made in another way.
 const VERSION: u32 = 1;
@@ -176,11 +177,12 @@ impl Small {
         Ok(fs::rename(new, path)?)
     }
 
-    /// Cover a screen with it. The result has four bytes for each pixel, in the
-    /// order of `wl_shm`.
-    pub fn cover(&self, w: usize, h: usize) -> Vec<u8> {
+    /// Cover a screen with it, toned towards black or white. The result has four
+    /// bytes for each pixel, in the order of `wl_shm`.
+    pub fn cover(&self, w: usize, h: usize, light: bool) -> Vec<u8> {
         let scale = (w as f32 / self.w as f32).max(h as f32 / self.h as f32);
-        let mean = self.px.iter().map(|v| u64::from(*v)).sum::<u64>() as f32
+        let end: u32 = if light { 255 * 256 } else { 0 };
+        let mean = self.px.iter().map(|v| u64::from(end.abs_diff((*v).into()))).sum::<u64>() as f32
             / (self.px.len() * 256) as f32;
         let dim = ((BRIGHTEST / mean.max(1.0)).min(1.0) * 256.0) as u32;
         // For each pixel the one before it in the small picture, and how far it
@@ -201,7 +203,7 @@ impl Small {
             let row = |at: usize| &self.px[at * self.w * 3..(at + 1) * self.w * 3];
             for ((to, a), b) in line.iter_mut().zip(row(*above)).zip(row(*below)) {
                 let mixed = (u32::from(*a) * (256 - part) + u32::from(*b) * part) >> 8;
-                *to = (mixed * dim) >> 8;
+                *to = end.abs_diff((end.abs_diff(mixed) * dim) >> 8);
             }
             let px = out[y * w * 4..(y + 1) * w * 4].chunks_exact_mut(4);
             for (x, (px, (left, right, part))) in px.zip(&cols).enumerate() {
@@ -295,13 +297,23 @@ mod tests {
     fn covers_any_screen() {
         let small = shrink(64, 36, &[30u8, 20, 10].repeat(64 * 36));
         for (w, h) in [(1920, 1200), (1080, 1920), (1, 1), (640, 360)] {
-            let all = small.cover(w, h);
+            let all = small.cover(w, h, false);
             assert_eq!(all.len(), w * h * 4);
             assert!(all.chunks_exact(4).all(|p| p == [10, 20, 30, 255]));
         }
-        // A bright one is toned down.
-        let white = shrink(64, 36, &[255u8; 64 * 36 * 3]).cover(10, 10);
-        assert!(white[..3].iter().all(|v| (65..75).contains(v)), "{:?}", &white[..4]);
+    }
+
+    #[test]
+    fn the_clock_can_be_read_on_any_picture() {
+        let plain = |v: u8, light| shrink(64, 36, &[v; 64 * 36 * 3]).cover(10, 10, light);
+        for v in [0, 60, 128, 200, 255] {
+            let (dark, light) = (plain(v, false), plain(v, true));
+            assert!(dark[..3].iter().all(|v| *v < 75), "{v}: {:?}", &dark[..4]);
+            assert!(light[..3].iter().all(|v| *v > 180), "{v}: {:?}", &light[..4]);
+        }
+        // Nothing changes where it is not needed.
+        assert_eq!(plain(60, false)[..4], [60, 60, 60, 255]);
+        assert_eq!(plain(200, true)[..4], [200, 200, 200, 255]);
     }
 
     #[test]
