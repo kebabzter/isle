@@ -1,6 +1,6 @@
 [package]
 name = "isle"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 description = "A dynamic island for Hyprland: status bar, launcher, notifications and lock screen in one"
 license = "MIT"
