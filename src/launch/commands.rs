@@ -1,6 +1,6 @@
 //! Things to do that are no apps: lock, sleep, restart, another monitor mode.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, env};
 
 use serde::Deserialize;
 
@@ -11,11 +11,10 @@ const ASK: [&str; 3] = ["restart", "shut down", "log out"];
 
 /// The built-in ones, and those from the settings, which win.
 pub fn commands(own: &BTreeMap<String, String>) -> Vec<Entry> {
-    let (lock, sleep) = if in_path("gtklock") {
-        ("gtklock", "gtklock --daemonize && systemctl suspend")
-    } else {
-        ("loginctl lock-session", "loginctl lock-session && systemctl suspend")
-    };
+    let isle = this();
+    // The launcher should be gone from the screen by then.
+    let lock = &format!("sleep 0.15; {isle} lock");
+    let sleep = &format!("{isle} lock --now && systemctl suspend");
     let shell =
         |title: &str, line: &str| Target::Command { line: line.into(), ask: ASK.contains(&title) };
     let exit = vec!["dispatch hl.dsp.exit()".into(), "dispatch exit".into()];
@@ -46,6 +45,12 @@ pub fn commands(own: &BTreeMap<String, String>) -> Vec<Entry> {
     let own = own.iter().filter(|(_, line)| !line.trim().is_empty());
     all.extend(own.map(|(title, line)| entry(title, "", line, shell(title, line))));
     all
+}
+
+/// How to start isle from a shell.
+fn this() -> String {
+    let path = env::current_exe().ok().filter(|_| !in_path("isle"));
+    path.map_or("isle".into(), |p| format!("'{}'", p.display()))
 }
 
 #[derive(Deserialize)]
@@ -141,6 +146,9 @@ mod tests {
         assert_eq!(all[4].target, Target::Command { line: "swaylock".into(), ask: false });
         assert!(all.iter().all(|e| e.quiet));
         assert!(all[1].asks() && all[2].asks() && !all[0].asks() && !all[3].asks());
+        // Going to sleep must not leave the screen open.
+        let Target::Command { line, .. } = &all[0].target else { panic!("{:?}", all[0]) };
+        assert!(line.contains(" lock --now && systemctl suspend"), "{line}");
         // Another line for it is no less final.
         let own = [("restart", "systemctl soft-reboot"), ("log out", "uwsm stop")];
         let all = commands(&own.map(|(a, b)| (a.into(), b.into())).into());

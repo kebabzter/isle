@@ -1,6 +1,6 @@
 # isle
 
-A small island at the top of the screen for Hyprland. It replaces a status bar, an app launcher and a notification daemon, and stays out of sight until you need it.
+A small island at the top of the screen for Hyprland. It replaces a status bar, an app launcher, a notification daemon and a screen locker, and stays out of sight until you need it.
 
 It looks like a terminal: one font, few colours, no gradients. One box grows and shrinks between views.
 
@@ -8,7 +8,7 @@ It looks like a terminal: one font, few colours, no gradients. One box grows and
 |---|---|---|
 | Bar | Playing track, timer, sound, unread notifications, DND, network, battery, layout, clock | Pointer at the top edge, or `isle peek` |
 | Workspaces | The workspaces of that monitor and their apps, the time, a low battery. Filled is where you are, outlined is on screen without the keyboard | Holding `SUPER`, on every monitor. After going to another one, for a moment and only there |
-| Line | A segment for each workspace of that monitor. The wide one is on screen, red ones want attention. It is quieter where the keyboard is not | Always, at the top edge, except over fullscreen windows |
+| Line | The time, and a segment for each workspace of that monitor. The wide one is on screen, red ones want attention. It is quieter where the keyboard is not | Always, at the top edge, except over fullscreen windows |
 | Flash | What just changed: volume, layout, track, charger, low battery, network, an app that wants attention | By itself, for a moment |
 | Music | Track, progress, controls | `isle music` |
 | Sound | Volume, output device, microphone | `isle sound` |
@@ -19,12 +19,13 @@ It looks like a terminal: one font, few colours, no gradients. One box grows and
 | Inbox | Notifications you have not dealt with | `isle inbox` |
 | Launcher | Apps, PDFs, projects and what you copied. Also finds windows and commands, and does sums | `isle apps`, `isle pdf`, `isle projects`, `isle clipboard` |
 | Help | The keys that open and control all this | `isle keys` |
+| Lock screen | The clock on the blurred wallpaper. The island comes once you type | `isle lock` |
 
 Parts without a source are left out: no battery means no battery glyph.
 
 ## Install
 
-You need Rust, `libpulse`, `libxkbcommon` and a monospace font (CaskaydiaCove by default). The icons are built in.
+You need Rust, `libpulse`, `libxkbcommon`, PAM and a monospace font (CaskaydiaCove by default). The icons are built in.
 
 ```sh
 cargo build --release
@@ -35,7 +36,7 @@ Try it next to your current bar with `~/.local/bin/isle`, and stop it with `~/.l
 
 ## Switch over
 
-`contrib/dotfiles.patch` changes `.config/hypr/hyprland.lua` only. It starts isle instead of waybar and swaync, points the launcher, volume and brightness keys at isle, and adds the shortcuts below.
+`contrib/dotfiles.patch` changes `hyprland.lua` and `hypridle.conf` in `.config/hypr`. It starts isle instead of waybar and swaync, points the launcher, volume and brightness keys at isle, adds the shortcuts below, and locks the screen with isle. hypridle only reads its settings when it starts.
 
 ```sh
 cd ~/dotfiles
@@ -57,7 +58,7 @@ setsid -f waybar
 setsid -f swaync
 ```
 
-Waybar, wofi and swaync stay installed.
+Waybar, wofi, swaync and gtklock stay installed.
 
 ## Keys
 
@@ -147,7 +148,7 @@ The first list has more than apps, but only shows the rest once you type:
 
 - **Windows.** A dot marks apps that are open. `Enter` goes to their window instead of starting them again. Every window can also be found by its title.
 - **Sums.** `1200*0.2`, `80*15%`, `sqrt(2)`, `2^10`. `Enter` copies the result.
-- **Commands.** `lock`, `sleep`, `restart`, `shut down`, `log out`. The last three ask for a second `Enter`. Sleep locks first. Both use `gtklock`. Without it they rely on something that listens to `loginctl lock-session`, such as hypridle.
+- **Commands.** `lock`, `sleep`, `restart`, `shut down`, `log out`. The last three ask for a second `Enter`. Sleep locks first.
 - **Monitor modes.** `165` or `1080` finds the modes of your monitors. A mode lasts until Hyprland reads its settings again.
 
 The clipboard list holds up to 100 texts, 4 MB together and none longer than 1 MB, in memory only. After a restart it begins again with what is on the clipboard at that moment. It leaves out what a password manager marks as secret. Browser extensions cannot mark anything. If one empties the clipboard a little later, the password leaves the list as well, unless you copied something else in the meantime. `Ctrl+X` takes it out by hand.
@@ -184,6 +185,18 @@ isle has no timer of its own. It runs the `timer` script in the background and s
 
 When a window asks for the focus on a workspace or scratchpad you cannot see, a notice names it, and the workspaces show it in red until you go there. Examples are a link that opens in a browser elsewhere, or a terminal bell. With Do Not Disturb there is only the colour, except for browsers: whoever opens a link wants to know where it went.
 
+## Lock screen
+
+`isle lock` locks the screen and returns once nothing can be seen any more. The clock moves from the line to the middle, and the screen fades into the blurred wallpaper. `isle lock --now` does the same without moving, for right before the computer sleeps.
+
+Type the password and press `Enter`. `Esc` or `Ctrl+U` clears it, and so do 30 seconds without a key. The island shows the keyboard layout if there are several, and `caps` if caps lock is on. A wrong password shows at once, but the next one is only checked after the usual pause.
+
+Passwords are checked by PAM with the rules in `/etc/pam.d/isle`, or those of `login` if that file is not there.
+
+The lock screen is a process of its own, `isle-lock`, so restarting or updating the island does not touch it. The compositor keeps the screen locked until it hears that the password was right. If the lock screen crashes, it starts again by itself. If even that fails, its shortcut works on the locked screen as well. This needs `allow_session_lock_restore` in Hyprland, which the patch sets. To open the screen by hand, log in on a text console (`Ctrl+Alt+F3`) and run `pkill -USR1 isle-lock`.
+
+Scripts can tell that the screen is locked by `pgrep -x isle-lock`.
+
 ## Notifications
 
 isle is a notification daemon (`org.freedesktop.Notifications`). Only one program can be that. While another one runs, such as swaync, isle waits and only toggles its Do Not Disturb. As soon as that one quits, isle takes over.
@@ -210,6 +223,7 @@ motion = true          # false switches views at once
 edge_width = 480       # width of the strip that reveals the bar, in pixels
 top = 10               # gap above the island, in pixels
 players = ["spotifast", "spotify"]  # MPRIS names. The first one that plays wins
+lock_picture = ""      # behind the lock screen, PNG or JPEG. Empty for the wallpaper of hyprpaper
 terminal = "kitty"     # for terminal apps
 pdf_viewer = "zathura"
 pdf_dirs = ["~/Documents", "~/books", "~/Downloads", "~/Zotero"]
@@ -259,6 +273,6 @@ cargo clippy -- -D warnings
 isle render all --out /tmp/isle   # every view with sample data, as PNG
 ```
 
-Sources in `src/sources` send events to the model in `src/state.rs`. Views in `src/views` are pure functions from the model to a list of drawing operations, so they can be rendered without Wayland. `src/shell.rs` owns the surfaces, input and animation.
+Sources in `src/sources` send events to the model in `src/state.rs`. Views in `src/views` are pure functions from the model to a list of drawing operations, so they can be rendered without Wayland. `src/shell.rs` owns the surfaces, input and animation. The lock screen in `src/lock` has its own.
 
 The icons are the bold ones of [Phosphor](https://phosphoricons.com) (MIT, `assets/LICENSE-phosphor`). To add one, put its name into `assets/icons.py`, run that, and add it to `src/render/icons.rs` in the same place.

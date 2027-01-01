@@ -49,12 +49,12 @@ use wayland_client::{
 };
 
 use crate::{
-    anim::Spring,
     config::{Config, history_path},
     gesture::{Drag, Gesture, Scroll, Target},
     ipc, keys,
     launch::{self, Clips, History, Launcher, Mode, Target as Launch},
     line::{self, Line},
+    motion::{GAUGES, GROWN, Motion, reveal},
     notes::Note,
     render::{
         Canvas, Fonts, Frame, Rect, Scene,
@@ -90,142 +90,6 @@ const SURPRISE: Duration = Duration::from_millis(300);
 /// Room for the largest view, with this gap above it.
 pub fn size(cell: Cell, top: i32) -> (i32, i32) {
     (cell.w * 96 + 60, top + cell.h * 13 + 80)
-}
-
-/// The line that the island grows out of and shrinks back into, as a box.
-fn closed_frame(line: &Line) -> Frame {
-    let r = line.rect(0);
-    Frame { w: r.w, h: r.h, inset: 0 }
-}
-
-/// Speed of growing out of the line and back, compared to changes between views.
-/// It happens all day, and nobody should have to wait for it.
-pub const PACE: f32 = 1.5;
-/// The island has grown completely. This is in the range of pixels, so that it
-/// settles like the rest.
-pub const GROWN: i32 = 500;
-
-/// How much text has been typed out some time after a view appeared.
-pub fn reveal(since: Duration) -> f32 {
-    ((since.as_secs_f32() - 0.02) / 0.1).clamp(0.0, 1.0)
-}
-
-/// Most gauges in one view.
-const GAUGES: usize = 2;
-
-/// The animated geometry of the box.
-struct Motion {
-    w: Spring,
-    h: Spring,
-    top: Spring,
-    inset: Spring,
-    /// From the line at 0 to the whole island at `GROWN`.
-    grown: Spring,
-    /// Sideways offset of the content.
-    shift: Spring,
-    /// Values of the gauges, from 0 to 1000.
-    gauges: [Spring; GAUGES],
-    stepped: Instant,
-}
-
-impl Motion {
-    fn closed(line: &Line, now: Instant) -> Self {
-        let f = closed_frame(line);
-        Motion {
-            w: Spring::at(f.w as f32),
-            h: Spring::at(f.h as f32),
-            top: Spring::at(0.0),
-            inset: Spring::at(f.inset as f32),
-            grown: Spring::at(0.0),
-            shift: Spring::at(0.0),
-            gauges: [Spring::at(0.0); GAUGES],
-            stepped: now,
-        }
-    }
-
-    fn springs(&mut self) -> impl Iterator<Item = &mut Spring> {
-        [&mut self.w, &mut self.h, &mut self.top, &mut self.inset, &mut self.grown, &mut self.shift]
-            .into_iter()
-            .chain(&mut self.gauges)
-    }
-
-    fn settled(&self) -> bool {
-        [&self.w, &self.h, &self.top, &self.inset, &self.grown, &self.shift]
-            .into_iter()
-            .chain(&self.gauges)
-            .all(|s| s.settled())
-    }
-
-    /// Whether the box is where it belongs, whatever moves inside it.
-    fn placed(&self) -> bool {
-        [&self.w, &self.h, &self.top].iter().all(|s| s.settled())
-    }
-
-    /// Let the first few gauges glide to their values, and show the others at
-    /// once.
-    fn aim_gauges(&mut self, values: impl Iterator<Item = f32>, glide: usize, now: Instant) {
-        if self.settled() {
-            self.stepped = now;
-        }
-        for (at, (gauge, value)) in self.gauges.iter_mut().zip(values).enumerate() {
-            gauge.aim(value * 1000.0);
-            if at >= glide {
-                gauge.finish();
-            }
-        }
-    }
-
-    /// Grow to this size, or change to it.
-    fn open(&mut self, frame: Frame, top: i32, now: Instant) {
-        self.aim(frame, top, GROWN, now);
-    }
-
-    /// Shrink back into the line.
-    fn close(&mut self, line: &Line, now: Instant) {
-        self.aim(closed_frame(line), 0, 0, now);
-    }
-
-    fn aim(&mut self, frame: Frame, top: i32, grown: i32, now: Instant) {
-        if self.settled() {
-            // Time spent at rest is not part of the animation.
-            self.stepped = now;
-        }
-        self.w.aim(frame.w as f32);
-        self.h.aim(frame.h as f32);
-        self.top.aim(top as f32);
-        self.inset.aim(frame.inset as f32);
-        self.grown.aim(grown as f32);
-    }
-
-    /// Let the content come in from the side.
-    fn push(&mut self, from: f32, now: Instant) {
-        if self.settled() {
-            self.stepped = now;
-        }
-        self.shift = Spring::at(from);
-        self.shift.aim(0.0);
-    }
-
-    /// Jump out of its frame, and back.
-    fn burst(&mut self, now: Instant) {
-        self.push(-6.0, now);
-        self.w.pos += 22.0;
-        self.h.pos += 8.0;
-    }
-
-    fn step(&mut self, now: Instant, animate: bool) {
-        // The first frame already moves, instead of showing the start again.
-        let dt = now.saturating_duration_since(self.stepped).as_secs_f32().max(0.004);
-        self.stepped = now;
-        let dt = if self.grown.settled() { dt } else { dt * PACE };
-        for s in self.springs() {
-            if animate { s.step(dt) } else { s.finish() }
-        }
-    }
-
-    fn frame(&self) -> Frame {
-        Frame { w: self.w.px(), h: self.h.px(), inset: self.inset.px() }
-    }
 }
 
 struct Screen {

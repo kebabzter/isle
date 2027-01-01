@@ -7,6 +7,8 @@ mod ipc;
 mod keys;
 mod launch;
 mod line;
+mod lock;
+mod motion;
 mod notes;
 mod preview;
 mod render;
@@ -56,6 +58,9 @@ Without a command, isle runs the island. Commands talk to the running one:
            try another outline until the next start
   quit     stop the island
 
+  lock [--now]
+           lock the screen, and return when nothing can be seen any more. With
+           --now it does not move, as right before the computer sleeps
   render VIEW [--out PATH] [--at MS] [--radius PX]
            draw a view with sample data to a PNG file, or all of them
 ";
@@ -99,6 +104,10 @@ fn run(args: &[&str]) -> Result<()> {
             };
             shell::run(config, problem)
         }
+        ["lock"] => lock::lock(false),
+        ["lock", "--now"] => lock::lock(true),
+        ["lock", "--stay"] => lock::stay(false),
+        ["lock", "--stay-now"] => lock::stay(true),
         ["-h" | "--help"] => {
             print!("{USAGE}");
             Ok(())

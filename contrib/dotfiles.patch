@@ -1,5 +1,21 @@
+diff --git a/.config/hypr/hypridle.conf b/.config/hypr/hypridle.conf
+index 6ce7ea8..2b9ffef 100644
+--- a/.config/hypr/hypridle.conf
++++ b/.config/hypr/hypridle.conf
+@@ -1,8 +1,8 @@
+ general {
+-  lock_cmd = gtklock
+-  before_sleep_cmd = loginctl lock-session 
++  lock_cmd = ~/.local/bin/isle lock
++  before_sleep_cmd = ~/.local/bin/isle lock --now # without moving, so nothing is left on screen when it wakes up
+   after_sleep_cmd = hyprctl dispatch dpms on
+-  # inhibit_sleep = 2
++  inhibit_sleep = 3 # do not sleep before the screen is locked
+ }
+ 
+ listener {
 diff --git a/.config/hypr/hyprland.lua b/.config/hypr/hyprland.lua
-index 1f148ba..ae5cd31 100644
+index 1f148ba..eda00b4 100644
 --- a/.config/hypr/hyprland.lua
 +++ b/.config/hypr/hyprland.lua
 @@ -62,7 +62,8 @@ hl.monitor({
@@ -21,7 +37,15 @@ index 1f148ba..ae5cd31 100644
    hl.exec_cmd("pactl load-module module-combine-sink sink_name=combined_audio sink_properties=device.description=\"Simultaneous_Output\"")
  end)
  
-@@ -300,8 +301,8 @@ hl.bind(mainMod .. " + C", hl.dsp.window.close())
+@@ -248,6 +249,7 @@ hl.config({
+     misc = {
+         force_default_wallpaper = -1,    -- Set to 0 or 1 to disable the anime mascot wallpapers
+         disable_hyprland_logo   = false, -- If true disables the random hyprland logo / anime girl background. :(
++        allow_session_lock_restore = true, -- A crashed lock screen can be started again. Without it, only a tty helps
+     },
+ })
+ 
+@@ -300,8 +302,8 @@ hl.bind(mainMod .. " + C", hl.dsp.window.close())
  hl.bind(mainMod .. " + M", hl.dsp.exec_cmd("command -v hyprshutdown >/dev/null 2>&1 && hyprshutdown || hyprctl dispatch 'hl.dsp.exit()'"))
  hl.bind(mainMod .. " + E", hl.dsp.exec_cmd(fileManager))
  hl.bind(mainMod .. " + V", hl.dsp.window.float({ action = "toggle" }))
@@ -32,7 +56,7 @@ index 1f148ba..ae5cd31 100644
  hl.bind(mainMod .. " + P", hl.dsp.window.pseudo())
  hl.bind(mainMod .. " + J", hl.dsp.layout("togglesplit"))    -- dwindle only
  hl.bind(mainMod .. " + F", hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }))
-@@ -312,18 +313,50 @@ hl.bind(mainMod .. " + L", hl.dsp.focus({ direction = "right" }))
+@@ -312,18 +314,51 @@ hl.bind(mainMod .. " + L", hl.dsp.focus({ direction = "right" }))
  hl.bind(mainMod .. " + K",    hl.dsp.focus({ direction = "up" }))
  hl.bind(mainMod .. " + J",  hl.dsp.focus({ direction = "down" }))
  
@@ -47,10 +71,13 @@ index 1f148ba..ae5cd31 100644
  hl.bind("PRINT", hl.dsp.exec_cmd("hyprshot -m window"))
  hl.bind("SHIFT + PRINT", hl.dsp.exec_cmd("hyprshot --clipboard-only -m region"))
  hl.bind(mainMod .. "+ SHIFT + PRINT", hl.dsp.exec_cmd("hyprshot -m region"))
- hl.bind(mainMod .. "+ SHIFT + L", hl.dsp.exec_cmd("gtklock"))
- 
+-hl.bind(mainMod .. "+ SHIFT + L", hl.dsp.exec_cmd("gtklock"))
+-
 --- Open pdf with wofi 
 -hl.bind(mainMod .. "+ SHIFT + P", hl.dsp.exec_cmd("$HOME/.local/bin/scripts/open-pdf.sh"))
++-- Also works on the lock screen, in case that it crashed
++hl.bind(mainMod .. "+ SHIFT + L", hl.dsp.exec_cmd(isle .. " lock"), { locked = true, description = "isle lock" })
++
 +-- Open pdf with isle 
 +hl.bind(mainMod .. "+ SHIFT + P", hl.dsp.exec_cmd(isle .. " pdf"), { description = "isle pdf" })
 +-- Projects, each in its tmux session
@@ -88,7 +115,7 @@ index 1f148ba..ae5cd31 100644
  
  hl.bind(mainMod .. " + ALT + R", hl.dsp.exec_cmd('hyprctl keyword monitor "HDMI-A-1,1920x1080@119.88Hz,auto,1"'))
  
-@@ -365,14 +398,22 @@ hl.bind(mainMod .. " + mouse_up",   hl.dsp.focus({ workspace = "e-1" }))
+@@ -365,14 +400,22 @@ hl.bind(mainMod .. " + mouse_up",   hl.dsp.focus({ workspace = "e-1" }))
  -- Move/resize windows with mainMod + LMB/RMB and dragging
  hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(),   { mouse = true })
  hl.bind(mainMod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
@@ -115,7 +142,7 @@ index 1f148ba..ae5cd31 100644
  
  -- Requires playerctl
  hl.bind("XF86AudioNext",  hl.dsp.exec_cmd("playerctl next"),       { locked = true })
-@@ -428,6 +469,13 @@ hl.window_rule({
+@@ -428,6 +471,13 @@ hl.window_rule({
      no_focus = true,
  })
  

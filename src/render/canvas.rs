@@ -265,6 +265,12 @@ impl<'a> Canvas<'a> {
         });
     }
 
+    /// Put a picture of this kind on top, `w` pixels wide.
+    pub fn lay(&mut self, x: i32, y: i32, w: i32, data: &[u8]) {
+        let h = data.len() as i32 / 4 / w.max(1);
+        self.blit(Rect::new(x, y, w, h), |i| [0, 1, 2, 3].map(|c| data[i * 4 + c]));
+    }
+
     fn blit(&mut self, dst: Rect, src: impl Fn(usize) -> [u8; 4]) {
         let r = dst.intersect(&self.clip);
         for y in r.y..r.y + r.h {

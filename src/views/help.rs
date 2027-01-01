@@ -35,6 +35,7 @@ const COMMANDS: [&[(&str, &str)]; 3] = [
         ("dismiss", "dismiss it"),
         ("dnd", "do not disturb"),
         ("timer", "timer"),
+        ("lock", "lock the screen"),
         ("restart", "restart isle"),
         ("keys", "this help"),
     ],
@@ -189,8 +190,10 @@ mod tests {
     fn lists_commands_that_exist_and_have_a_key() {
         let patch = include_str!("../../contrib/dotfiles.patch");
         for (command, _) in COMMANDS.into_iter().flatten() {
-            // Restarting is up to the shell, and the inbox needs no key.
-            assert!(*command == "restart" || ipc::parse(command).is_some(), "{command}");
+            // Restarting is up to the shell, locking to another process, and the
+            // inbox needs no key.
+            let elsewhere = ["restart", "lock"].contains(command);
+            assert!(elsewhere || ipc::parse(command).is_some(), "{command}");
             let described = patch.contains(&format!("description = \"isle {command}\""));
             assert!(*command == "inbox" || described, "{command}");
         }

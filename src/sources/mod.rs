@@ -6,7 +6,7 @@ mod calendar;
 mod clipboard;
 pub mod clock;
 mod dnd;
-mod hyprland;
+pub mod hyprland;
 mod load;
 mod mpris;
 mod network;

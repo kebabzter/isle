@@ -335,6 +335,11 @@ fn digest(lines: &str, seen: &mut Seen) -> bool {
     relevant
 }
 
+/// How things are right now.
+pub fn look() -> Result<Hypr> {
+    query(&mut Seen::default())
+}
+
 fn query(seen: &mut Seen) -> Result<Hypr> {
     let workspaces = request("j/workspaces")?;
     let monitors = request("j/monitors")?;

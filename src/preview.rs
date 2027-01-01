@@ -121,7 +121,7 @@ pub const SAMPLES: [&str; 95] = [
 ];
 
 /// The keys from `contrib/dotfiles.patch`.
-const SHORTCUTS: [(&str, u32, &str); 20] = [
+const SHORTCUTS: [(&str, u32, &str); 21] = [
     ("apps", 64, "SPACE"),
     ("apps", 64, "R"),
     ("restart", 65, "W"),
@@ -136,6 +136,7 @@ const SHORTCUTS: [(&str, u32, &str); 20] = [
     ("system", 64, "Y"),
     ("load", 64, "W"),
     ("peek", 64, "B"),
+    ("lock", 65, "L"),
     ("timer", 65, "T"),
     ("open", 64, "O"),
     ("dismiss", 64, "X"),
@@ -784,15 +785,15 @@ fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) 
         let run = |from: i32, to: i32| {
             let mut s = Spring::at(from as f32);
             s.aim(to as f32);
-            s.step(at.as_secs_f32() * crate::shell::PACE);
+            s.step(at.as_secs_f32() * crate::motion::PACE);
             s.px()
         };
         top = run(0, config.top) as f32;
-        grown = run(0, crate::shell::GROWN) as f32 / crate::shell::GROWN as f32;
+        grown = run(0, crate::motion::GROWN) as f32 / crate::motion::GROWN as f32;
         frame.w = run(start.w, frame.w);
         frame.h = run(start.h, frame.h);
         if ui.view() != View::Workspaces {
-            reveal = crate::shell::reveal(at);
+            reveal = crate::motion::reveal(at);
         }
     }
 

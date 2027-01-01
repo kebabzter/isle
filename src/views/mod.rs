@@ -6,6 +6,7 @@ mod flash;
 mod help;
 mod inbox;
 mod launcher;
+pub mod lock;
 mod note;
 mod panel;
 mod workspaces;

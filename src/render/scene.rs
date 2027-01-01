@@ -473,6 +473,14 @@ const DIGITS: [[u8; 7]; 10] = [
 /// Rows of the two dots between the hours and the minutes.
 const COLON: [i32; 2] = [2, 4];
 
+/// Whether a dot of a character is lit, or nothing if it has no dot there.
+pub fn lit(c: char, col: i32, row: i32) -> Option<bool> {
+    match c.to_digit(10) {
+        Some(d) => Some(DIGITS[d as usize][row as usize] >> (MATRIX.0 - 1 - col) & 1 == 1),
+        None => COLON.contains(&row).then_some(true),
+    }
+}
+
 /// Coverage of a round dot in a square of `size` pixels.
 fn dot(size: i32) -> Vec<u8> {
     const FINE: i32 = 8;
@@ -812,8 +820,7 @@ impl Paint<'_> {
                     let mask = dot(size);
                     let (mut x, y) = (px(*col), py(*row));
                     for c in text.chars() {
-                        let digit = c.to_digit(10).map(|d| &DIGITS[d as usize]);
-                        let wide = if digit.is_some() { MATRIX.0 } else { 1 };
+                        let wide = if c.is_ascii_digit() { MATRIX.0 } else { 1 };
                         for at in 0..wide {
                             let left = x + at * pitch;
                             if self.sweep((left - ox) as f32 / cell.w as f32, *row)
@@ -822,11 +829,7 @@ impl Paint<'_> {
                                 continue;
                             }
                             for r in 0..MATRIX.1 {
-                                let lit = match digit {
-                                    Some(rows) => rows[r as usize] >> (MATRIX.0 - 1 - at) & 1 == 1,
-                                    None if COLON.contains(&r) => true,
-                                    None => continue,
-                                };
+                                let Some(lit) = lit(c, at, r) else { continue };
                                 let color = if lit { *color } else { t.faint };
                                 canvas.mask(left, y + r * pitch, size, size, &mask, color);
                             }

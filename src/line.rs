@@ -123,15 +123,20 @@ impl Line {
     }
 
     pub fn draw(&self, canvas: &mut Canvas, fonts: &mut Fonts, width: i32, t: &Theme) {
+        self.draw_bare(canvas, width, t);
+        if !self.segments.is_empty() {
+            let (at, size) = (|i| self.time_at(width / 2, i), fonts.small());
+            fonts.time(canvas, &self.time, size, at, MIDDLE, self.time_color(t));
+        }
+    }
+
+    /// The same, with an empty place for the time.
+    pub fn draw_bare(&self, canvas: &mut Canvas, width: i32, t: &Theme) {
         canvas.clear();
         let all = self.rect(width / 2);
         canvas.fill(all, t.base);
         for (r, color) in self.segments(width / 2, t) {
             canvas.fill(r, color);
-        }
-        if !self.segments.is_empty() {
-            let (at, size) = (|i| self.time_at(width / 2, i), fonts.small());
-            fonts.time(canvas, &self.time, size, at, MIDDLE, self.time_color(t));
         }
         canvas.cut(&Rounded::uneven(all, 0.0, CORNER));
     }

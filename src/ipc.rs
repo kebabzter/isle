@@ -89,6 +89,11 @@ impl Drop for Server {
     }
 }
 
+/// Where the lock screen says that it is up.
+pub fn lock_path() -> Result<PathBuf> {
+    Ok(path()?.with_extension("lock"))
+}
+
 pub fn listen(tx: Tx) -> Result<Server> {
     let path = path()?;
     if UnixStream::connect(&path).is_ok() {

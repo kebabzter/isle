@@ -26,6 +26,9 @@ pub struct Config {
     pub top: i32,
     /// Media players to show, by MPRIS name. The first one that plays wins.
     pub players: Vec<String>,
+    /// Picture behind the lock screen, which blurs it. Empty for the wallpaper
+    /// that hyprpaper shows.
+    pub lock_picture: PathBuf,
     pub terminal: String,
     pub pdf_viewer: String,
     pub pdf_dirs: Vec<PathBuf>,
@@ -80,6 +83,7 @@ impl Default for Config {
             edge_width: 480,
             top: 10,
             players: ["spotifast", "spotify"].map(Into::into).into(),
+            lock_picture: PathBuf::new(),
             terminal: "kitty".into(),
             pdf_viewer: "zathura".into(),
             pdf_dirs: ["~/Documents", "~/books", "~/Downloads", "~/Zotero"].map(Into::into).into(),
@@ -107,6 +111,10 @@ fn xdg(var: &str, fallback: &str) -> PathBuf {
 /// Do Not Disturb is on while this file is there.
 pub fn dnd_path() -> PathBuf {
     xdg("XDG_STATE_HOME", ".local/state").join("dnd")
+}
+
+pub fn cache_dir() -> PathBuf {
+    xdg("XDG_CACHE_HOME", ".cache")
 }
 
 pub fn history_path() -> PathBuf {
@@ -142,7 +150,7 @@ impl Config {
         self.top = self.top.clamp(0, 200);
         self.timer_minutes = self.timer_minutes.clamp(1, 24 * 60);
         let paths = self.pdf_dirs.iter_mut().chain(&mut self.project_dirs);
-        for path in paths.chain([&mut self.timer]) {
+        for path in paths.chain([&mut self.timer, &mut self.lock_picture]) {
             if let Ok(rest) = path.strip_prefix("~") {
                 *path = self.home.join(rest);
             }
