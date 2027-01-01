@@ -22,7 +22,7 @@ use crate::{
     views,
 };
 
-pub const SAMPLES: [&str; 95] = [
+pub const SAMPLES: [&str; 101] = [
     "bar",
     "ws",
     "ws-many",
@@ -32,6 +32,12 @@ pub const SAMPLES: [&str; 95] = [
     "call",
     "calls",
     "timer-on",
+    "timer-set",
+    "timer-none",
+    "timer-typed",
+    "timer-run",
+    "timer-paused",
+    "timer-long",
     "bar-quiet",
     "bar-long",
     "bar-bare",
@@ -461,6 +467,24 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
             m.timer = Some(Timer::Paused(2232));
             flash(&m, Flash::Timer);
         }
+        "timer-set" | "timer-none" | "timer-typed" | "timer-run" | "timer-paused"
+        | "timer-long" => {
+            let config = Config::default();
+            (ui.minutes, ui.presets) = (config.timer_minutes, config.timer_presets);
+            match name {
+                "timer-run" => m.set_timer(Some(Timer::Running(m.unix + 1500))),
+                "timer-paused" => m.set_timer(Some(Timer::Paused(600))),
+                "timer-long" => m.set_timer(Some(Timer::Running(m.unix + 41_000))),
+                _ => None,
+            };
+            m.unix += 378;
+            ui.command(Command::Panel(Some(Slide::Timer)), &m, now);
+            match name {
+                "timer-typed" => "1:30".chars().for_each(|c| ui.type_time(c)),
+                "timer-none" => ui.type_time('0'),
+                _ => {}
+            }
+        }
         "call" => {
             flash(&m, Flash::Urgent { app: "discord".into(), workspace: "5".into(), more: 0 });
         }
@@ -515,7 +539,6 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
         "time-month" => {
             ui.command(Command::Panel(Some(Slide::Time)), &m, now);
             ui.turn_month(2);
-            ui.focus(PanelItem::Timer);
         }
         "system-bt" | "system-bt-only" => {
             let device = |name: &str, battery, connected| Device {

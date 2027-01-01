@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     render::{
         cells, fit, fit_left,
-        scene::{BEYOND, BLOCK, Op, Over},
+        scene::{BEYOND, BLOCK, Hit, Op, Over},
     },
     state::{Flash, Timer},
 };
@@ -104,7 +104,13 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
         Flash::TimerDone => {
             title("timer", t.clay);
             s.frame = Some(t.clay);
-            line(&mut s, icons::TIMER, "time's up, take a break", t.clay, t);
+            line(&mut s, icons::TIMER, "time's up", t.clay, t);
+            // A click anywhere else puts it away.
+            let more = s.cols as f32 + 3.0;
+            s.cols = more as u16 + 6;
+            let (cols, click) = (s.cols as f32 + 2.0, Some(Action::StopTimer));
+            s.hits.push(Hit { col: -1.0, row: -1.5, cols, rows: 3.0, click, ..Hit::default() });
+            word(&mut s, more, 0.0, "+5 min", Action::StartTimer(5), t);
         }
         // It has a view of its own.
         Flash::Note { .. } => {}

@@ -45,8 +45,10 @@ pub enum Action {
     SeekSlider,
     /// By this many seconds.
     SeekStep(i64),
-    /// Start, pause or continue the timer.
+    /// Pause or continue the timer, or start the one that was chosen.
     ToggleTimer,
+    /// Start one of this many minutes.
+    StartTimer(u32),
     /// Make it longer or shorter by this many minutes.
     TimerStep(i32),
     StopTimer,
@@ -391,6 +393,18 @@ pub enum Timer {
 /// A timer can be shortened to this many seconds, and no further.
 const TIMER_MIN: i64 = 60;
 const TIMER_MAX: i64 = 24 * 3600 - 1;
+/// The longest one to start, in minutes.
+const LONGEST: u32 = 24 * 60 - 1;
+
+/// Minutes from what someone typed: `25`, or `1:30` for an hour and a half.
+pub fn minutes(typed: &str) -> Option<u32> {
+    let number = |s: &str| if s.is_empty() { Some(0) } else { s.parse::<u32>().ok() };
+    let all = match typed.split_once(':') {
+        Some((hours, minutes)) => number(hours)?.checked_mul(60)?.checked_add(number(minutes)?)?,
+        None => number(typed)?,
+    };
+    (all > 0).then_some(all.min(LONGEST))
+}
 
 impl Timer {
     /// Seconds left at a Unix time.
@@ -496,7 +510,9 @@ impl Flash {
             Flash::Output | Flash::Dnd(_) | Flash::Power { .. } | Flash::Net => 1800,
             Flash::Timer => 1800,
             Flash::Track | Flash::Urgent { .. } => 2800,
-            Flash::BatteryLow(_) | Flash::TimerDone | Flash::Failed(_) => 6000,
+            Flash::BatteryLow(_) | Flash::Failed(_) => 6000,
+            // Whoever set it may be away. It waits until someone has seen it.
+            Flash::TimerDone => 12 * 3_600_000,
         })
     }
 
@@ -528,11 +544,18 @@ impl Flash {
         matches!(self, Flash::BatteryLow(_) | Flash::TimerDone | Flash::Failed(_))
     }
 
+    /// Whether the others have to wait for this. Nobody knows how long the end
+    /// of the timer stays, so that one waits for them.
+    fn keeps_others_out(&self) -> bool {
+        self.is_warning() && *self != Flash::TimerDone
+    }
+
     /// Whether a warning that had to wait is still worth showing.
     fn still_true(&self, model: &Model) -> bool {
         match self {
             Flash::BatteryLow(_) => model.battery.as_ref().is_some_and(|b| !b.plugged),
-            Flash::TimerDone => model.timer == Some(Timer::Done),
+            // Until there is another one.
+            Flash::TimerDone => model.timer_left().is_none(),
             _ => true,
         }
     }
@@ -544,7 +567,7 @@ impl Flash {
             Flash::Layout | Flash::Dnd(_) => slide == Slide::System,
             Flash::Net | Flash::Power { .. } => slide == Slide::System,
             Flash::Track => slide == Slide::Music,
-            Flash::Timer => slide == Slide::Time,
+            Flash::Timer => slide == Slide::Timer,
             Flash::Note { .. } => slide == Slide::Inbox,
             _ => false,
         }
@@ -613,7 +636,10 @@ pub enum Command {
     Volume(i32),
     ToggleMute,
     ToggleMic,
+    /// Pause or continue the timer, or go to its slide to start one.
     ToggleTimer,
+    /// Start one of this many minutes.
+    StartTimer(u32),
     ToggleDnd,
     /// Make the screen brighter by this many percent.
     Light(i32),
@@ -667,6 +693,8 @@ pub struct Model {
     pub devices: Vec<Device>,
     pub load: Load,
     pub timer: Option<Timer>,
+    /// Seconds that the timer has in all, as far as isle knows.
+    pub timer_length: i64,
     pub agenda: Agenda,
     pub player: Option<Player>,
     /// Open notifications, the newest last.
@@ -700,6 +728,7 @@ impl Model {
             devices: Vec::new(),
             load: Load::default(),
             timer: None,
+            timer_length: 0,
             agenda: Agenda::default(),
             player: None,
             notes: Vec::new(),
@@ -714,6 +743,28 @@ impl Model {
 
     pub fn timer_left(&self) -> Option<i64> {
         self.timer.as_ref()?.left(self.unix)
+    }
+
+    /// The timer changed. Returns what it was.
+    pub fn set_timer(&mut self, new: Option<Timer>) -> Option<Timer> {
+        let before = self.timer_left();
+        let old = std::mem::replace(&mut self.timer, new);
+        if let Some(left) = self.timer_left() {
+            // Pausing rounds to whole seconds, which makes it no longer.
+            let more = left - before.unwrap_or(0);
+            self.timer_length = match before {
+                None => left,
+                Some(_) if more.abs() > 2 => (self.timer_length + more).max(left),
+                Some(_) => self.timer_length.max(left),
+            };
+        }
+        old
+    }
+
+    /// How much of the timer is over, from 0 to 1.
+    pub fn timer_ran(&self) -> f32 {
+        let left = self.timer_left().unwrap_or(0) as f32;
+        1.0 - (left / self.timer_length.max(1) as f32).clamp(0.0, 1.0)
     }
 
     /// How far the volume can go towards `to` right now.
@@ -911,7 +962,7 @@ impl Model {
                 None
             }
             Event::Timer(new) => {
-                let old = std::mem::replace(&mut self.timer, new);
+                let old = self.set_timer(new);
                 (self.timer == Some(Timer::Done) && matches!(old, Some(Timer::Running(_))))
                     .then_some(Flash::TimerDone)
             }
@@ -945,20 +996,29 @@ pub enum Slide {
     Music,
     Sound,
     Time,
+    Timer,
     System,
     Load,
     Inbox,
 }
 
 impl Slide {
-    pub const ALL: [Slide; 6] =
-        [Slide::Music, Slide::Sound, Slide::Time, Slide::System, Slide::Load, Slide::Inbox];
+    pub const ALL: [Slide; 7] = [
+        Slide::Music,
+        Slide::Sound,
+        Slide::Time,
+        Slide::Timer,
+        Slide::System,
+        Slide::Load,
+        Slide::Inbox,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Slide::Music => "music",
             Slide::Sound => "sound",
             Slide::Time => "time",
+            Slide::Timer => "timer",
             Slide::System => "system",
             Slide::Load => "load",
             Slide::Inbox => "inbox",
@@ -975,7 +1035,7 @@ impl Slide {
         match self {
             Slide::Music => model.player.is_some(),
             Slide::Sound => model.audio.is_some(),
-            Slide::Time | Slide::System | Slide::Load => true,
+            Slide::Time | Slide::Timer | Slide::System | Slide::Load => true,
             Slide::Inbox => !model.notes.is_empty(),
         }
     }
@@ -991,7 +1051,8 @@ impl Slide {
                 vec![vec![PanelItem::Volume], below]
             }
             // What is planned depends on the day: see `Ui::items`.
-            Slide::Time => vec![vec![PanelItem::Calendar], vec![PanelItem::Timer]],
+            Slide::Time => vec![vec![PanelItem::Calendar]],
+            Slide::Timer => vec![vec![PanelItem::Timer]],
             Slide::System => {
                 let layout = (model.hypr.layouts.len() > 1).then_some(PanelItem::Layout);
                 let dnd = model.dnd.map(|_| PanelItem::Dnd);
@@ -1100,6 +1161,10 @@ pub struct Ui {
     day: Option<Date>,
     /// Minutes that the next timer will run.
     pub minutes: u32,
+    /// Lengths to choose from, the shortest first.
+    pub presets: Vec<u32>,
+    /// What was typed on the slide of the timer, in place of the minutes.
+    typed: String,
     page: View,
     flash: Option<(Flash, Instant)>,
     /// Warnings that wait until they can be seen.
@@ -1155,6 +1220,8 @@ impl Ui {
             months: 0,
             day: None,
             minutes: 60,
+            presets: Vec::new(),
+            typed: String::new(),
             page: View::Hidden,
             flash: None,
             waiting: Vec::new(),
@@ -1271,7 +1338,8 @@ impl Ui {
     /// not catch a click that was meant for a browser tab. Notifications do,
     /// as there is something to click.
     pub fn is_ghost(&self) -> bool {
-        self.view() == View::Flash && self.page == View::Hidden && self.note().is_none()
+        let clicks = self.note().is_some() || self.flash() == Some(&Flash::TimerDone);
+        self.view() == View::Flash && self.page == View::Hidden && !clicks
     }
 
     // ---- Notifications ----
@@ -1313,7 +1381,7 @@ impl Ui {
             }
             return self.later.push(id);
         }
-        let warned = self.flash().is_some_and(Flash::is_warning);
+        let warned = self.flash().is_some_and(Flash::keeps_others_out);
         let Some(monitor) = model.hypr.focused().filter(|_| !warned && self.workspaces.is_none())
         else {
             return self.later.push(id);
@@ -1337,6 +1405,10 @@ impl Ui {
         }
         if self.page == View::Hidden && on.is_none() {
             self.monitor = monitor.name.clone();
+        }
+        if self.flash() == Some(&Flash::TimerDone) {
+            // It comes back after this.
+            self.drop_flash();
         }
         // The pointer has not moved onto a new one yet.
         self.pinned &= on == Some(id);
@@ -1446,7 +1518,7 @@ impl Ui {
 
     pub fn show_flash(&mut self, flash: Flash, model: &Model, now: Instant) {
         // One warning at a time, and none behind something else.
-        let shown = self.flash().is_some_and(Flash::is_warning);
+        let shown = self.flash().is_some_and(Flash::keeps_others_out);
         if flash.is_warning() && (shown || self.is_modal() || self.workspaces.is_some()) {
             return self.warn(flash);
         }
@@ -1491,6 +1563,18 @@ impl Ui {
         self.drop_flash();
         let until = now + flash.lasts();
         self.flash = Some((flash, until));
+    }
+
+    /// Someone has seen that the time is up. Returns whether it was.
+    pub fn end_alarm(&mut self, now: Instant) -> bool {
+        let waited = self.waiting.len();
+        self.waiting.retain(|w| *w != Flash::TimerDone);
+        let shown = self.flash.take_if(|(f, _)| *f == Flash::TimerDone).is_some();
+        if shown {
+            // It may go away below a pointer at the edge.
+            self.closed = Some(now);
+        }
+        shown || self.waiting.len() < waited
     }
 
     /// The volume changed, by whatever means.
@@ -1649,6 +1733,7 @@ impl Ui {
         self.page = page;
         self.edge = None;
         self.item = None;
+        self.typed.clear();
         self.turn_month(0);
     }
 
@@ -1712,6 +1797,7 @@ impl Ui {
         }
         self.slide = slide;
         self.item = None;
+        self.typed.clear();
         self.turn_month(0);
         self.echo = None;
         self.top = 0;
@@ -1821,6 +1907,11 @@ impl Ui {
         self.pick_day(self.day(model).saturating_add(by.days()), model);
     }
 
+    /// Whether the whole day is listed, rather than only what comes next.
+    pub fn is_listing(&self, model: &Model) -> bool {
+        self.is_elsewhere() || matches!(self.item(model), Some(PanelItem::Plan(_)))
+    }
+
     /// The first thing on the listed day that is not over yet.
     pub fn coming(&self, model: &Model) -> Option<usize> {
         model.agenda.on(self.day(model)).iter().position(|p| !p.is_over(model.now))
@@ -1833,9 +1924,57 @@ impl Ui {
     /// Change how long the next timer will run. Larger steps land on multiples
     /// of themselves, as for the volume.
     pub fn step_minutes(&mut self, by: i32) {
-        let (at, size) = (self.minutes as i32, by.abs().max(1));
+        let (at, size) = (self.chosen() as i32, by.abs().max(1));
         let to = if by > 0 { (at / size + 1) * size } else { (at - 1).div_euclid(size) * size };
-        self.minutes = to.clamp(1, 24 * 60 - 1) as u32;
+        self.choose(to.clamp(1, LONGEST as i32) as u32);
+    }
+
+    /// Go to the next longer or shorter length to choose from.
+    pub fn step_preset(&mut self, by: i32) {
+        let at = self.chosen();
+        let next = if by > 0 {
+            self.presets.iter().find(|m| **m > at)
+        } else {
+            self.presets.iter().rev().find(|m| **m < at)
+        };
+        if let Some(next) = next {
+            self.choose(*next);
+        }
+    }
+
+    /// Take this length for the next timer.
+    pub fn choose(&mut self, minutes: u32) {
+        self.minutes = minutes;
+        self.typed.clear();
+    }
+
+    /// Minutes that a timer started now would run. None typed yet are 0.
+    pub fn chosen(&self) -> u32 {
+        if self.typed.is_empty() { self.minutes } else { minutes(&self.typed).unwrap_or(0) }
+    }
+
+    pub fn is_typing(&self) -> bool {
+        !self.typed.is_empty()
+    }
+
+    /// Type a digit of the length, or the colon after the hours.
+    pub fn type_time(&mut self, c: char) {
+        let fits = match self.typed.split_once(':') {
+            _ if c == ':' => !self.typed.is_empty() && self.typed.len() <= 2,
+            Some((_, minutes)) => minutes.len() < 2,
+            None => self.typed.len() < 4,
+        };
+        if fits && !(c == ':' && self.typed.contains(':')) {
+            self.typed.push(c);
+        }
+    }
+
+    /// Take back what was typed last, or all of it.
+    pub fn untype(&mut self, all: bool) {
+        self.typed.pop();
+        if all {
+            self.typed.clear();
+        }
     }
 
     // ---- Time ----
@@ -1889,7 +2028,8 @@ impl Ui {
         if matches!(self.view(), View::Hidden | View::Bar) && model.hypr.focused().is_some() {
             self.waiting.retain(|flash| flash.still_true(model));
             if !self.waiting.is_empty() {
-                let flash = self.waiting.remove(0);
+                let first = self.waiting.iter().position(Flash::keeps_others_out);
+                let flash = self.waiting.remove(first.unwrap_or(0));
                 self.show_flash(flash, model, now);
             } else if self.view() == View::Hidden {
                 self.next_note(model, now);
@@ -2199,6 +2339,8 @@ mod tests {
         let calendar = Some(PanelItem::Calendar);
         assert_eq!((ui.view(), ui.slide(), ui.item(&m)), (View::Panel, Slide::Time, calendar));
         ui.turn(1, &m);
+        assert_eq!((ui.slide(), ui.item(&m)), (Slide::Timer, Some(PanelItem::Timer)));
+        ui.turn(1, &m);
         assert_eq!(ui.slide(), Slide::System);
         ui.turn(1, &m);
         assert_eq!((ui.slide(), ui.item(&m)), (Slide::Load, None));
@@ -2209,7 +2351,7 @@ mod tests {
         assert_eq!(ui.slide(), Slide::Sound);
         // Asking for one by name shows it even if it is empty.
         ui.command(Command::Panel(Some(Slide::Music)), &m, t);
-        assert_eq!((ui.slide(), ui.slides(&m).len()), (Slide::Music, 5));
+        assert_eq!((ui.slide(), ui.slides(&m).len()), (Slide::Music, 6));
         ui.command(Command::Panel(Some(Slide::Music)), &m, t);
         assert_eq!(ui.view(), View::Hidden, "the same shortcut closes it");
     }
@@ -2224,7 +2366,9 @@ mod tests {
             ui.step_item(0, down, &m);
             ui.item(&m).unwrap()
         };
-        assert_eq!([go(&mut ui, 1), go(&mut ui, 1), go(&mut ui, 1)], [Timer, Plan(0), Plan(1)]);
+        assert!(!ui.is_listing(&m), "only what comes next");
+        assert_eq!([go(&mut ui, 1), go(&mut ui, 1)], [Plan(0), Plan(1)]);
+        assert!(ui.is_listing(&m));
         // From day to day, also those with nothing on them.
         ui.step_day(1, &m);
         assert_eq!((ui.day(&m), ui.item(&m)), (date(2027, 1, 5), Some(Plan(0))));
@@ -2244,7 +2388,6 @@ mod tests {
     fn what_is_over_is_skipped() {
         let (mut m, mut ui) = crate::preview::sample("plans").unwrap();
         m.now = date(2027, 1, 4).at(12, 0, 0, 0);
-        ui.focus(PanelItem::Timer);
         ui.step_item(0, 1, &m);
         assert_eq!(ui.item(&m), Some(PanelItem::Plan(1)));
         ui.step_item(0, -1, &m);
@@ -2399,7 +2542,7 @@ mod tests {
                 seen.extend(ui.flash().cloned());
             }
         }
-        assert_eq!(seen, [Flash::BatteryLow(10), Flash::TimerDone, Flash::BatteryLow(5)]);
+        assert_eq!(seen, [Flash::BatteryLow(10), Flash::BatteryLow(5), Flash::TimerDone]);
 
         // Behind the workspaces nobody would see it.
         ui.command(Command::Hold, &m, t);
@@ -2531,6 +2674,89 @@ mod tests {
             step(-5);
         }
         assert_eq!([step(-5), step(5), step(-1)], [1, 5, 4]);
+    }
+
+    #[test]
+    fn lengths_can_be_typed_and_chosen() {
+        let read = ["25", "90", "1:30", "1:", ":45", "5000"].map(minutes);
+        assert_eq!(read, [Some(25), Some(90), Some(90), Some(60), Some(45), Some(1439)]);
+        for wrong in ["", "0", ":", "0:00", "x", "1:x", "-5"] {
+            assert_eq!(minutes(wrong), None, "{wrong:?}");
+        }
+        let (mut ui, _) = ui();
+        ui.presets = vec![5, 15, 25, 45, 60];
+        let mut go = |by| {
+            ui.step_preset(by);
+            ui.chosen()
+        };
+        assert_eq!([go(1), go(-1), go(-1), go(1)], [60, 45, 25, 45]);
+        let typed = |ui: &mut Ui, text: &str| {
+            ui.untype(true);
+            text.chars().for_each(|c| ui.type_time(c));
+            ui.chosen()
+        };
+        assert_eq!(
+            [typed(&mut ui, "25"), typed(&mut ui, "1:30"), typed(&mut ui, "0")],
+            [25, 90, 0]
+        );
+        assert_eq!(typed(&mut ui, ":1::305"), 90, "what makes no sense is left out");
+        ui.step_preset(-1);
+        assert_eq!((ui.chosen(), ui.is_typing()), (60, false), "goes on from there");
+        typed(&mut ui, "12");
+        ui.show_slide(Slide::Timer);
+        assert_eq!(ui.chosen(), 60, "typed, but not taken");
+    }
+
+    #[test]
+    fn a_timer_knows_how_much_of_it_is_over() {
+        let mut m = model(false);
+        m.unix = 1000;
+        m.set_timer(Some(Timer::Running(1600)));
+        assert_eq!((m.timer_length, m.timer_ran()), (600, 0.0));
+        m.unix = 1300;
+        m.set_timer(Some(Timer::Paused(299)));
+        assert_eq!(m.timer_length, 600);
+        m.set_timer(Some(Timer::Paused(599)));
+        assert_eq!(m.timer_length, 900, "five minutes more");
+        m.set_timer(Some(Timer::Done));
+        m.set_timer(Some(Timer::Running(1300 + 60)));
+        assert_eq!(m.timer_length, 60, "another one");
+    }
+
+    #[test]
+    fn the_end_of_the_timer_stays_until_someone_has_seen_it() {
+        let (mut ui, t) = ui();
+        let mut m = model(false);
+        m.timer = Some(Timer::Done);
+        ui.show_flash(Flash::TimerDone, &m, t);
+        m.timer = None;
+        ui.tick(&m, t + MS(3_600_000));
+        assert_eq!(ui.flash(), Some(&Flash::TimerDone));
+        assert!(!ui.is_ghost(), "there is something to click");
+        // Others get their turn, and then it is back.
+        let t = t + MS(3_600_000);
+        ui.show_flash(Flash::Volume, &m, t);
+        assert_eq!(ui.flash(), Some(&Flash::Volume));
+        ui.tick(&m, t + MS(1400));
+        assert_eq!(ui.flash(), Some(&Flash::TimerDone));
+        ui.show_flash(Flash::BatteryLow(10), &m, t + MS(1500));
+        m.battery = Some(Battery { percent: 9, plugged: false, charging: false, minutes: None });
+        assert_eq!(ui.flash(), Some(&Flash::BatteryLow(10)));
+        ui.tick(&m, t + MS(7600));
+        assert_eq!(ui.flash(), Some(&Flash::TimerDone));
+        // Also if the main key of the shortcut has covered it.
+        ui.command(Command::Hold, &m, t + MS(8000));
+        ui.tick(&m, t + MS(8300));
+        assert_eq!(ui.view(), View::Workspaces);
+        assert!(ui.end_alarm(t + MS(8400)) && !ui.end_alarm(t + MS(8400)));
+        ui.command(Command::Release, &m, t + MS(8500));
+        ui.tick(&m, t + MS(9500));
+        assert_eq!(ui.view(), View::Hidden);
+        // Another timer is news enough.
+        ui.warn(Flash::TimerDone);
+        m.timer = Some(Timer::Running(m.unix + 60));
+        ui.tick(&m, t + MS(9600));
+        assert_eq!(ui.view(), View::Hidden);
     }
 
     #[test]

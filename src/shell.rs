@@ -350,6 +350,7 @@ pub fn run(config: Config, problem: Option<String>) -> Result<()> {
     };
 
     app.ui.minutes = app.config.timer_minutes;
+    app.ui.presets = app.config.timer_presets.clone();
     app.ui.patience = (app.config.idle > 0.0).then(|| Duration::from_secs_f32(app.config.idle));
     if let Some(problem) = problem {
         eprintln!("isle: {problem}");
@@ -389,12 +390,22 @@ impl App {
             }
             Event::Command(Command::ToggleMute) => self.act(Action::ToggleMute),
             Event::Command(Command::ToggleMic) => self.act(Action::ToggleMic),
+            Event::Command(Command::ToggleTimer) if self.model.timer_left().is_none() => {
+                self.ui.end_alarm(now);
+                self.ui.command(Command::Panel(Some(Slide::Timer)), &self.model, now);
+                self.typed_at = now;
+            }
             Event::Command(Command::ToggleTimer) => self.act(Action::ToggleTimer),
+            Event::Command(Command::StartTimer(minutes)) => {
+                self.act(Action::StartTimer(minutes));
+            }
             Event::Command(Command::Clear) => self.act(Action::ClearNotes),
             Event::Command(Command::ToggleDnd) => self.act(Action::ToggleDnd),
             Event::Command(Command::Dismiss) => {
                 if let Some(id) = self.ui.target_note() {
                     self.act(Action::DismissNote(id));
+                } else if self.ui.end_alarm(now) {
+                    self.act(Action::StopTimer);
                 }
             }
             Event::Command(Command::Open) if self.ui.target_note().is_some() => {
@@ -446,10 +457,14 @@ impl App {
                 self.model.instant = now;
                 let hypr = matches!(event, Event::Hypr(_));
                 let news = matches!(event, Event::Player(_) | Event::Timer(_));
+                let timed = matches!(event, Event::Timer(Some(Timer::Running(_))));
                 let active = |m: &Model| m.hypr.focused().map(|m| m.workspace.clone());
                 let track = |m: &Model| m.player.as_ref().map(|p| p.id.clone());
                 let (before, played) = (active(&self.model), track(&self.model));
                 let monitors = if hypr { self.model.hypr.monitors.clone() } else { Vec::new() };
+                if timed {
+                    self.ui.end_alarm(now);
+                }
                 if let Some(flash) = self.model.apply(event) {
                     self.touch_clock(now);
                     self.ui.show_flash(flash, &self.model, now);
@@ -1190,23 +1205,35 @@ impl App {
                 self.seek(if *by > 0 { at + step } else { at.saturating_sub(step) }, now);
             }
             Action::ToggleTimer => {
-                self.toggle_timer(now);
-                if self.model.timer_left().is_some() {
-                    self.ui.show_flash(Flash::Timer, &self.model, now);
+                self.touch_clock(now);
+                if self.ui.is_typing() || self.model.timer_left().is_none() {
+                    // What was typed makes no sense yet, as `0`.
+                    if let minutes @ 1.. = self.ui.chosen() {
+                        self.ui.choose(minutes);
+                        self.start_timer(minutes, now);
+                    }
+                    return;
                 }
+                let unix = self.model.unix;
+                self.change_timer(|timer| Some(timer.toggled(unix)), now);
+                self.ui.show_flash(Flash::Timer, &self.model, now);
             }
+            Action::StartTimer(minutes) => self.start_timer(*minutes, now),
             Action::TimerStep(minutes) => {
                 if self.model.timer == Some(Timer::Done) {
                     // Make room for the next one, whose length this is about.
                     self.change_timer(|_| None, now);
                 }
-                if self.model.timer_left().is_none() {
+                if self.ui.is_typing() || self.model.timer_left().is_none() {
                     return self.ui.step_minutes(*minutes);
                 }
                 let (minutes, unix) = (*minutes, self.model.unix);
                 self.change_timer(|timer| Some(timer.stepped(minutes, unix)), now);
             }
-            Action::StopTimer => self.change_timer(|_| None, now),
+            Action::StopTimer => {
+                self.ui.end_alarm(now);
+                self.change_timer(|_| None, now);
+            }
             Action::TurnMonth(by) => self.ui.turn_month(*by),
             Action::PickDay(day) => self.ui.pick_day(*day, &self.model),
             Action::FocusPlan(at) => self.ui.focus(PanelItem::Plan(*at)),
@@ -1304,7 +1331,7 @@ impl App {
                 _ => &open.music,
             },
             Slide::Sound => &open.sound,
-            Slide::Time => &open.time,
+            Slide::Time | Slide::Timer => &open.time,
             Slide::System => &open.system,
             Slide::Load => &open.load,
             Slide::Inbox => {
@@ -1320,22 +1347,23 @@ impl App {
         }
     }
 
-    /// Start a timer, or pause or continue the one that is there.
-    fn toggle_timer(&mut self, now: Instant) {
+    /// Start a timer, in place of any other. That is all there was to do, so
+    /// the island goes back to being small.
+    fn start_timer(&mut self, minutes: u32, now: Instant) {
         self.touch_clock(now);
-        let unix = self.model.unix;
-        if self.model.timer_left().is_some() {
-            return self.change_timer(|timer| Some(timer.toggled(unix)), now);
-        }
-        let end = unix + self.ui.minutes as i64 * 60;
+        self.ui.end_alarm(now);
+        let end = self.model.unix + minutes as i64 * 60;
         // Shown at once. If the script does not start, it goes away again.
-        self.model.timer = Some(Timer::Running(end));
+        self.model.set_timer(None);
+        self.model.set_timer(Some(Timer::Running(end)));
         self.controls.start_timer(end);
+        self.ui.close(now);
+        self.ui.show_flash(Flash::Timer, &self.model, now);
     }
 
     fn change_timer(&mut self, to: impl FnOnce(Timer) -> Option<Timer>, now: Instant) {
         match Controls::change_timer(to) {
-            Ok(timer) => self.model.timer = timer,
+            Ok(timer) => drop(self.model.set_timer(timer)),
             Err(e) => self.fail(format!("timer: {e:#}"), now),
         }
     }
@@ -1559,10 +1587,10 @@ impl App {
                 self.set_volume(to, now);
             }
             Target::Timer => {
-                let minutes = -gesture.rows(down, now);
-                // One by one, as larger steps go to round numbers.
-                for _ in 0..minutes.abs() {
-                    self.act(Action::TimerStep(minutes.signum()));
+                let notches = -gesture.rows(down, now);
+                let step = if self.modifiers.shift { 1 } else { 5 };
+                for _ in 0..notches.abs() {
+                    self.act(Action::TimerStep(notches.signum() * step));
                 }
             }
             Target::Notes => {
@@ -1706,12 +1734,23 @@ impl App {
         let fine = self.modifiers.shift;
         let step = if fine { 1 } else { 5 };
 
+        // There, numbers are for the minutes.
+        let on_timer = self.ui.slide() == Slide::Timer;
+        let typed = key.key_char().filter(|_| us.is_none()).or(us);
         // Holding these keys down repeats them.
         match (us, key) {
             (Some('j'), _) | (_, Keysym::Down) => return self.go(0, 1, repeated),
             (Some('k'), _) | (_, Keysym::Up) => return self.go(0, -1, repeated),
             (Some('h'), _) | (_, Keysym::Left) => return self.go(-1, 0, repeated),
             (Some('l'), _) | (_, Keysym::Right) => return self.go(1, 0, repeated),
+            (Some(c @ ('-' | '=')), _) if on_timer => {
+                return self.act(Action::TimerStep(if c == '-' { -5 } else { 5 }));
+            }
+            (_, Keysym::KP_Add | Keysym::KP_Subtract) if on_timer => {
+                let by = if key == Keysym::KP_Add { 5 } else { -5 };
+                return self.act(Action::TimerStep(by));
+            }
+            (_, Keysym::BackSpace) if on_timer => return self.ui.untype(false),
             (Some(c @ ('-' | '=')), _) => {
                 self.act(Action::VolumeStep(if c == '-' { -step } else { step }));
                 return self.ui.show_flash(Flash::Volume, &self.model, self.typed_at);
@@ -1724,7 +1763,11 @@ impl App {
             (_, Keysym::Tab) => return self.ui.turn(1, &self.model),
             (_, Keysym::ISO_Left_Tab) => return self.ui.turn(-1, &self.model),
             (Some('q'), _) => return self.ui.close(self.typed_at),
-            (Some(n @ '1'..='6'), _) => Action::Show(Slide::ALL[n as usize - '1' as usize]),
+            _ if on_timer && typed.is_some_and(|c| c.is_ascii_digit()) => {
+                return self.ui.type_time(typed.unwrap_or_default());
+            }
+            (Some(';' | '.'), _) if on_timer => return self.ui.type_time(':'),
+            (Some(n @ '1'..='7'), _) => Action::Show(Slide::ALL[n as usize - '1' as usize]),
             (Some(' '), _) | (_, Keysym::Return | Keysym::KP_Enter) => return self.toggle(),
             (Some('n'), _) => Action::Next,
             (Some('p'), _) => Action::Previous,
@@ -1732,9 +1775,11 @@ impl App {
             (Some('i'), _) => Action::ToggleMic,
             (Some('o'), _) => Action::CycleSink(1),
             (Some('d'), _) => Action::ToggleDnd,
+            (Some('t'), _) if !on_timer => Action::Show(Slide::Timer),
             (Some('t'), _) => Action::ToggleTimer,
             // Only where it can be seen, as there is no way back.
-            (Some('x'), _) if self.ui.slide() == Slide::Time => Action::StopTimer,
+            (Some('x'), _) if on_timer && self.ui.is_typing() => return self.ui.untype(true),
+            (Some('x'), _) if on_timer => Action::StopTimer,
             (Some('x'), _) if self.ui.slide() == Slide::Inbox => {
                 if fine {
                     Action::ClearNotes
@@ -1783,8 +1828,13 @@ impl App {
                 }
             }
             Some(PanelItem::Plan(_)) if across != 0 => self.ui.step_day(across, &self.model),
-            Some(PanelItem::Timer) if across != 0 => {
-                self.act(Action::TimerStep(across * step));
+            Some(PanelItem::Timer) if down != 0 => self.act(Action::TimerStep(-down)),
+            Some(PanelItem::Timer) => {
+                if self.ui.is_typing() || self.model.timer_left().is_none() {
+                    self.ui.step_preset(across);
+                } else {
+                    self.act(Action::TimerStep(across * step));
+                }
             }
             Some(PanelItem::Volume) if across != 0 => {
                 self.act(Action::VolumeStep(across * step));

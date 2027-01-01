@@ -20,6 +20,40 @@ const LINES: usize = 4;
 /// As many if one of them shows all it has.
 const MORE: usize = 5;
 
+/// Only what comes next, in one line. Returns the row below it.
+pub fn next(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme, y: f32) -> f32 {
+    let (day, today) = (ui.day(model), model.now.date());
+    let plans = model.agenda.on(day);
+    let y = y + 0.5;
+    s.ops.push(Op::Rule { col: 0.0, row: y - 0.12, cells: Some(s.cols) });
+    let row = y + 0.2;
+    let Some((at, plan)) = ui.coming(model).and_then(|at| Some((at, plans.get(at)?))) else {
+        s.text(0.0, row, "nothing planned", t.dim);
+        return row + 1.0;
+    };
+    s.hits.push(area(s.cols, row, 1.0, None, Some(Action::FocusPlan(at))));
+    let mut room = s.cols as usize;
+    let more = plans.len() - at - 1;
+    if more > 0 {
+        let text = format!("+{more}");
+        room -= cells(&text) + 2;
+        s.text(s.cols as f32 - cells(&text) as f32, row, text, t.dim);
+    }
+    let mut col = 0.0;
+    if day != today {
+        let soon = (2..7).contains(&(day - today).get_days());
+        let name =
+            if soon { day.strftime("%a").to_string().to_lowercase() } else { name(day, today) };
+        col = s.text(col, row, name, t.plum) + 1.0;
+    }
+    let col = s.text(col, row, start(plan, day), t.nearest(plan.color)) + 1.0;
+    let now = plan.from <= model.now && !plan.all_day;
+    let title = if plan.title.is_empty() { "no title" } else { &plan.title };
+    let color = if now { t.bright } else { t.text };
+    s.text(col, row, fit(title, room.saturating_sub(col as usize)), color);
+    row + 1.0
+}
+
 /// What is planned on the day that the calendar is at, from some row on.
 /// Returns the row below it.
 pub fn list(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme, y: f32) -> f32 {

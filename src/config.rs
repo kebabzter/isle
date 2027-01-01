@@ -54,6 +54,8 @@ pub struct Config {
     pub timer: PathBuf,
     /// How long a new timer runs, unless changed on the slide.
     pub timer_minutes: u32,
+    /// Lengths to choose from on the slide, in minutes.
+    pub timer_presets: Vec<u32>,
     pub open: Open,
     /// Lines for the shell to have in the launcher, by name.
     pub commands: BTreeMap<String, String>,
@@ -106,7 +108,8 @@ impl Default for Config {
             pdf_dirs: ["~/Documents", "~/Downloads"].map(Into::into).into(),
             project_dirs: ["~/dev", "~/projects", "~/code", "~/src"].map(Into::into).into(),
             timer: PathBuf::new(),
-            timer_minutes: 60,
+            timer_minutes: 25,
+            timer_presets: vec![5, 15, 25, 45, 60],
             open: Open::default(),
             commands: BTreeMap::new(),
             colors: Theme::default(),
@@ -165,7 +168,10 @@ impl Config {
         self.top = self.top.clamp(0, 200);
         // Nobody can do anything with it in less than a second.
         self.idle = if self.idle > 0.0 { self.idle.clamp(1.0, 3600.0) } else { 0.0 };
-        self.timer_minutes = self.timer_minutes.clamp(1, 24 * 60);
+        self.timer_minutes = self.timer_minutes.clamp(1, 24 * 60 - 1);
+        self.timer_presets.retain(|m| (1..24 * 60).contains(m));
+        self.timer_presets.sort_unstable();
+        self.timer_presets.dedup();
         if self.terminal.trim().is_empty() {
             let wanted = env::var("TERMINAL").ok().filter(|t| !t.is_empty() && in_path(t));
             let found = || TERMINALS.into_iter().find(|t| in_path(t)).unwrap_or("xterm").into();

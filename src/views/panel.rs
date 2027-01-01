@@ -18,8 +18,6 @@ const BLOCKS: u16 = 20;
 const VALUE: f32 = 5.0;
 /// Where the calendar starts.
 const CALENDAR: f32 = 14.0;
-/// The row of the timer, below the date.
-const TIMER: f32 = 4.0;
 
 /// One slide of the panel.
 pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
@@ -37,6 +35,7 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
         Slide::Music => music(&mut s, model, t),
         Slide::Sound => sound(&mut s, focus, model, t),
         Slide::Time => time(&mut s, ui, model, t),
+        Slide::Timer => timer(&mut s, ui, model, t),
         Slide::System => system(&mut s, focus, model, t),
         Slide::Load => load(&mut s, model, t),
         Slide::Inbox => inbox::slide(&mut s, ui, model, t),
@@ -328,13 +327,14 @@ fn time(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
     }
     let elsewhere = month != today.first_of_month();
     let planned = !model.agenda.is_empty();
-    let listed = planned.then(|| ui.day(model));
+    let listed = (planned && ui.is_listing(model)).then(|| ui.day(model));
     if elsewhere {
         s.note = Some((lower(month, "%B %Y"), t.plum));
+    } else if let Some(left) = model.timer_left() {
+        s.note = Some((format!("timer {}", clock(left)), t.dim));
     }
-    // Leafing through the months must not make the box jump, and the timer needs
-    // room in the shortest one.
-    let weeks = if elsewhere || ui.is_elsewhere() { 6 } else { weeks(month).max(5) };
+    // Leafing through the months must not make the box jump.
+    let weeks = if ui.is_elsewhere() { 6 } else { weeks(month) };
     let rows = 1.0 + weeks as f32;
     s.hits.push(Hit {
         col: CALENDAR - 1.0,
@@ -380,40 +380,94 @@ fn time(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
             s.ops.push(Op::Dot { col: middle, row: y, color });
         }
     }
-    timer(s, ui, model, t);
-    if planned { agenda::list(s, ui, model, t, rows) } else { rows }
+    match listed {
+        Some(_) => agenda::list(s, ui, model, t, rows),
+        None if planned => agenda::next(s, ui, model, t, rows),
+        None => rows,
+    }
 }
 
 /// What is left on the timer, or how long the next one will run, and below it
 /// what can be done about that.
-fn timer(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) {
+fn timer(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
+    /// Cells for one dot of the digits.
+    const DOT: f32 = 18.0 / 26.0;
+    /// The rows below the digits, and the height of it all.
+    const MIDDLE: f32 = 2.5;
+    const LAST: f32 = 3.8;
     /// Both words stay where they are when the first one changes.
     const SECOND: f32 = 8.0;
-    let focus = ui.item(model) == Some(PanelItem::Timer);
+    let end = WIDTH as f32;
     s.hits.push(Hit {
         col: -1.0,
-        row: TIMER - 0.25,
-        cols: CALENDAR,
-        rows: 2.5,
-        focus: Some(PanelItem::Timer),
+        row: -0.5,
+        cols: end + 2.0,
+        rows: LAST + 1.5,
         scroll: Some(Target::Timer),
         ..Hit::default()
     });
-    if focus {
-        s.ops.push(Op::Mark { col: 0.0, row: TIMER });
-    }
-    let left = clock(model.timer_left().unwrap_or(ui.minutes as i64 * 60));
-    let (icon, text, color, first) = match &model.timer {
-        Some(Timer::Running(_)) => (icons::TIMER, left, t.bright, "pause"),
-        Some(Timer::Paused(_)) => (icons::PAUSE, left, t.text, "resume"),
-        Some(Timer::Done) => (icons::TIMER, "time's up".into(), t.clay, "start"),
-        None => (icons::TIMER, left, if focus { t.text } else { t.dim }, "start"),
+    let there = model.timer.as_ref().filter(|_| !ui.is_typing() && model.timer_left().is_some());
+    let left = match there {
+        Some(_) => model.timer_left().unwrap_or(0),
+        None => ui.chosen() as i64 * 60,
     };
-    s.text(0.0, TIMER, icon, color);
-    s.text(3.0, TIMER, text, color);
-    word(s, 0.0, TIMER + 1.0, first, Action::ToggleTimer, t);
-    if model.timer_left().is_some() {
-        word(s, SECOND, TIMER + 1.0, "stop", Action::StopTimer, t);
+    let paused = matches!(there, Some(Timer::Paused(_)));
+    let text = clock(left);
+    let dots: i32 = text.chars().map(|c| if c == ':' { 2 } else { 6 }).sum();
+    s.ops.push(Op::Matrix {
+        col: 0.0,
+        row: 0.13,
+        text,
+        span: (dots as f32 * DOT).ceil() as u16,
+        color: match there {
+            Some(_) if paused => t.dim,
+            None if !ui.is_typing() => t.text,
+            _ => t.bright,
+        },
+    });
+    if paused {
+        right(s, WIDTH, 0.0, "paused", t.dim);
+    } else if left > 0 {
+        let until = model.now.saturating_add(left.seconds());
+        right(s, WIDTH, 0.0, "until", t.dim);
+        right(s, WIDTH, 1.0, &until.strftime("%H:%M").to_string(), t.text);
+    }
+
+    if there.is_some() {
+        let value = model.timer_ran();
+        let color = if paused { t.dim } else { t.plum };
+        s.ops.push(Op::Track { col: 0.0, row: MIDDLE, cells: WIDTH, value, color, handle: false });
+        let first = if paused { "resume" } else { "pause" };
+        word(s, 0.0, LAST, first, Action::ToggleTimer, t);
+        word(s, SECOND, LAST, "stop", Action::StopTimer, t);
+        word(s, end - 7.0, LAST, "-5", Action::TimerStep(-5), t);
+        word(s, end - 2.0, LAST, "+5", Action::TimerStep(5), t);
+    } else {
+        presets(s, ui, MIDDLE, t);
+        word(s, 0.0, LAST, "start", Action::ToggleTimer, t);
+        right(s, WIDTH, LAST, "or type a time", t.dim.mix(t.base, 0.25));
+    }
+    LAST + 1.0
+}
+
+/// The lengths to choose from, spread over the slide. A click starts one.
+fn presets(s: &mut Scene, ui: &Ui, row: f32, t: &Theme) {
+    let names: Vec<(u32, String)> = ui.presets.iter().map(|m| (*m, m.to_string())).collect();
+    // As many as fit with some room in between.
+    let mut used = 0;
+    let fits = |(_, name): &&(u32, String)| {
+        used += cells(name) + 3;
+        used <= WIDTH as usize + 1
+    };
+    let names: Vec<_> = names.iter().take_while(fits).collect();
+    let wide: usize = names.iter().map(|(_, name)| cells(name) + 2).sum();
+    let gap = (WIDTH as usize - wide) as f32 / names.len().saturating_sub(1).max(1) as f32;
+    let mut col = 0.0;
+    for (minutes, name) in names {
+        let on = ui.chosen() == *minutes;
+        let end = chip(s, col, row, name, on, t);
+        s.click(col - 1.0, row, end - col + 2.0, Action::StartTimer(*minutes));
+        col = end + gap;
     }
 }
 

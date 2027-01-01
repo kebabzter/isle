@@ -56,7 +56,7 @@ fn with_track(ui: &Ui, model: &Model, t: &Theme, track: usize) -> Scene {
     };
     if let Some((text, color)) = timer {
         let end = s.text(col, 0.0, text, color);
-        parts.push((col, end, Slide::Time));
+        parts.push((col, end, Slide::Timer));
         col = end + GAP;
     }
 

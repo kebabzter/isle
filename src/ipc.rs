@@ -15,7 +15,7 @@ use crate::{
     launch::Mode,
     render::scene::Border,
     sources::Tx,
-    state::{Command, Event, Slide},
+    state::{Command, Event, Slide, minutes},
 };
 
 pub fn parse(line: &str) -> Option<Command> {
@@ -34,6 +34,13 @@ pub fn parse(line: &str) -> Option<Command> {
             return by.map(command);
         }
     }
+    if let Some(length) = line.strip_prefix("timer ") {
+        return minutes(length.trim()).map(Command::StartTimer);
+    }
+    // It pauses one that runs, so it is more than the name of a slide.
+    if line == "timer" {
+        return Some(Command::ToggleTimer);
+    }
     if let Some(mode) = Mode::parse(line) {
         return Some(Command::Launch(mode));
     }
@@ -49,7 +56,6 @@ pub fn parse(line: &str) -> Option<Command> {
         "combo" => Command::Combo,
         "mute" => Command::ToggleMute,
         "mic" => Command::ToggleMic,
-        "timer" => Command::ToggleTimer,
         "dnd" => Command::ToggleDnd,
         "open" => Command::Open,
         "dismiss" => Command::Dismiss,
@@ -137,7 +143,9 @@ mod tests {
         assert_eq!(parse("clipboard"), Some(Command::Launch(Mode::Clipboard)));
         assert_eq!(parse("vol +5"), Some(Command::Volume(5)));
         assert_eq!(parse("vol -1"), Some(Command::Volume(-1)));
-        for wrong in ["vol", "vol 0", "vol up", "vol 500", "volume +5"] {
+        assert_eq!(parse("timer"), Some(Command::ToggleTimer));
+        assert_eq!(parse("timer 1:30"), Some(Command::StartTimer(90)));
+        for wrong in ["timer 0", "timer soon", "vol", "vol 0", "vol up", "vol 500", "volume +5"] {
             assert_eq!(parse(wrong), None, "{wrong}");
         }
     }

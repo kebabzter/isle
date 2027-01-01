@@ -45,7 +45,7 @@ const COMMANDS: [&[(&str, &str)]; 3] = [
 const PANEL: [&[(&str, &str, &str)]; 3] = [
     &[
         ("", "tab", "next slide"),
-        ("", "1-6", "go to slide"),
+        ("", "1-7", "go to slide"),
         ("", "hjkl", "move, adjust"),
         ("", "shift", "small steps"),
         ("", "space", "switch, open"),
