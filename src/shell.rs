@@ -5,7 +5,10 @@
 //! only while something is shown, so a hidden island costs the compositor
 //! nothing. While the main key is held, the other monitors have one as well.
 
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result};
 use calloop::{EventLoop, LoopHandle, channel};
@@ -55,7 +58,7 @@ use crate::{
     launch::{self, Clips, History, Launcher, Mode, Target as Launch},
     line::{self, Line},
     motion::{GAUGES, GROWN, Motion, reveal},
-    notes::Note,
+    notes::{self, Note},
     render::{
         Canvas, Fonts, Frame, Rect, Scene,
         scene::{Hit, Paint, SHINE, shining},
@@ -73,6 +76,9 @@ use crate::{
 const NAMESPACE: &str = "isle";
 /// Assume a frame callback got lost after this long, as on a locked screen.
 const LOST_FRAME: Duration = Duration::from_millis(100);
+/// After a crash, it has to run for this long before notifications are written
+/// down again.
+const PROVEN: Duration = Duration::from_secs(60);
 const BLINK: Duration = Duration::from_millis(530);
 /// Stop blinking after a while, so an abandoned launcher does not keep waking.
 const BLINKS_FOR: Duration = Duration::from_secs(10);
@@ -249,6 +255,10 @@ struct App {
     /// Reads the load while its slide is open.
     meter: Option<Meter>,
     model: Model,
+    /// The notifications that are written down in this file, for the next start.
+    kept: Vec<Note>,
+    keeps_from: Instant,
+    inbox: PathBuf,
     ui: Ui,
     clips: Clips,
 
@@ -338,6 +348,13 @@ pub fn run(config: Config, problems: &[Problem], again: bool) -> Result<()> {
     data.fill(0);
     let fonts = Fonts::new(&config.font, &config.icon_font, config.font_size);
     let now = ZonedDateTime::now();
+    let mut model = Model::new(now.datetime(), now.timestamp().as_second());
+    let inbox = ipc::path()?.with_extension("inbox");
+    model.notes = notes::load(&inbox);
+    if again {
+        // In case one of them was the reason.
+        let _ = std::fs::remove_file(&inbox);
+    }
     let mut app = App {
         registry: RegistryState::new(&globals),
         seats: SeatState::new(&globals, &qh),
@@ -351,9 +368,12 @@ pub fn run(config: Config, problems: &[Problem], again: bool) -> Result<()> {
         handle,
         motion: Motion::closed(&Line::default(), started),
         fonts,
-        controls: Controls::start(tx, &config)?,
+        controls: Controls::start(tx, &config, &model.notes)?,
         meter: None,
-        model: Model::new(now.datetime(), now.timestamp().as_second()),
+        kept: if again { Vec::new() } else { model.notes.clone() },
+        keeps_from: if again { started + PROVEN } else { started },
+        inbox,
+        model,
         ui: Ui::new(Launcher::new(History::load(history_path()))),
         clips: Clips::default(),
         config,
@@ -405,6 +425,7 @@ pub fn run(config: Config, problems: &[Problem], again: bool) -> Result<()> {
         let wait = app.next_deadline(now).map(|at| at.saturating_duration_since(now));
         event_loop.dispatch(wait, &mut app)?;
         app.tick(Instant::now());
+        app.keep_notes(Instant::now());
     }
     Ok(())
 }
@@ -442,6 +463,7 @@ impl App {
     fn settle_ui(&mut self) {
         let Config { timer_minutes, timer_presets, idle, .. } = &self.config;
         self.ui.minutes = *timer_minutes;
+        self.model.habits = self.config.habits();
         self.ui.presets = timer_presets.clone();
         self.ui.patience = (*idle > 0.0).then(|| Duration::from_secs_f32(*idle));
     }
@@ -677,6 +699,17 @@ impl App {
             self.ui.close(now);
         }
         self.controls.open_note(note, key);
+    }
+
+    /// Write the notifications down, as they would be lost when isle stops.
+    fn keep_notes(&mut self, now: Instant) {
+        if now < self.keeps_from || self.kept == self.model.notes {
+            return;
+        }
+        self.kept = self.model.notes.clone();
+        if let Err(e) = notes::save(&self.inbox, &self.kept) {
+            eprintln!("isle: cannot remember the notifications: {e}");
+        }
     }
 
     /// What was only meant to be shown is over once it was.
@@ -1135,7 +1168,9 @@ impl App {
             self.fonts.scale_to(screen.scale.share());
             let line = match covered.contains(&&*screen.name) {
                 true => Line::default(),
-                false => Line::new(&self.model.hypr, &screen.name).at(self.model.now, &self.fonts),
+                false => {
+                    Line::new(&self.model.hypr, &screen.name).at(self.model.clock(), &self.fonts)
+                }
             };
             if line == edge.line {
                 continue;
@@ -1324,7 +1359,7 @@ impl App {
             return Line::none(scale.share());
         }
         self.fonts.scale_to(scale.share());
-        let line = Line::new(&self.model.hypr, monitor).at(self.model.now, &self.fonts);
+        let line = Line::new(&self.model.hypr, monitor).at(self.model.clock(), &self.fonts);
         self.fit_fonts();
         line
     }

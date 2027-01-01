@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, env, fmt, fs, io::ErrorKind, path::PathBuf};
 use serde::Deserialize;
 
 use crate::{
+    habits::{Habits, Hours, WeekStart},
     launch::in_path,
     render::{
         Palette, Rgb, Shade, Theme,
@@ -44,6 +45,10 @@ pub struct Config {
     /// Close the island after this many seconds without a key or the pointer. 0
     /// leaves it open.
     pub idle: f32,
+    /// Whether the clock goes up to 12 or to 24.
+    pub hours: Hours,
+    /// The day that the weeks of the calendar start on.
+    pub week_start: WeekStart,
     /// Media players to show, by MPRIS name. The first one that plays wins.
     /// Empty for all there are.
     pub players: Vec<String>,
@@ -193,6 +198,8 @@ impl Default for Config {
             edge_width: 480,
             top: 10,
             idle: 5.0,
+            hours: Hours::default(),
+            week_start: WeekStart::default(),
             players: Vec::new(),
             lock_picture: PathBuf::new(),
             terminal: String::new(),
@@ -311,6 +318,10 @@ impl Config {
     pub fn border(&self) -> Border {
         let fitting = if self.radius < 6.0 { Border::Frame } else { Border::None };
         self.border.unwrap_or(fitting)
+    }
+
+    pub fn habits(&self) -> Habits {
+        Habits { hours: self.hours, week: self.week_start }
     }
 
     /// With paths written out and numbers in a range that can work.

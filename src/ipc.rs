@@ -63,7 +63,7 @@ pub fn parse(line: &str) -> Option<Command> {
     })
 }
 
-fn path() -> Result<PathBuf> {
+pub fn path() -> Result<PathBuf> {
     let dir = env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
     // One island per compositor, so a nested session can have its own.
     let display = env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());

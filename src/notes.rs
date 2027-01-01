@@ -1,6 +1,8 @@
 //! What apps have to say: desktop notifications, as the island keeps them.
 
-use std::time::Duration;
+use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path, time::Duration};
+
+use serde::{Deserialize, Serialize};
 
 /// Older ones make room when more than this many are open.
 pub const MOST: usize = 50;
@@ -9,7 +11,7 @@ pub const OFFERS: usize = 6;
 /// Characters worth keeping. Nobody reads more than this in a notification.
 const LONGEST: usize = 1000;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Urgency {
     Low,
     #[default]
@@ -18,7 +20,8 @@ pub enum Urgency {
 }
 
 /// One notification.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Note {
     pub id: u32,
     /// What the app calls itself.
@@ -78,6 +81,24 @@ impl Note {
     pub fn is_critical(&self) -> bool {
         self.urgency == Urgency::Critical
     }
+}
+
+/// The notifications from before isle started again.
+pub fn load(path: &Path) -> Vec<Note> {
+    let Ok(data) = fs::read(path) else { return Vec::new() };
+    let mut notes: Vec<Note> = serde_json::from_slice(&data).unwrap_or_default();
+    notes.drain(..notes.len().saturating_sub(MOST));
+    notes
+}
+
+/// Write them down for the next start. Nobody else may read them.
+pub fn save(path: &Path, notes: &[Note]) -> std::io::Result<()> {
+    let kept: Vec<&Note> = notes.iter().filter(|n| !n.transient).collect();
+    let new = path.with_extension("new");
+    let _ = fs::remove_file(&new);
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+    file.write_all(&serde_json::to_vec(&kept)?)?;
+    fs::rename(new, path)
 }
 
 /// A title in one line.
@@ -242,6 +263,35 @@ mod tests {
         assert_eq!(note(ms(5), Urgency::Critical, ""), 1000);
         assert_eq!(note(ms(0), Urgency::Low, ""), FOREVER.as_millis());
         assert_eq!(note(None, Urgency::Critical, ""), FOREVER.as_millis());
+    }
+
+    #[test]
+    fn a_restart_keeps_them() {
+        let path = std::env::temp_dir().join(format!("isle-notes-{}", std::process::id()));
+        assert_eq!(load(&path), []);
+        let note = |id| Note {
+            id,
+            title: "Lunch?".into(),
+            body: "at \"noon\"\nor later".into(),
+            urgency: Urgency::Critical,
+            actions: vec![("yes".into(), "Yes".into())],
+            asked: Some(Duration::from_millis(1500)),
+            pids: vec![7, 1],
+            window: Some("0xabc".into()),
+            at: 1_798_752_125,
+            seen: id == 1,
+            ..Note::default()
+        };
+        let all = [note(1), Note { transient: true, ..note(2) }, note(3)];
+        save(&path, &all).unwrap();
+        assert_eq!(load(&path), [note(1), note(3)], "a fleeting one is not worth it");
+        let mode = std::os::unix::fs::MetadataExt::mode(&fs::metadata(&path).unwrap());
+        assert_eq!(mode & 0o777, 0o600);
+        fs::write(&path, r#"[{"id":5,"title":"from a later version","new":1}]"#).unwrap();
+        assert_eq!(load(&path)[0].id, 5);
+        fs::write(&path, "[{").unwrap();
+        assert_eq!(load(&path), []);
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -86,7 +86,7 @@ install -Dm755 target/release/isle ~/.local/bin/isle
 
 Pull requests are welcome, and so are forks if I am too slow.
 
-- **Bug:** open an issue with your Hyprland version, what you did, and what `isle` prints when you start it in a terminal. If it crashed, add `~/.local/state/isle/crashes`, which only says when and where.
+- **Bug:** open an issue with what `isle --version` and `hyprctl version` say, what you did, and what `isle` prints when you start it in a terminal. If it crashed, add `~/.local/state/isle/crashes`, which only says when and where.
 - **Small fix:** open a pull request.
 - **New feature:** open an issue first. isle should stay minimal, so I may say no.
 

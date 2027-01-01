@@ -2,6 +2,7 @@ mod agenda;
 mod anim;
 mod config;
 mod gesture;
+mod habits;
 mod ical;
 mod ipc;
 mod keeper;
@@ -73,6 +74,8 @@ Without a command, isle runs the island. Commands talk to the running one:
   lock [--now]
            lock the screen, and return when nothing can be seen any more. With
            --now it does not move, as right before the computer sleeps
+  --version
+           print the version, for bug reports
   render VIEW [--out PATH] [--at MS] [--radius PX] [--scale N]
            draw a view with sample data to a PNG file, or all of them
 ";
@@ -131,6 +134,10 @@ fn run(args: &[&str]) -> Result<()> {
         ["lock", "--now"] => lock::lock(true),
         ["lock", "--stay"] => lock::stay(false),
         ["lock", "--stay-now"] => lock::stay(true),
+        ["-V" | "--version"] => {
+            println!("isle {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         ["-h" | "--help"] => {
             print!("{USAGE}");
             Ok(())

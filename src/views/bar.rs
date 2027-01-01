@@ -86,7 +86,7 @@ fn with_track(ui: &Ui, model: &Model, t: &Theme, track: usize) -> Scene {
     if gauge.is_none() {
         col = status(&mut s, &mut parts, col, model, t) + 1.0;
     }
-    let end = s.bold(col, 0.0, model.now.strftime("%H:%M").to_string(), t.bright);
+    let end = s.bold(col, 0.0, model.clock(), t.bright);
     match parts.last_mut() {
         // The date and the time belong together.
         Some((_, last, Slide::Time)) if gauge.is_none() => *last = end,

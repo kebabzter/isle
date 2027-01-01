@@ -16,6 +16,10 @@
 #idle = 5
 # false switches views at once.
 #motion = true
+# 12 or 24.
+#hours = 24
+# monday, sunday or saturday.
+#week_start = "monday"
 
 # Folders for the launcher. Projects are searched one level deep, and two in
 # folders that only hold other projects.

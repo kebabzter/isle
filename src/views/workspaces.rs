@@ -12,7 +12,7 @@ pub fn scene(on: &str, model: &Model, t: &Theme) -> Scene {
     let mut s = Scene { rows: 1.0, pad_y: 3, ..Scene::default() };
     let list: Vec<&Workspace> = model.hypr.workspaces.iter().filter(|w| w.monitor == on).collect();
     let monitor = |w: &Workspace| model.hypr.monitors.iter().find(|m| m.workspace == w.name);
-    let time = model.now.strftime("%H:%M").to_string();
+    let time = model.clock();
     // The battery only matters here once it runs low.
     let battery = model.battery.as_ref().filter(|b| !b.plugged && b.percent <= 20);
     let charge = battery.map(|b| format!("{}%", b.percent));

@@ -2,8 +2,6 @@
 //! workspace there, and the time. It is all that stays on screen while the
 //! island is away.
 
-use jiff::civil::DateTime;
-
 use crate::{
     render::{Canvas, Fonts, Rect, Rgb, Rounded, Theme, text::scaled},
     state::Hypr,
@@ -75,8 +73,7 @@ impl Line {
     }
 
     /// With the time next to the segments.
-    pub fn at(self, now: DateTime, fonts: &Fonts) -> Line {
-        let time = now.strftime("%H:%M").to_string();
+    pub fn at(self, time: String, fonts: &Fonts) -> Line {
         let scale = fonts.cell().scale;
         Line { time, digit: fonts.digit(fonts.small()), scale, ..self }
     }

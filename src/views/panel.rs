@@ -353,18 +353,15 @@ fn time(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
     let (today, month) = (model.now.date(), ui.month(model));
     let lower = |d: Date, format: &str| d.strftime(format).to_string().to_lowercase();
 
-    let text = model.now.strftime("%H:%M").to_string();
-    s.ops.push(Op::Matrix {
-        col: 0.0,
-        row: 0.13,
-        text,
-        span: CALENDAR as u16 - 2,
-        color: t.bright,
-    });
+    let text = model.clock();
+    // Shorter times have dots of the same size.
+    let dots = |text: &str| text.chars().map(|c| if c == ':' { 2 } else { 6 }).sum::<u16>();
+    let span = (CALENDAR as u16 - 2) * dots(&text) / dots("00:00");
+    s.ops.push(Op::Matrix { col: 0.0, row: 0.13, text, span, color: t.bright });
     s.bold(0.0, 1.5, lower(today, "%A"), t.plum);
     s.text(0.0, 2.5, lower(today, "%-d %b"), t.plum);
 
-    for (i, name) in ["mo", "tu", "we", "th", "fr", "sa", "su"].into_iter().enumerate() {
+    for (i, name) in model.habits.week().enumerate() {
         s.text(CALENDAR + i as f32 * 3.0, 0.0, name, t.dim);
     }
     let elsewhere = month != today.first_of_month();
@@ -376,7 +373,7 @@ fn time(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
         s.note = Some((format!("timer {}", clock(left)), t.dim));
     }
     // Leafing through the months must not make the box jump.
-    let weeks = if ui.is_elsewhere() { 6 } else { weeks(month) };
+    let weeks = if ui.is_elsewhere() { 6 } else { model.habits.weeks(month) };
     let rows = 1.0 + weeks as f32;
     s.hits.push(Hit {
         col: CALENDAR - 1.0,
@@ -386,7 +383,7 @@ fn time(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
         focus: Some(PanelItem::Calendar),
         ..Hit::default()
     });
-    for (at, day) in days(month).take(weeks * 7).enumerate() {
+    for (at, day) in model.habits.days(month).take(weeks * 7).enumerate() {
         let x = CALENDAR + (at % 7) as f32 * 3.0;
         let y = 1.0 + (at / 7) as f32;
         let text = format!("{:>2}", day.day());
@@ -472,7 +469,7 @@ fn timer(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
     } else if left > 0 {
         let until = model.now.saturating_add(left.seconds());
         right(s, WIDTH, 0.0, "until", t.dim);
-        right(s, WIDTH, 1.0, &until.strftime("%H:%M").to_string(), t.text);
+        right(s, WIDTH, 1.0, &model.habits.time(until), t.text);
     }
 
     if there.is_some() {
@@ -513,22 +510,6 @@ fn presets(s: &mut Scene, ui: &Ui, row: f32, t: &Theme) {
     }
 }
 
-/// Days before the first of the month in its first week, from Monday.
-fn lead(month: Date) -> i64 {
-    month.first_of_month().weekday().to_monday_zero_offset() as i64
-}
-
-/// Weeks that a month touches.
-fn weeks(month: Date) -> usize {
-    (lead(month) as usize + month.days_in_month() as usize).div_ceil(7)
-}
-
-/// All days from the Monday on or before the first of the month.
-fn days(month: Date) -> impl Iterator<Item = Date> {
-    let start = month.first_of_month().saturating_sub(lead(month).days());
-    (0..).map(move |i: i64| start.saturating_add(i.days()))
-}
-
 fn label(s: &mut Scene, col: f32, row: f32, text: &str, focus: bool, t: &Theme) {
     if focus {
         s.ops.push(Op::Mark { col, row });
@@ -554,25 +535,6 @@ fn right_bold(s: &mut Scene, end: u16, row: f32, text: &str, color: Rgb) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiff::civil::date;
-
-    #[test]
-    fn calendar_starts_on_monday_and_covers_the_month() {
-        // 1 December 2026 is a Tuesday.
-        let shown: Vec<_> = days(date(2026, 12, 31)).take(35).collect();
-        assert_eq!(shown[0], date(2026, 11, 30));
-        assert_eq!(shown[1], date(2026, 12, 1));
-        assert_eq!(shown[34], date(2027, 1, 3));
-        for (month, count) in [
-            (date(2026, 12, 31), 5),
-            // Starts on a Monday and has 28 days.
-            (date(2027, 2, 10), 4),
-            // Starts on a Sunday.
-            (date(2026, 11, 1), 6),
-        ] {
-            assert_eq!(weeks(month), count, "{month}");
-        }
-    }
 
     #[test]
     fn today_leads_back_from_the_next_month() {

@@ -13,6 +13,7 @@ use jiff::{civil::date, tz::TimeZone};
 use crate::{
     anim::Spring,
     config::Config,
+    habits::{Habits, Hours, WeekStart},
     ical::{Appointment, When},
     launch::{self, Clips, Entry, History, Launcher, Mode, Window},
     line::Line,
@@ -22,7 +23,7 @@ use crate::{
     views,
 };
 
-pub const SAMPLES: [&str; 120] = [
+pub const SAMPLES: [&str; 126] = [
     "bar",
     "ws",
     "ws-many",
@@ -88,6 +89,12 @@ pub const SAMPLES: [&str; 120] = [
     "plans-month",
     "plans-over",
     "time-early",
+    "us-bar",
+    "us-ws",
+    "us-time",
+    "us-timer-run",
+    "us-plans",
+    "us-plans-focus",
     "system-dnd",
     "system-plugged",
     "system-low",
@@ -372,6 +379,11 @@ fn plan(m: &mut Model) {
 }
 
 pub fn sample(name: &str) -> Result<(Model, Ui)> {
+    if let Some(name) = name.strip_prefix("us-") {
+        let (mut m, ui) = sample(name)?;
+        m.habits = Habits { hours: Hours::Twelve, week: WeekStart::Sunday };
+        return Ok((m, ui));
+    }
     if let Some(name) = name.strip_prefix("hint-") {
         // The same after a moment without a key.
         let (m, mut ui) = sample(name)?;
@@ -841,7 +853,7 @@ fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) 
     let below = fonts.cell().px(config.top);
     let mut top = below as f32;
     let (mut reveal, mut grown) = (1.0, 1.0);
-    let line = Line::new(&model.hypr, &ui.monitor).at(model.now, fonts);
+    let line = Line::new(&model.hypr, &ui.monitor).at(model.clock(), fonts);
     if let Some(at) = at {
         let start = line.rect(0);
         let run = |from: i32, to: i32| {
@@ -943,7 +955,7 @@ mod tests {
             fonts.scale_to(scale);
             let (w, h) = picture(&fonts);
             let (model, ui) = sample(name).unwrap();
-            let line = Line::new(&model.hypr, &ui.monitor).at(model.now, &fonts);
+            let line = Line::new(&model.hypr, &ui.monitor).at(model.clock(), &fonts);
             let mut expected = vec![0; (w * h * 4) as usize];
             line.draw(&mut Canvas::new(&mut expected, w, h), &mut fonts, w, &config.colors);
             on_window(&mut expected, (w, h));

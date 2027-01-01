@@ -238,8 +238,8 @@ struct Screen {
     left_at: Instant,
 }
 
-fn time_now() -> String {
-    ZonedDateTime::now().strftime("%H:%M").to_string()
+fn time_now(config: &Config) -> String {
+    config.habits().now(ZonedDateTime::now().datetime())
 }
 
 /// The blurred wallpaper of each monitor.
@@ -316,7 +316,7 @@ pub fn hold(
         next: None,
         told: None,
         tell: tell.clone(),
-        time: time_now(),
+        time: time_now(config),
         left_at: now,
     };
     // The first one brings the monitors, the second one what they are like.
@@ -407,7 +407,7 @@ impl Screen {
 
     /// The line on this monitor, for the scale that the fonts are on.
     fn line_on(&self, monitor: &str) -> (Line, bool) {
-        let line = Line::new(&self.hypr, monitor).at(ZonedDateTime::now().datetime(), &self.fonts);
+        let line = Line::new(&self.hypr, monitor).at(time_now(&self.config), &self.fonts);
         let full = self.hypr.monitors.iter().any(|m| m.name == monitor && m.fullscreen);
         let lined = !full && line.rect(0).h > 0;
         (line, lined)
@@ -431,7 +431,8 @@ impl Screen {
         pane.lined =
             pane.line.rect(0).h > 0 && top.chunks_exact(4).zip(drawn.chunks_exact(4)).all(same);
         if pane.lined {
-            let (from, to) = (pane.line.time_at(w / 2, 0), pane.line.time_at(w / 2, 5));
+            let at = |number| pane.line.time_at(w / 2, number);
+            let (from, to) = (at(0), at(pane.line.time.len()));
             Canvas::new(top, w, h).fill(Rect::new(from, 0, to - from, h), self.config.colors.base);
         }
     }
@@ -450,7 +451,7 @@ impl Screen {
             self.open();
             return;
         }
-        self.time = time_now();
+        self.time = time_now(&self.config);
         self.panes.iter_mut().for_each(|p| p.dirty = true);
     }
 

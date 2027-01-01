@@ -138,7 +138,7 @@ mod tests {
     fn the_clock_ends_in_the_middle_and_stays_in_its_box() {
         let mut fonts = Fonts::new("no such font", "no such font", 15.0);
         let (model, _) = crate::preview::sample("ws").unwrap();
-        let line = Line::new(&model.hypr, "eDP-1").at(model.now, &fonts);
+        let line = Line::new(&model.hypr, "eDP-1").at(model.clock(), &fonts);
         for (w, h) in [(1920, 1200), (2560, 1440), (1080, 1920)] {
             for way in [0.0, 0.04, 0.06, 0.3, 0.7, 1.0] {
                 let mut data = vec![0; (w * h * 4) as usize];

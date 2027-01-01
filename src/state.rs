@@ -14,6 +14,7 @@ use jiff::{
 use crate::{
     agenda::Agenda,
     config::{Config, Problem},
+    habits::Habits,
     ical::Appointment,
     launch::{Entry, Launcher, Mode},
     notes::{self, Note},
@@ -697,6 +698,7 @@ impl Wanted {
 #[derive(Debug)]
 pub struct Model {
     pub now: DateTime,
+    pub habits: Habits,
     pub unix: i64,
     pub instant: Instant,
     pub hypr: Hypr,
@@ -732,6 +734,7 @@ impl Model {
     pub fn new(now: DateTime, unix: i64) -> Self {
         Model {
             now,
+            habits: Habits::default(),
             unix,
             instant: Instant::now(),
             hypr: Hypr::default(),
@@ -838,6 +841,11 @@ impl Model {
             _ => self.wanted = None,
         }
         new
+    }
+
+    /// The time it is, as everybody writes it.
+    pub fn clock(&self) -> String {
+        self.habits.now(self.now)
     }
 
     pub fn note(&self, id: u32) -> Option<&Note> {

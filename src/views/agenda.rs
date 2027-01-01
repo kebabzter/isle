@@ -13,8 +13,6 @@ use crate::{
     state::{Action, PanelItem},
 };
 
-/// Where the titles start, after the times.
-const TITLE: usize = 6;
 /// Lines for what is planned on a day.
 const LINES: usize = 4;
 /// As many if one of them shows all it has.
@@ -46,7 +44,7 @@ pub fn next(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme, y: f32) -> f32 {
             if soon { day.strftime("%a").to_string().to_lowercase() } else { name(day, today) };
         col = s.text(col, row, name, t.plum) + 1.0;
     }
-    let col = s.text(col, row, start(plan, day), t.nearest(plan.color)) + 1.0;
+    let col = s.text(col, row, start(plan, day, model), t.nearest(plan.color)) + 1.0;
     let now = plan.from <= model.now && !plan.all_day;
     let title = if plan.title.is_empty() { "no title" } else { &plan.title };
     let color = if now { t.bright } else { t.text };
@@ -68,7 +66,9 @@ pub fn list(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme, y: f32) -> f32 {
     let y = y + 0.2;
     s.text(0.0, y, name(day, model.now.date()), t.plum);
 
-    let room = s.cols as usize - TITLE;
+    // Where the titles start, after the times.
+    let title = model.habits.longest() + 1;
+    let room = s.cols as usize - title;
     let open = focus.or_else(|| ui.coming(model));
     let block = |(i, p): (usize, &Rc<Plan>)| Block::new(p, room, open == Some(i), focus == Some(i));
     let blocks: Vec<Block> = plans.iter().enumerate().map(block).collect();
@@ -99,7 +99,7 @@ pub fn list(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme, y: f32) -> f32 {
         }
         let over = plan.is_over(model.now);
         let color = if over { t.dim } else { t.nearest(plan.color) };
-        s.text(0.0, row, start(plan, day), color);
+        s.text(0.0, row, start(plan, day, model), color);
         let color = match () {
             _ if over => t.dim,
             _ if plan.from <= model.now && !plan.all_day => t.bright,
@@ -107,18 +107,18 @@ pub fn list(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme, y: f32) -> f32 {
         };
         for line in &block.title {
             if focused {
-                s.bold(TITLE as f32, row, &**line, t.bright);
+                s.bold(title as f32, row, &**line, t.bright);
             } else {
-                s.text(TITLE as f32, row, &**line, color);
+                s.text(title as f32, row, &**line, color);
             }
             row += 1.0;
         }
         // The end goes below the start, and the place next to it.
         for (at, line) in block.place.iter().enumerate() {
             if at == 0 {
-                s.text(0.0, row, end(plan, day), t.dim);
+                s.text(0.0, row, end(plan, day, model), t.dim);
             }
-            s.text(TITLE as f32, row, &**line, t.dim);
+            s.text(title as f32, row, &**line, t.dim);
             row += 1.0;
         }
     }
@@ -177,20 +177,20 @@ fn page(heights: &[usize], open: usize, most: usize) -> std::ops::Range<usize> {
     from..to
 }
 
-fn start(p: &Plan, day: Date) -> String {
+fn start(p: &Plan, day: Date, model: &Model) -> String {
     match p {
         _ if p.all_day => "day".into(),
         // Since before that day.
         _ if p.from.date() < day => "…".into(),
-        _ => p.from.strftime("%H:%M").to_string(),
+        _ => model.habits.time(p.from),
     }
 }
 
-fn end(p: &Plan, day: Date) -> String {
+fn end(p: &Plan, day: Date, model: &Model) -> String {
     match p {
         _ if p.all_day || p.to == p.from => String::new(),
         _ if p.to > day.saturating_add(1.day()).at(0, 0, 0, 0) => "…".into(),
-        _ => p.to.strftime("%H:%M").to_string(),
+        _ => model.habits.time(p.to),
     }
 }
 

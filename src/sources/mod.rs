@@ -102,14 +102,15 @@ enum BusCall {
 }
 
 impl Controls {
-    pub fn start(tx: Tx, config: &Config) -> Result<Controls> {
+    /// `open` are the notifications that are there already.
+    pub fn start(tx: Tx, config: &Config, open: &[Note]) -> Result<Controls> {
         clock::start(tx.clone());
         hyprland::start(tx.clone());
         network::start(tx.clone());
         bluetooth::start(tx.clone());
         let clipboard = clipboard::start(tx.clone());
         dnd::start(tx.clone());
-        let notes = notify::start(tx.clone(), dnd_path())?;
+        let notes = notify::start(tx.clone(), dnd_path(), open.iter().map(|n| n.id).collect())?;
         let players = Arc::new(Mutex::new(config.players.clone()));
         mpris::start(tx.clone(), players.clone());
         settings::start(tx.clone());

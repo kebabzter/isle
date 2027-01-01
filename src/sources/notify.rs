@@ -101,8 +101,8 @@ struct Ids {
 impl Ids {
     /// Apps go on using numbers from before a restart. So count from the time,
     /// which is always further than any earlier run got.
-    fn starting_at(unix: i64) -> Ids {
-        Ids { last: (unix & 0x3FFF_FFFF) as u32, ..Ids::default() }
+    fn starting_at(unix: i64, open: HashSet<u32>) -> Ids {
+        Ids { last: (unix & 0x3FFF_FFFF) as u32, open, ..Ids::default() }
     }
 
     /// The number for a new notification, or for one that replaces another.
@@ -414,13 +414,14 @@ fn go_to(note: &Note) {
     }
 }
 
-/// Offer the service. `file` is where Do Not Disturb is remembered.
-pub fn start(tx: Tx, file: PathBuf) -> Result<Handle> {
+/// Offer the service. `file` is where Do Not Disturb is remembered, and `open` are
+/// notifications from before a restart.
+pub fn start(tx: Tx, file: PathBuf, open: HashSet<u32>) -> Result<Handle> {
     let (calls, inbox) = mpsc::channel();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let shared = Arc::new(Shared {
         tx,
-        ids: Mutex::new(Ids::starting_at(now.as_secs() as i64)),
+        ids: Mutex::new(Ids::starting_at(now.as_secs() as i64, open)),
         calls,
         dnd: AtomicBool::new(file.exists()),
         file,
@@ -546,7 +547,7 @@ mod tests {
         assert_eq!(ids.take(0, "a", tag()), 4, "its name is free again");
         ids.last = 8;
         assert_eq!(ids.take(0, "a", None), 10, "never one that is taken");
-        let first = |unix| Ids::starting_at(unix).take(0, "a", None);
+        let first = |unix| Ids::starting_at(unix, HashSet::new()).take(0, "a", None);
         assert!(first(1_798_752_125) > 1000 && first(1_798_752_126) > first(1_798_752_125));
     }
 }
