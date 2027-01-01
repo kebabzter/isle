@@ -92,6 +92,13 @@ pub enum Op {
         value: f32,
         color: Rgb,
     },
+    /// Cracks in the last block of a gauge, the deeper the more.
+    Cracks {
+        col: f32,
+        row: f32,
+        blocks: u16,
+        depth: u8,
+    },
     /// A thin progress line, with a handle if it can be dragged.
     Track {
         col: f32,
@@ -537,7 +544,10 @@ impl Paint<'_> {
                     }
                 }
                 Op::Gauge { col, row, blocks, value, color } => {
-                    let value = gauges.next().unwrap_or(value).clamp(0.0, 1.0);
+                    let value = gauges.next().unwrap_or(value).max(0.0);
+                    // What does not fit comes back from the other end.
+                    let over = (value - 1.0).max(0.0) * *blocks as f32;
+                    let hot = if *color == t.dim { t.dim } else { t.clay };
                     let pitch = pitch(cell);
                     let block = pitch - 2;
                     for i in 0..*blocks as i32 {
@@ -551,6 +561,24 @@ impl Paint<'_> {
                         let r = Rect::new(px(*col) + i * pitch, py(*row) + 5, block, cell.h - 10);
                         canvas.fill(r, t.faint);
                         canvas.fill(Rect { w: lit, ..r }, *color);
+                        let part = (over - (*blocks as i32 - 1 - i) as f32).clamp(0.0, 1.0);
+                        let lit = (part * block as f32).round() as i32;
+                        canvas.fill(Rect { x: r.x + block - lit, w: lit, ..r }, hot);
+                    }
+                }
+                Op::Cracks { col, row, blocks, depth } => {
+                    /// How far to the left the crack is, from the top down.
+                    const ZAG: [i32; 7] = [0, 1, 2, 3, 2, 3, 4];
+                    let (pitch, h) = (pitch(cell), cell.h - 10);
+                    let y = py(*row) + 5;
+                    // The first one gets wider when the next one comes.
+                    for at in 0..*depth as i32 {
+                        let right = px(*col) + (*blocks as i32 - at) * pitch - 4 - at;
+                        let wide = *depth as i32 - at;
+                        for i in 0..h {
+                            let left = ZAG[(i * ZAG.len() as i32 / h) as usize];
+                            canvas.fill(Rect::new(right - left, y + i, wide, 1), t.base);
+                        }
                     }
                 }
                 Op::Track { col, row, cells, value, color, handle } => {

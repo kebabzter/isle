@@ -78,8 +78,10 @@ Anywhere, after the switch-over:
 | `SUPER+D` | Do Not Disturb |
 | `SUPER+SHIFT+T` | Start, pause or resume the timer |
 | `SUPER+U` | Go to the window that wants attention, or else to the last one |
-| volume keys, brightness keys | 5%, with `Shift` 1% |
+| volume keys, brightness keys | 5%, with `Shift` 1%. For more than 100%, see below |
 | `SUPER+SHIFT+W` | Restart isle |
+
+The volume stops at 100%, as louder sound distorts. Three more presses there, one by one, break through, and then it goes up to 153%, the most that PulseAudio allows. Holding the key down never does. Once the volume is below 100%, it stops there again.
 
 The same shortcut closes what it opened. Letters below work in any keyboard layout.
 
@@ -190,7 +192,7 @@ radius = 14.0          # 0 is square
 # border = "hairline"  # or edge, frame, none. By default hairline if round, frame if square
 motion = true          # false switches views at once
 edge_width = 480       # width of the strip that reveals the bar, in pixels
-top = 4                # gap above the island, in pixels
+top = 10               # gap above the island, in pixels
 players = ["spotify"]  # MPRIS names
 terminal = "kitty"     # for terminal apps
 pdf_viewer = "zathura"

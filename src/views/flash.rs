@@ -6,6 +6,7 @@ use crate::{
 
 /// Narrower boxes look lost.
 const MIN: u16 = 12;
+const BLOCKS: u16 = 20;
 
 /// A short notice about something that just changed.
 pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
@@ -16,7 +17,9 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
             let Some(a) = &model.audio else { return s };
             let color = volume_color(a.volume, a.muted, t);
             title("vol", color);
-            gauge(&mut s, a.volume, color, &percent(a), t);
+            gauge(&mut s, a.volume, gauge_color(a.muted, t), &percent(a), t);
+            cracks(&mut s, 0.0, BLOCKS, model);
+            s.note = remark(model, t);
         }
         Flash::Brightness(v) => {
             title("light", t.yellow);
@@ -121,6 +124,9 @@ fn others(more: usize) -> String {
 
 /// The same in a few words, for the frame of the panel or the launcher.
 pub fn echo(flash: &Flash, model: &Model, t: &Theme) -> (String, Rgb) {
+    if let Some(remark) = remark(model, t).filter(|_| *flash == Flash::Volume) {
+        return remark;
+    }
     let on = |on: bool| if on { "on" } else { "off" };
     let (text, color) = match flash {
         Flash::Volume => match &model.audio {
@@ -164,7 +170,7 @@ fn output(model: &Model) -> String {
 
 fn gauge(s: &mut Scene, value: f32, color: Rgb, label: &str, t: &Theme) {
     const CELLS: u16 = 30;
-    s.ops.push(Op::Gauge { col: 0.0, row: 0.0, blocks: 20, value, color });
+    s.ops.push(Op::Gauge { col: 0.0, row: 0.0, blocks: BLOCKS, value, color });
     // Right aligned, so the digits stay put while the value changes.
     s.bold(CELLS as f32 - cells(label) as f32, 0.0, label, t.bright);
     s.cols = CELLS;

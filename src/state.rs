@@ -185,17 +185,123 @@ impl Audio {
         } else {
             (at - 1).div_euclid(size) * size
         };
-        self.limited(to as f32 / 100.0)
-    }
-
-    /// Nothing here goes past 100%, but a volume that something else set
-    /// higher is not yanked down either.
-    pub fn limited(&self, to: f32) -> f32 {
-        if to > self.volume { to.min(self.volume.max(1.0)) } else { to.max(0.0) }
+        to.max(0) as f32 / 100.0
     }
 
     pub fn sink_label(&self) -> &str {
         self.sinks.iter().find(|s| s.name == self.sink).map_or(&self.sink, |s| &s.label)
+    }
+}
+
+/// As loud as PulseAudio lets any volume control go: +11 dB, or 153%.
+pub const LOUDEST: f32 = 1.5252;
+
+/// What to say on the second push against the wall, and once it breaks.
+const REMARKS: [(&str, &str); 6] = [
+    ("that was all of it", "fine."),
+    ("think of your ears", "they had a good run"),
+    ("the neighbours sleep", "not any more"),
+    ("100% means all of it", "apparently not"),
+    ("this voids the warranty", "worth it"),
+    ("there is a wall here", "there was a wall here"),
+];
+const ELEVEN: &str = "this one goes to 11";
+
+/// What came of turning the volume up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Push {
+    /// Nothing was in the way.
+    Free,
+    /// Something was, and it held.
+    Hit,
+    Broke,
+}
+
+/// Louder than 100% distorts, so there is a wall. It gives way to whoever
+/// insists, and heals once the volume is below it again.
+#[derive(Debug, Default)]
+pub struct Wall {
+    hits: u8,
+    broken: bool,
+    /// When the volume was last turned up.
+    pushed: Option<Instant>,
+    said: Option<(&'static str, Instant)>,
+    /// How often it broke, as it does not say the same again.
+    times: usize,
+}
+
+impl Wall {
+    /// Pushes it takes to get through.
+    const HOLDS: u8 = 3;
+    /// A key that is held down repeats faster than this. That does not count,
+    /// so that nobody gets through by accident.
+    const APART: Duration = Duration::from_millis(150);
+    /// Cracks and remarks are gone after this long.
+    const MEMORY: Duration = Duration::from_millis(2200);
+
+    /// How badly it is cracked.
+    pub fn cracks(&self) -> u8 {
+        self.hits
+    }
+
+    pub fn remark(&self) -> Option<&'static str> {
+        self.said.map(|(text, _)| text)
+    }
+
+    fn say(&mut self, text: &'static str, now: Instant) {
+        self.said = Some((text, now + Self::MEMORY));
+    }
+
+    /// Turn the volume from `at` up to `to`, or as far as this lets it.
+    fn push(&mut self, at: f32, to: f32, now: Instant) -> (f32, Push) {
+        let apart = self.pushed.replace(now).is_none_or(|last| now >= last + Self::APART);
+        // Something else may have set it higher, and is not yanked down.
+        if self.broken || at > 1.005 {
+            let most = LOUDEST.max(at);
+            return match to >= LOUDEST {
+                false => (to, Push::Free),
+                true if at < LOUDEST - 0.001 => {
+                    self.say(ELEVEN, now);
+                    (most, Push::Free)
+                }
+                true => (most, if apart { Push::Hit } else { Push::Free }),
+            };
+        }
+        if at < 0.995 {
+            return (to.min(1.0), Push::Free);
+        }
+        if !apart {
+            return (at, Push::Free);
+        }
+        self.hits += 1;
+        let (warning, answer) = REMARKS[self.times % REMARKS.len()];
+        if self.hits < Self::HOLDS {
+            // Once can happen to anyone.
+            if self.hits > 1 {
+                self.say(warning, now);
+            }
+            return (at, Push::Hit);
+        }
+        self.say(answer, now);
+        (self.hits, self.broken) = (0, true);
+        self.times += 1;
+        (to, Push::Broke)
+    }
+
+    fn settle(&mut self, now: Instant) {
+        self.said.take_if(|(_, until)| now >= *until);
+        if self.mended().is_some_and(|at| now >= at) {
+            self.hits = 0;
+        }
+    }
+
+    /// When the cracks are gone, if it has any.
+    fn mended(&self) -> Option<Instant> {
+        self.pushed.filter(|_| self.hits > 0).map(|at| at + Self::MEMORY)
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.said.map(|(_, until)| until).into_iter().chain(self.mended()).min()
     }
 }
 
@@ -560,6 +666,7 @@ pub struct Model {
     pub beat: u32,
     /// Where the progress line is being dragged to.
     pub seeking: Option<Duration>,
+    pub wall: Wall,
     wanted: Option<Wanted>,
     warned: u8,
 }
@@ -587,6 +694,7 @@ impl Model {
             inbox: false,
             beat: 0,
             seeking: None,
+            wall: Wall::default(),
             wanted: None,
             warned: 100,
         }
@@ -594,6 +702,20 @@ impl Model {
 
     pub fn timer_left(&self) -> Option<i64> {
         self.timer.as_ref()?.left(self.unix)
+    }
+
+    /// How far the volume can go towards `to` right now.
+    pub fn turn_volume(&mut self, to: f32, now: Instant) -> (f32, Push) {
+        let Some(audio) = &self.audio else { return (to, Push::Free) };
+        let at = audio.volume;
+        if at.min(to) < 0.995 {
+            (self.wall.hits, self.wall.broken) = (0, false);
+        }
+        if to <= at || audio.muted {
+            // Without sound, there is no insisting on more of it.
+            return (to.clamp(0.0, at.max(1.0)), Push::Free);
+        }
+        self.wall.push(at, to, now)
     }
 
     /// Set the volume here at once, before the sound server knows.
@@ -607,6 +729,7 @@ impl Model {
 
     /// Go back to what the server says once it had time to catch up.
     pub fn settle_volume(&mut self, now: Instant) {
+        self.wall.settle(now);
         if self.wanted.as_ref().is_some_and(|w| now >= w.until()) {
             let heard = self.wanted.take().and_then(|w| w.heard);
             if let (Some(audio), Some(heard)) = (&mut self.audio, heard) {
@@ -616,7 +739,8 @@ impl Model {
     }
 
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.wanted.as_ref().map(Wanted::until)
+        let wanted = self.wanted.as_ref().map(Wanted::until);
+        wanted.into_iter().chain(self.wall.next_deadline()).min()
     }
 
     /// Keep a volume set here in place of older ones the server still sends.
@@ -2218,10 +2342,82 @@ mod tests {
         assert_eq!((step(0.63, 5), step(0.63, -5)), (65, 60));
         assert_eq!((step(0.60, 5), step(0.60, -5)), (65, 55));
         assert_eq!((step(0.63, 1), step(0.63, -1)), (64, 62));
-        assert_eq!((step(0.98, 5), step(1.0, 5)), (100, 100));
+        assert_eq!((step(0.98, 5), step(1.0, 5)), (100, 105));
         assert_eq!((step(0.03, -5), step(0.0, -5)), (0, 0));
-        // Set higher by something else: not raised, but not cut either.
-        assert_eq!((step(1.2, 5), step(1.2, -5)), (120, 115));
+        assert_eq!((step(1.5252, 5), step(1.5252, -5)), (155, 150));
+    }
+
+    /// Turn the volume by some percent, as the shell does.
+    fn turn(m: &mut Model, by: i32, now: Instant) -> (i32, Push) {
+        let to = m.audio.as_ref().unwrap().stepped(by);
+        let (to, push) = m.turn_volume(to, now);
+        m.set_volume(to, now);
+        (m.audio.as_ref().unwrap().percent(), push)
+    }
+
+    #[test]
+    fn insisting_breaks_the_wall_at_100_percent() {
+        let t = Instant::now();
+        let mut m = model(false);
+        m.audio = Some(audio(0.93));
+        assert_eq!(turn(&mut m, 5, t), (95, Push::Free));
+        assert_eq!(turn(&mut m, 5, t + MS(200)), (100, Push::Free));
+        assert_eq!(turn(&mut m, 5, t + MS(400)), (100, Push::Hit));
+        assert_eq!((m.wall.cracks(), m.wall.remark()), (1, None), "once can happen to anyone");
+        assert_eq!(turn(&mut m, 5, t + MS(600)), (100, Push::Hit));
+        assert_eq!((m.wall.cracks(), m.wall.remark()), (2, Some(REMARKS[0].0)));
+        assert_eq!(turn(&mut m, 5, t + MS(800)), (105, Push::Broke));
+        assert_eq!((m.wall.cracks(), m.wall.remark()), (0, Some(REMARKS[0].1)));
+
+        // It stays broken down to 100%, and tells when there is no more.
+        assert_eq!(turn(&mut m, -5, t + MS(1000)), (100, Push::Free));
+        for i in 0..10 {
+            assert_eq!(turn(&mut m, 5, t + MS(1200 + i * 40)).1, Push::Free);
+        }
+        assert_eq!(m.audio.as_ref().unwrap().percent(), 150);
+        assert_eq!(turn(&mut m, 5, t + MS(2000)), (153, Push::Free));
+        assert_eq!(m.wall.remark(), Some(ELEVEN));
+        assert_eq!(turn(&mut m, 5, t + MS(2200)), (153, Push::Hit));
+
+        // Below that it heals, and has something else to say.
+        (0..12).for_each(|_| _ = turn(&mut m, -5, t + MS(3000)));
+        assert_eq!(turn(&mut m, 5, t + MS(3200)), (100, Push::Free));
+        turn(&mut m, 5, t + MS(3400));
+        assert_eq!(turn(&mut m, 5, t + MS(3600)), (100, Push::Hit));
+        assert_eq!(m.wall.remark(), Some(REMARKS[1].0));
+    }
+
+    #[test]
+    fn nobody_breaks_the_wall_by_accident() {
+        let t = Instant::now();
+        let mut m = model(false);
+        m.audio = Some(audio(0.9));
+        // Holding the key down: a pause after the first press, then repeats.
+        turn(&mut m, 5, t);
+        for i in 0..100 {
+            turn(&mut m, 5, t + MS(600 + i * 40));
+        }
+        assert_eq!(m.audio.as_ref().unwrap().percent(), 100);
+        // The cracks are gone after a while.
+        let later = t + MS(10_000);
+        turn(&mut m, 5, later);
+        turn(&mut m, 5, later + MS(300));
+        assert_eq!(m.wall.cracks(), 2);
+        let due = m.next_deadline().unwrap();
+        m.settle_volume(due);
+        m.settle_volume(later + MS(3000));
+        assert_eq!((m.wall.cracks(), m.wall.remark()), (0, None));
+        assert_eq!(turn(&mut m, 5, later + MS(3100)), (100, Push::Hit));
+
+        // Turning it up while it is muted only brings the sound back.
+        m.audio.as_mut().unwrap().muted = true;
+        assert_eq!(turn(&mut m, 5, later + MS(3400)), (100, Push::Free));
+        // What something else has set higher is no reason to cut it.
+        m.audio = Some(audio(1.2));
+        assert_eq!(turn(&mut m, 5, later + MS(4000)), (125, Push::Free));
+        m.audio = Some(audio(1.8));
+        assert_eq!(turn(&mut m, 5, later + MS(4500)), (180, Push::Hit));
+        assert_eq!(turn(&mut m, -5, later + MS(5000)), (175, Push::Free));
     }
 
     #[test]

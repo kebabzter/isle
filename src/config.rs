@@ -77,7 +77,7 @@ impl Default for Config {
             border: None,
             motion: true,
             edge_width: 480,
-            top: 4,
+            top: 10,
             players: vec!["spotify".into()],
             terminal: "kitty".into(),
             pdf_viewer: "zathura".into(),

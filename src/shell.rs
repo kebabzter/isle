@@ -60,7 +60,9 @@ use crate::{
         text::Cell,
     },
     sources::{self, Controls, Meter, Reason},
-    state::{Action, Clip, Command, Event, Flash, Help, Model, PanelItem, Slide, Timer, Ui, View},
+    state::{
+        Action, Clip, Command, Event, Flash, Help, Model, PanelItem, Push, Slide, Timer, Ui, View,
+    },
     views,
 };
 
@@ -203,6 +205,13 @@ impl Motion {
         }
         self.shift = Spring::at(from);
         self.shift.aim(0.0);
+    }
+
+    /// Jump out of its frame, and back.
+    fn burst(&mut self, now: Instant) {
+        self.push(-6.0, now);
+        self.w.pos += 22.0;
+        self.h.pos += 8.0;
     }
 
     fn fade_out(&mut self, now: Instant) {
@@ -1213,10 +1222,15 @@ impl App {
         let Some(audio) = &self.model.audio else {
             return;
         };
-        let (to, from) = (audio.limited(to), audio.volume);
-        let sink = audio.sink.clone();
-        if to > from && audio.muted {
+        let (from, muted, sink) = (audio.volume, audio.muted, audio.sink.clone());
+        if to > from && muted {
             self.controls.perform(&Action::Mute(false), false);
+        }
+        let (to, push) = self.model.turn_volume(to, now);
+        match push {
+            Push::Free => {}
+            Push::Hit => self.motion.push(3.0 + self.model.wall.cracks() as f32, now),
+            Push::Broke => self.motion.burst(now),
         }
         if to != from {
             self.model.set_volume(to, now);

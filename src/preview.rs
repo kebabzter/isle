@@ -20,7 +20,7 @@ use crate::{
     views,
 };
 
-pub const SAMPLES: [&str; 80] = [
+pub const SAMPLES: [&str; 86] = [
     "bar",
     "ws",
     "ws-many",
@@ -34,6 +34,12 @@ pub const SAMPLES: [&str; 80] = [
     "bar-long",
     "bar-bare",
     "vol",
+    "vol-crack",
+    "vol-cracks",
+    "vol-broke",
+    "vol-max",
+    "sound-over",
+    "bar-vol-over",
     "mute",
     "light",
     "lang",
@@ -351,6 +357,29 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
             ui.command(Command::Peek, &m, now);
         }
         "vol" => flash(&m, Flash::Volume),
+        "vol-crack" | "vol-cracks" | "vol-broke" | "vol-max" | "sound-over" | "bar-vol-over" => {
+            m.audio.as_mut().unwrap().volume = 1.0;
+            let pushes = match name {
+                "vol-crack" => 1,
+                "vol-cracks" => 2,
+                "vol-broke" => 3,
+                "vol-max" => 20,
+                _ => 8,
+            };
+            for i in 0..pushes {
+                let at = now + Duration::from_millis(200 * i);
+                let (to, _) = m.turn_volume(m.audio.as_ref().unwrap().stepped(5), at);
+                m.audio.as_mut().unwrap().volume = to;
+            }
+            match name {
+                "sound-over" => ui.command(Command::Panel(Some(Slide::Sound)), &m, now),
+                "bar-vol-over" => {
+                    ui.command(Command::Peek, &m, now);
+                    ui.volume_changed(now);
+                }
+                _ => ui.show_flash(Flash::Volume, &m, now),
+            }
+        }
         "mute" => {
             m.audio.as_mut().unwrap().muted = true;
             flash(&m, Flash::Volume);
