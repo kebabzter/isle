@@ -66,7 +66,7 @@ tabs = ["time", "music", "weather"]
 ```sh
 #!/bin/sh
 printf 'disk\t%s\n' "$(df --output=pcent / | tail -1)"
-printf 'updates\t\033[33m%s\033[0m\n' "$(checkupdates | wc -l)"
+printf 'kernel\t\033[33m%s\033[0m\n' "$(uname -r)"
 ```
 
 - **Layout:** up to 12 lines of 34 characters. What comes after a tab stop (`\t`) goes to the right edge.
