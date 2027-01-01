@@ -121,7 +121,7 @@ impl Palette {
                 ],
                 (Palette::Isle, Mode::Light) => [
                     0xFBFBFB, 0x171717, 0x3B3B3B, 0x696969, 0xD6D6D6, 0xCF222E, 0xE04406, 0xCD7200,
-                    0x4B9A08, 0x048D64, 0x0677F8, 0xCD42B1,
+                    0x4B9A08, 0x048D64, 0x0677F8, 0xA2338F,
                 ],
                 (Palette::Gruvbox, Mode::Default | Mode::Dark) => [
                     0x32302F, 0xFBF1C7, 0xD5C4A1, 0xA89984, 0x504945, 0xFE6752, 0xFE8019, 0xFABD2F,
