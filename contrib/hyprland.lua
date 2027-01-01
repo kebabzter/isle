@@ -86,6 +86,13 @@ if own.media ~= false then
     bind("SHIFT + XF86MonBrightnessDown", path .. " light -1", held)
 end
 
+-- The window that wants attention, or else the last one.
+if chosen.urgent ~= false then
+    local key = chosen.urgent or "SUPER + U"
+    hl.unbind(key)
+    hl.bind(key, hl.dsp.focus({ urgent_or_last = true }))
+end
+
 -- Holding SUPER shows the workspaces. With another key it is a shortcut
 -- instead. isle hears that there was one, but not which.
 if chosen.hold ~= false then

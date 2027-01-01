@@ -84,7 +84,7 @@ isle = {
 }
 ```
 
-The names are the commands of `isle --help`.
+The names are the commands of `isle --help`. There is also `urgent` for `SUPER+U`, and `hold = false` if holding `SUPER` should do nothing.
 
 To lock the screen when nobody is there and before the computer sleeps, use this in `~/.config/hypr/hypridle.conf`, and start hypridle again:
 
