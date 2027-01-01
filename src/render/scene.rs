@@ -26,6 +26,9 @@ const TITLE_GAP: i32 = 6;
 /// Room above the title if there is no line for it to sit on.
 const HEADING: i32 = 7;
 
+/// How much darker every second lit block is, as on an old level meter.
+const SHADED: f32 = 0.16;
+
 /// How much louder than 100% a whole gauge shows, in steps of 5% like the keys.
 /// The last of them is not a full one, as the volume ends at 153%.
 const OVER: f32 = 0.55;
@@ -857,8 +860,12 @@ impl Paint<'_> {
                         let (y, h) = (py(*row) + u(5), cell.h - 2 * u(5));
                         let r = Rect::new(px(*col) + i * pitch, y, block, h);
                         canvas.fill(r, t.faint);
-                        canvas.fill(Rect { w: more, ..r }, hot);
-                        canvas.fill(Rect { w: lit, ..r }, *color);
+                        // By its place, so that nothing flickers as the value
+                        // changes.
+                        let shade = if i % 2 == 1 { SHADED } else { 0.0 };
+                        let shaded = |c: Rgb| c.mix(Rgb(0, 0, 0), shade);
+                        canvas.fill(Rect { w: more, ..r }, shaded(hot));
+                        canvas.fill(Rect { w: lit, ..r }, shaded(*color));
                     }
                 }
                 Op::Track { col, row, cells, value, color, handle } => {
@@ -1171,6 +1178,61 @@ mod tests {
         assert!(near.0 > 19.8 && near.1 < 0.1, "{near:?}");
         // Louder than anything here can set it.
         assert_eq!(px(lit_blocks(2.5, 20, Over::Within)), (130, 70));
+    }
+
+    #[test]
+    fn every_second_block_is_darker() {
+        let (t, line) = (Theme::default(), Line::none(1.0));
+        let mut fonts = Fonts::new("no such font", "no such font", 15.0);
+        let cell = fonts.cell();
+        // The colour at the left end of each block, and at its right end.
+        let mut blocks = |value: f32| {
+            let mut scene = Scene { cols: 40, rows: 1.0, border: Border::None, ..Scene::default() };
+            scene.slider((0.0, 0.0), 20, (value, t.aqua), None);
+            let frame = scene.frame_target(cell);
+            let (w, h) = (frame.w, frame.h);
+            let (x, y) = scene.origin(cell, w / 2, 0);
+            let mut data = vec![0; (w * h * 4) as usize];
+            let paint = Paint {
+                scene: &scene,
+                theme: &t,
+                frame,
+                centre: w / 2,
+                top: 0,
+                shift: 0,
+                reveal: 1.0,
+                cursor_on: true,
+                hinted: 1.0,
+                shine: None,
+                gauges: &[],
+                hover: None,
+                radius: 0.0,
+                scale: 1.0,
+                line: &line,
+                grown: 1.0,
+            };
+            paint.draw(&mut Canvas::new(&mut data, w, h), &mut fonts);
+            let at = |x: i32| {
+                let px = &data[(((y + cell.h / 2) * w + x) * 4) as usize..];
+                Rgb(px[2], px[1], px[0])
+            };
+            let ends = |i: i32| (at(x + i * pitch(cell)), at(x + (i + 1) * pitch(cell) - 3));
+            (0..20).map(ends).collect::<Vec<_>>()
+        };
+        let dark = |c: Rgb| c.mix(Rgb(0, 0, 0), SHADED);
+        let full = blocks(1.0);
+        assert_eq!(full[..2], [(t.aqua, t.aqua), (dark(t.aqua), dark(t.aqua))]);
+        assert!(full.chunks(2).all(|pair| pair == &full[..2]));
+        // The others stay as they are while it goes down, and the last one is
+        // only lit in part.
+        let less = blocks(0.475);
+        assert_eq!(less[..9], full[..9]);
+        assert_eq!(less[9], (dark(t.aqua), t.faint));
+        assert!(less[10..].iter().all(|ends| *ends == (t.faint, t.faint)));
+        // So do those above 100%.
+        let loud = blocks(1.5252);
+        assert_eq!(loud[..13], full[..13]);
+        assert_eq!(loud[13..15], [(dark(t.clay), dark(t.clay)), (t.clay, t.clay)]);
     }
 
     #[test]
