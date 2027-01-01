@@ -122,17 +122,28 @@ end
 -- Holding SUPER shows the workspaces. With another key it is a shortcut
 -- instead. isle hears that there was one, but not which.
 if chosen.hold ~= false then
+    -- What the key is called on both sides of the keyboard, and its codes there.
+    local all = {
+        SUPER = { "SUPER_L", "SUPER_R", 133, 134 },
+        ALT = { "ALT_L", "ALT_R", 64, 108 },
+        CTRL = { "CONTROL_L", "CONTROL_R", 37, 105 },
+    }
+    local mod = type(chosen.hold) == "table" and chosen.hold[1]:upper()
+    if not all[mod] then mod = "SUPER" end
+    local left, right, left_code, right_code = table.unpack(all[mod])
+    for _, key in ipairs({ left, right }) do
+        hl.bind(key, hl.dsp.event("isle hold"), { non_consuming = true, description = "isle hold" })
+        hl.bind(mod .. " + " .. key, hl.dsp.event("isle release"),
+            { release = true, non_consuming = true, transparent = true, ignore_mods = true })
+    end
     local pass = { non_consuming = true, transparent = true }
-    hl.bind("SUPER_L", hl.dsp.event("isle hold"), { non_consuming = true, description = "isle hold" })
-    hl.bind("SUPER + SUPER_L", hl.dsp.event("isle release"),
-        { release = true, non_consuming = true, transparent = true, ignore_mods = true })
-    hl.bind("SUPER + mouse:272", hl.dsp.event("isle combo"), pass)
-    hl.bind("SUPER + mouse:273", hl.dsp.event("isle combo"), pass)
-    local down = false
+    hl.bind(mod .. " + mouse:272", hl.dsp.event("isle combo"), pass)
+    hl.bind(mod .. " + mouse:273", hl.dsp.event("isle combo"), pass)
+    local down = {}
     hl.on("input.keyboard.key", function(key, _, state)
-        if key == 133 then -- SUPER_L
-            down = state ~= 0
-        elseif down and state == 1 then
+        if key == left_code or key == right_code then
+            down[key] = state ~= 0 or nil
+        elseif next(down) and state == 1 then
             hl.dispatch(hl.dsp.event("isle combo"))
         end
     end)

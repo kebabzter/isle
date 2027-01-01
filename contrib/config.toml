@@ -85,7 +85,7 @@
 #mic = false
 # To the window that wants attention.
 #urgent = "SUPER + U"
-# Holding SUPER shows the workspaces.
+# Holding SUPER shows the workspaces. "ALT" and "CTRL" work as well.
 #hold = true
 # The keys for volume and brightness.
 #media = true

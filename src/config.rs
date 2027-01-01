@@ -121,7 +121,7 @@ pub enum Bound {
     Restart,
     /// To the window that wants attention.
     Urgent,
-    /// The workspaces, while SUPER is held.
+    /// The workspaces, while SUPER or another modifier is held.
     Hold,
     /// The keys for volume and brightness.
     Media,
@@ -182,6 +182,22 @@ pub enum Keys {
     On(bool),
     One(String),
     Several(Vec<String>),
+}
+
+impl Keys {
+    /// The same for a key to hold, which is a modifier. It has several names.
+    fn held(&self) -> Option<Keys> {
+        let Keys::One(name) = self else {
+            return matches!(self, Keys::On(_)).then(|| self.clone());
+        };
+        let name = match name.trim().to_uppercase().as_str() {
+            "SUPER" | "WIN" | "LOGO" | "META" | "MOD4" => "SUPER",
+            "ALT" | "MOD1" => "ALT",
+            "CTRL" | "CONTROL" => "CTRL",
+            _ => return None,
+        };
+        Some(Keys::One(name.into()))
+    }
 }
 
 /// Command lines of the full tools behind the slides. Empty for none. Those that
@@ -331,7 +347,8 @@ impl Config {
         while problems.len() < MOST {
             let text = lines.join("\n");
             let error = match toml::from_str::<Config>(&text) {
-                Ok(config) => {
+                Ok(mut config) => {
+                    problems.extend(config.wrong_hold(&text));
                     problems.sort_by_key(|p: &Problem| p.line);
                     return (config.checked(), problems);
                 }
@@ -349,6 +366,17 @@ impl Config {
             lines[costs].fill("");
         }
         (Config::default().checked(), problems)
+    }
+
+    /// What is wrong with the key to hold. Then it is the usual one.
+    fn wrong_hold(&mut self, text: &str) -> Option<Problem> {
+        let keys = self.keys.remove(&Bound::Hold)?;
+        let Some(keys) = keys.held() else {
+            let what = "hold needs \"SUPER\", \"ALT\" or \"CTRL\", or false".into();
+            return Some(Problem { line: line_of(text, "keys", "hold"), what });
+        };
+        self.keys.insert(Bound::Hold, keys);
+        None
     }
 
     /// Tabs and shortcuts without a program. Such a tab is there all the same, and
@@ -799,5 +827,27 @@ mod tests {
         let (_, problems) = Config::parse("[keys]\n'a/b' = 'F1'");
         assert_eq!(problems[0].what, "a shortcut needs a name");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn another_key_can_show_the_workspaces() {
+        let held = |value: &str| {
+            let (c, problems) = Config::parse(&format!("[keys]\nhold = {value}"));
+            (bindings(&c.keys), problems)
+        };
+        for (value, line) in [
+            ("true", ""),
+            ("false", "hold\n"),
+            ("'super'", "hold\tSUPER\n"),
+            ("'Alt'", "hold\tALT\n"),
+            ("'control'", "hold\tCTRL\n"),
+        ] {
+            assert_eq!(held(value), (line.into(), vec![]), "{value}");
+        }
+        let what = "hold needs \"SUPER\", \"ALT\" or \"CTRL\", or false";
+        for wrong in ["'SHIFT'", "'SUPER + ALT'", "['ALT']"] {
+            let problem = Problem { line: 2, what: what.into() };
+            assert_eq!(held(wrong), (String::new(), vec![problem]), "{wrong}");
+        }
     }
 }

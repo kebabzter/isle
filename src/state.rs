@@ -357,13 +357,24 @@ impl Shortcut {
     const SUPER: u32 = 64;
 
     pub fn has_super(&self) -> bool {
-        self.mods & Self::SUPER != 0
+        self.held() & Self::SUPER != 0
+    }
+
+    /// All modifiers, also one that is the key itself.
+    fn held(&self) -> u32 {
+        let itself = match self.name.to_lowercase().as_str() {
+            "super_l" | "super_r" => Self::SUPER,
+            "control_l" | "control_r" => 4,
+            "alt_l" | "alt_r" => 8,
+            _ => 0,
+        };
+        self.mods | itself
     }
 
     /// The modifiers in words, without the main one if that goes without saying.
     pub fn mods(&self, bare: bool) -> String {
         let all = [(Self::SUPER, "super"), (4, "ctrl"), (8, "alt"), (1, "shift")];
-        let held = all.iter().filter(|(bit, _)| self.mods & bit != 0);
+        let held = all.iter().filter(|(bit, _)| self.held() & bit != 0);
         let told = held.filter(|(bit, _)| !(bare && *bit == Self::SUPER));
         told.map(|(_, name)| *name).collect::<Vec<_>>().join(" ")
     }
@@ -372,7 +383,7 @@ impl Shortcut {
         let name = self.name.to_lowercase();
         match name.as_str() {
             // The main key all by itself.
-            "super_l" | "super_r" => "hold",
+            "super_l" | "super_r" | "control_l" | "control_r" | "alt_l" | "alt_r" => "hold",
             "return" => "enter",
             "escape" => "esc",
             "slash" => "/",
@@ -2504,6 +2515,8 @@ mod tests {
         assert_eq!(text(key(65, "P"), false), ("super shift".into(), "p".into()));
         assert_eq!(text(key(64, "SUPER_L"), true), (String::new(), "hold".into()));
         assert_eq!(text(key(12, "F1"), false), ("ctrl alt".into(), "f1".into()));
+        assert_eq!(text(key(0, "ALT_L"), false), ("alt".into(), "hold".into()));
+        assert!(key(0, "SUPER_L").has_super() && !key(0, "CONTROL_L").has_super());
     }
 
     #[test]
