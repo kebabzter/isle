@@ -222,6 +222,7 @@ radius = 14.0          # 0 is square
 motion = true          # false switches views at once
 edge_width = 480       # width of the strip that reveals the bar, in pixels
 top = 10               # gap above the island, in pixels
+idle = 5               # seconds without a key or the pointer until the island closes. 0 is never
 players = ["spotifast", "spotify"]  # MPRIS names. The first one that plays wins
 lock_picture = ""      # behind the lock screen, PNG or JPEG. Empty for the wallpaper of hyprpaper
 terminal = "kitty"     # for terminal apps

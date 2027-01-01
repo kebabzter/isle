@@ -1140,6 +1140,10 @@ pub struct Ui {
     everywhere: bool,
     /// Workspaces are visible until then.
     workspaces: Option<Instant>,
+    /// Close what was opened after this long without anyone using it.
+    pub patience: Option<Duration>,
+    /// When someone last did something with the island.
+    touched: Option<Instant>,
 }
 
 impl Ui {
@@ -1173,6 +1177,8 @@ impl Ui {
             arrived: None,
             everywhere: false,
             workspaces: None,
+            patience: None,
+            touched: None,
         }
     }
 
@@ -1196,6 +1202,16 @@ impl Ui {
     /// Whether the island should own the keyboard and see outside clicks.
     pub fn is_modal(&self) -> bool {
         matches!(self.page, View::Panel | View::Launcher | View::Help)
+    }
+
+    /// Someone uses the island right now.
+    pub fn touch(&mut self, now: Instant) {
+        self.touched = Some(now);
+    }
+
+    /// When nobody will have used what is open for too long.
+    fn idle_at(&self) -> Option<Instant> {
+        (self.page != View::Hidden).then(|| Some(self.touched? + self.patience?)).flatten()
     }
 
     // ---- Pointer ----
@@ -1497,6 +1513,7 @@ impl Ui {
 
     pub fn command(&mut self, command: Command, model: &Model, now: Instant) {
         let monitor = model.hypr.focused().map(|m| m.name.clone()).unwrap_or_default();
+        self.touch(now);
         match command {
             Command::Launch(mode) => {
                 if self.page == View::Launcher && self.launcher.mode() == mode {
@@ -1858,6 +1875,16 @@ impl Ui {
                 self.monitor = monitor;
                 self.page = View::Bar;
                 self.hide_at = None;
+                self.touch(now);
+            }
+        }
+        if self.idle_at().is_some_and(|at| now >= at) {
+            if self.is_modal() {
+                self.close(now);
+            } else {
+                // Something else may cover the bar, and stays for its time.
+                (self.page, self.hide_at, self.adjusting) = (View::Hidden, None, None);
+                self.closed = Some(now);
             }
         }
         if matches!(self.view(), View::Hidden | View::Bar) && model.hypr.focused().is_some() {
@@ -1885,7 +1912,7 @@ impl Ui {
         let passing = passing.into_iter().filter(|_| !self.pinned);
         let edge = self.edge.as_ref().map(|(_, at)| *at);
         let echo = self.echo.as_ref().map(|(_, at)| *at);
-        [edge, echo, self.adjusting, self.hide_at, self.workspaces_at]
+        [edge, echo, self.adjusting, self.hide_at, self.workspaces_at, self.idle_at()]
             .into_iter()
             .chain(passing)
             .flatten()
@@ -1921,6 +1948,41 @@ mod tests {
 
     fn audio(volume: f32) -> Audio {
         Audio { volume, sink: "s".into(), mic_muted: Some(false), ..Audio::default() }
+    }
+
+    #[test]
+    fn what_nobody_uses_closes() {
+        let (mut ui, t) = ui();
+        let m = model(false);
+        ui.patience = Some(MS(5000));
+        for command in
+            [Command::Panel(None), Command::Launch(Mode::Apps), Command::Keys, Command::Peek]
+        {
+            ui.command(command, &m, t);
+            if command == Command::Peek {
+                // The pointer came, and rests there.
+                ui.island_enter();
+            }
+            let view = ui.view();
+            assert_ne!(view, View::Hidden);
+            ui.touch(t + MS(3000));
+            assert_eq!(ui.next_deadline(), Some(t + MS(8000)), "{view:?}");
+            ui.tick(&m, t + MS(7990));
+            assert_eq!(ui.view(), view);
+            ui.tick(&m, t + MS(8000));
+            assert_eq!((ui.view(), ui.next_deadline()), (View::Hidden, None), "{view:?}");
+        }
+        // The pointer is still at the edge, and only brings it back by moving.
+        ui.edge_enter("a", false, t + MS(8010));
+        ui.tick(&m, t + MS(8500));
+        assert_eq!(ui.view(), View::Hidden);
+        ui.edge_enter("a", true, t + MS(9000));
+        ui.tick(&m, t + MS(9200));
+        assert_eq!(ui.view(), View::Bar);
+        // Unless the settings say otherwise.
+        ui.patience = None;
+        ui.tick(&m, t + MS(60_000));
+        assert_eq!(ui.view(), View::Bar);
     }
 
     #[test]

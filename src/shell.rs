@@ -350,6 +350,7 @@ pub fn run(config: Config, problem: Option<String>) -> Result<()> {
     };
 
     app.ui.minutes = app.config.timer_minutes;
+    app.ui.patience = (app.config.idle > 0.0).then(|| Duration::from_secs_f32(app.config.idle));
     if let Some(problem) = problem {
         eprintln!("isle: {problem}");
         app.ui.warn(Flash::Failed(summary(&problem)));
@@ -645,6 +646,9 @@ impl App {
         if let Some((_, Action::VolumeSlider)) = self.drag {
             // Holding still is part of dragging.
             self.ui.volume_changed(now);
+        }
+        if self.drag.is_some() {
+            self.ui.touch(now);
         }
         self.ui.tick(&self.model, now);
         self.tidy_notes(now);
@@ -1378,6 +1382,7 @@ impl App {
             return;
         };
         mouse.at = at;
+        self.ui.touch(now);
         mouse.awake |= (at.0 - mouse.from.0).hypot(at.1 - mouse.from.1) >= WAKE;
         let awake = mouse.awake;
         if let Some((drag, what)) = &mut self.drag {
@@ -1431,6 +1436,7 @@ impl App {
     }
 
     fn press(&mut self, button: u32, at: (f64, f64), now: Instant) {
+        self.ui.touch(now);
         let (cell, centre, top) = self.place();
         let awake = self.mouse.as_ref().is_some_and(|m| m.awake);
         let changed = self.shown_at.max(self.moved_at);
@@ -1493,6 +1499,7 @@ impl App {
         at: (f64, f64),
         now: Instant,
     ) {
+        self.ui.touch(now);
         let wheel = !matches!(
             source,
             Some(wl_pointer::AxisSource::Finger | wl_pointer::AxisSource::Continuous)
@@ -1606,6 +1613,7 @@ impl App {
 
     fn key(&mut self, event: KeyEvent, repeated: bool) {
         self.typed_at = Instant::now();
+        self.ui.touch(self.typed_at);
         self.dirty = true;
         // Using the keyboard puts out the light below the pointer.
         self.rest_pointer();

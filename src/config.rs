@@ -24,6 +24,9 @@ pub struct Config {
     pub edge_width: u32,
     /// Gap in pixels between the top of the screen and the island.
     pub top: i32,
+    /// Close the island after this many seconds without a key or the pointer. 0
+    /// leaves it open.
+    pub idle: f32,
     /// Media players to show, by MPRIS name. The first one that plays wins.
     pub players: Vec<String>,
     /// Picture behind the lock screen, which blurs it. Empty for the wallpaper
@@ -82,6 +85,7 @@ impl Default for Config {
             motion: true,
             edge_width: 480,
             top: 10,
+            idle: 5.0,
             players: ["spotifast", "spotify"].map(Into::into).into(),
             lock_picture: PathBuf::new(),
             terminal: "kitty".into(),
@@ -148,6 +152,8 @@ impl Config {
         self.font_size = self.font_size.clamp(8.0, 40.0);
         self.edge_width = self.edge_width.clamp(16, 4000);
         self.top = self.top.clamp(0, 200);
+        // Nobody can do anything with it in less than a second.
+        self.idle = if self.idle > 0.0 { self.idle.clamp(1.0, 3600.0) } else { 0.0 };
         self.timer_minutes = self.timer_minutes.clamp(1, 24 * 60);
         let paths = self.pdf_dirs.iter_mut().chain(&mut self.project_dirs);
         for path in paths.chain([&mut self.timer, &mut self.lock_picture]) {
