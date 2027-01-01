@@ -9,7 +9,7 @@ A dynamic island for Hyprland. It replaces your bar, launcher, notifications and
 Arch Linux:
 
 ```sh
-yay -S isle
+git clone https://github.com/kebabzter/isle && cd isle/packaging && makepkg -si
 ```
 
 Other distributions (x86_64). Run it again to update:
@@ -36,8 +36,8 @@ Needs a Lua config (tested with Hyprland 0.57).
 1. Add this to the end of `~/.config/hypr/hyprland.lua`:
 
    ```lua
-   dofile("/usr/share/isle/hyprland.lua")                          -- from yay
-   dofile(os.getenv("HOME") .. "/.local/share/isle/hyprland.lua")  -- or from curl or source
+   dofile("/usr/share/isle/hyprland.lua")                          -- Arch package
+   dofile(os.getenv("HOME") .. "/.local/share/isle/hyprland.lua")  -- curl or source
    ```
 
 2. Remove your old bar and notification daemon from the autostart (waybar, swaync, mako, dunst).
@@ -113,7 +113,7 @@ XDG_CURRENT_DESKTOP=GNOME gnome-control-center online-accounts
 
 ## Remove
 
-Delete the `dofile` line, then run `yay -R isle`, or `rm -r ~/.local/bin/isle ~/.local/share/isle`.
+Delete the `dofile` line, then run `sudo pacman -R isle`, or `rm -r ~/.local/bin/isle ~/.local/share/isle`.
 
 ## License
 
