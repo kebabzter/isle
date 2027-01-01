@@ -95,8 +95,7 @@ pub struct Config {
 }
 
 /// What a shortcut can do.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Bound {
     Apps,
     Pdf,
@@ -126,37 +125,53 @@ pub enum Bound {
     Hold,
     /// The keys for volume and brightness.
     Media,
+    /// Open a tab of the user.
+    Own(&'static str),
 }
 
 impl Bound {
+    const BUILT_IN: [(Bound, &str); 25] = [
+        (Bound::Apps, "apps"),
+        (Bound::Pdf, "pdf"),
+        (Bound::Projects, "projects"),
+        (Bound::Clipboard, "clipboard"),
+        (Bound::Panel, "panel"),
+        (Bound::Music, "music"),
+        (Bound::Sound, "sound"),
+        (Bound::Time, "time"),
+        (Bound::Timer, "timer"),
+        (Bound::System, "system"),
+        (Bound::Load, "load"),
+        (Bound::Inbox, "inbox"),
+        (Bound::Peek, "peek"),
+        (Bound::Open, "open"),
+        (Bound::Dismiss, "dismiss"),
+        (Bound::Clear, "clear"),
+        (Bound::Dnd, "dnd"),
+        (Bound::Mute, "mute"),
+        (Bound::Mic, "mic"),
+        (Bound::Keys, "keys"),
+        (Bound::Lock, "lock"),
+        (Bound::Restart, "restart"),
+        (Bound::Urgent, "urgent"),
+        (Bound::Hold, "hold"),
+        (Bound::Media, "media"),
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
-            Bound::Apps => "apps",
-            Bound::Pdf => "pdf",
-            Bound::Projects => "projects",
-            Bound::Clipboard => "clipboard",
-            Bound::Panel => "panel",
-            Bound::Music => "music",
-            Bound::Sound => "sound",
-            Bound::Time => "time",
-            Bound::Timer => "timer",
-            Bound::System => "system",
-            Bound::Load => "load",
-            Bound::Inbox => "inbox",
-            Bound::Peek => "peek",
-            Bound::Open => "open",
-            Bound::Dismiss => "dismiss",
-            Bound::Clear => "clear",
-            Bound::Dnd => "dnd",
-            Bound::Mute => "mute",
-            Bound::Mic => "mic",
-            Bound::Keys => "keys",
-            Bound::Lock => "lock",
-            Bound::Restart => "restart",
-            Bound::Urgent => "urgent",
-            Bound::Hold => "hold",
-            Bound::Media => "media",
+            Bound::Own(name) => name,
+            _ => Self::BUILT_IN.iter().find(|(b, _)| *b == self).map_or("", |(_, name)| name),
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for Bound {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(d)?;
+        let built_in = Self::BUILT_IN.iter().find(|(_, known)| *known == name).map(|(b, _)| *b);
+        let own = || tabs::name(&name).map(Bound::Own);
+        built_in.or_else(own).ok_or_else(|| D::Error::custom("a shortcut needs a name"))
     }
 }
 
@@ -294,8 +309,8 @@ impl Config {
     pub fn load() -> (Config, Vec<Problem>) {
         match fs::read_to_string(path()) {
             Ok(text) => {
-                let (config, mut problems) = Config::parse(&text);
-                problems.extend(missing_tabs(&text, &config.tabs, &tabs_dir()));
+                let (mut config, mut problems) = Config::parse(&text);
+                problems.extend(config.without_programs(&text, &tabs_dir()));
                 problems.sort_by_key(|p| p.line);
                 (config, problems)
             }
@@ -334,6 +349,33 @@ impl Config {
             lines[costs].fill("");
         }
         (Config::default().checked(), problems)
+    }
+
+    /// Tabs and shortcuts without a program. Such a tab is there all the same, and
+    /// says so as well.
+    fn without_programs(&mut self, text: &str, dir: &Path) -> Vec<Problem> {
+        let programs = tabs::names(dir);
+        let problem = |line, name: &str, known: Vec<&str>| {
+            let trouble = tabs::find(dir, name).err()?;
+            let near = typo::near(name, known).filter(|_| !programs.contains(&name));
+            let what = near.map(|near| format!("{name} is unknown, maybe {near}?"));
+            Some(Problem { line, what: what.unwrap_or(trouble.what) })
+        };
+        let mut problems = Vec::new();
+        for tab in &self.tabs {
+            if let Slide::Own(name) = tab {
+                let known = Slide::ALL.map(Slide::name).into();
+                problems.extend(problem(line_of(text, "", "tabs"), name, known));
+            }
+        }
+        for bound in self.keys.keys() {
+            if let Bound::Own(name) = bound {
+                let known = Bound::BUILT_IN.map(|(_, name)| name).into();
+                problems.extend(problem(line_of(text, "keys", name), name, known));
+            }
+        }
+        self.keys.retain(|bound, _| !matches!(bound, Bound::Own(n) if !programs.contains(n)));
+        problems
     }
 
     /// A frame suits a square box, as in a terminal. Round corners look better
@@ -398,20 +440,17 @@ impl<'de> Deserialize<'de> for Slide {
     }
 }
 
-/// Tabs without a program. They are there all the same, and say so as well.
-fn missing_tabs(text: &str, tabs: &[Slide], dir: &Path) -> Vec<Problem> {
-    let named = |l: &str| l.split_once('=').is_some_and(|(key, _)| key.trim() == "tabs");
-    let line = text.lines().position(named).map_or(0, |at| at + 1);
-    let problem = |tab: &Slide| {
-        let Slide::Own(name) = tab else { return None };
-        let trouble = tabs::find(dir, name).err()?;
-        let what = match typo::near(name, Slide::ALL.map(Slide::name)) {
-            Some(near) => format!("{name} is unknown, maybe {near}?"),
-            None => trouble.what,
-        };
-        Some(Problem { line, what })
-    };
-    tabs.iter().filter_map(problem).collect()
+/// Where a setting is, counted from 1, or 0 if it is written in some other way.
+fn line_of(text: &str, section: &str, name: &str) -> usize {
+    let mut above = "";
+    for (at, line) in text.lines().enumerate() {
+        if let Some(header) = line.trim_start().strip_prefix('[') {
+            above = header.split(']').next().unwrap_or_default().trim();
+        } else if above == section && key(line).is_some_and(|k| k.split('.').next() == Some(name)) {
+            return at + 1;
+        }
+    }
+    0
 }
 
 /// The list over several lines that this one is in, up to where it is fine again,
@@ -448,7 +487,7 @@ fn section(lines: &[&str], at: usize) -> usize {
 }
 
 /// The name of the setting on a line, with or without quotes.
-fn key(line: &str) -> Option<&str> {
+pub fn key(line: &str) -> Option<&str> {
     let line = line.trim_start();
     let (key, rest) = match line.chars().next()? {
         quote @ ('"' | '\'') => line[1..].split_once(quote)?,
@@ -572,7 +611,7 @@ mod tests {
     #[test]
     fn says_which_tabs_are_missing() {
         let text = "top = 4\n tabs = [\"tiem\", \"time\", \"weather\"]";
-        let problems = missing_tabs(text, &parse(text).tabs, Path::new("/no/such/folder"));
+        let problems = parse(text).without_programs(text, Path::new("/no/such/folder"));
         let said: Vec<String> = problems.iter().map(ToString::to_string).collect();
         assert_eq!(
             said,
@@ -725,13 +764,40 @@ mod tests {
             "[keys]\napps = 'SUPER + R'\ntime = ['F9', ' SUPER + T ']\nload = false\nmedia = true",
         );
         assert_eq!(bindings(&c.keys), "apps\tSUPER + R\ntime\tF9\tSUPER + T\nload\n");
-        let (c, problems) = Config::parse("[keys]\nlauncher = 'x'\napps = 3\npdf = false");
+        let (c, problems) = Config::parse("[keys]\napps = 3\npdf = false");
         assert_eq!(bindings(&c.keys), "pdf\n");
-        assert_eq!(problems[1].what, "apps needs keys, as in \"SUPER + R\", or false");
+        assert_eq!(problems[0].what, "apps needs keys, as in \"SUPER + R\", or false");
         // All of them are there for the keys as well.
         let lua = include_str!("../contrib/hyprland.lua");
-        for name in ["Apps", "Inbox", "Clear", "Mute", "Mic", "Urgent", "Hold", "Media"] {
-            assert!(lua.contains(&name.to_lowercase()), "{name}");
+        for (_, name) in Bound::BUILT_IN {
+            assert!(lua.contains(name), "{name}");
         }
+    }
+
+    #[test]
+    fn tabs_of_the_user_have_shortcuts_too() {
+        let dir = env::temp_dir().join(format!("isle-keys-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::copy("/bin/true", dir.join("weather.10m.sh")).unwrap();
+        fs::write(dir.join("loads"), "").unwrap();
+        let text = "tabs = ['weather']\n[commands]\ncrypto = 'x'\n[keys]\n\"weather.10m.sh\" = 'F1'\n\
+                    crypto = 'F2'\nloads = 'F3'\nrestrat = 'F4'\ntimer = 'F5'";
+        let mut c = parse(text);
+        let problems = c.without_programs(text, &dir);
+        // One that may not run yet may later.
+        assert_eq!(bindings(&c.keys), "timer\tF5\nloads\tF3\nweather\tF1\n");
+        let mut said: Vec<String> = problems.iter().map(ToString::to_string).collect();
+        said.sort();
+        assert_eq!(
+            said,
+            [
+                "config.toml, line 6: there is no crypto yet",
+                "config.toml, line 7: loads may not run",
+                "config.toml, line 8: restrat is unknown, maybe restart?",
+            ]
+        );
+        let (_, problems) = Config::parse("[keys]\n'a/b' = 'F1'");
+        assert_eq!(problems[0].what, "a shortcut needs a name");
+        fs::remove_dir_all(dir).unwrap();
     }
 }

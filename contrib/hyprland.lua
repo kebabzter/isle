@@ -48,13 +48,13 @@ local defaults = {
     { "restart", "SUPER + SHIFT + W" },
 }
 
--- The keys from config.toml: a command on each line, then its keys after tabs.
--- They may also be in the table above, as in the first version of this.
+-- The keys from config.toml: a command on each line, then its keys after tab
+-- stops. They may also be in the table above, as in the first version of this.
 local chosen = {}
 local answer = io.popen(path .. " bindings 2>/dev/null")
 if answer then
     for line in answer:lines() do
-        local command, rest = line:match("^(%l+)(.*)$")
+        local command, rest = line:match("^([^\t]+)(.*)$")
         if command then
             local keys = {}
             for key in rest:gmatch("[^\t]+") do keys[#keys + 1] = key end
@@ -68,6 +68,16 @@ for command, keys in pairs(own.keys or {}) do
 end
 if own.media ~= nil then chosen.media = own.media end
 
+-- All others are tabs of your own.
+local known = { media = true, urgent = true, hold = true }
+for _, default in ipairs(defaults) do known[default[1]] = true end
+local tabs = {}
+for command in pairs(chosen) do
+    if not known[command] then tabs[#tabs + 1] = command end
+end
+table.sort(tabs)
+for _, tab in ipairs(tabs) do defaults[#defaults + 1] = { tab } end
+
 local function bind(key, action, options)
     hl.unbind(key)
     hl.bind(key, action, options)
@@ -77,7 +87,8 @@ for _, default in ipairs(defaults) do
     local command = default[1]
     local keys = chosen[command]
     if keys == nil or keys == true then keys = { table.unpack(default, 2) } end
-    local line = path .. " " .. command
+    -- A tab may be called anything, and this is for the shell.
+    local line = path .. " '" .. command:gsub("'", "'\\''") .. "'"
     for _, key in ipairs(keys or {}) do
         bind(key, hl.dsp.exec_cmd(line), { description = "isle " .. command, locked = command == "lock" })
     end

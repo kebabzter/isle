@@ -76,6 +76,8 @@
 #keys = "SUPER + slash"
 #lock = "SUPER + SHIFT + L"
 #restart = "SUPER + SHIFT + W"
+# A tab of your own, by its name.
+# weather = "SUPER + E"
 # These have no key of their own.
 #inbox = false
 #clear = false

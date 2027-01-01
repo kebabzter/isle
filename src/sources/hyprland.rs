@@ -16,7 +16,7 @@ use super::{Tx, watch};
 use crate::{
     ipc,
     launch::{self, Window, belongs},
-    state::{Call, Command, Event, Hypr, Monitor, Shortcut, Workspace},
+    state::{Call, Command, Event, Hypr, Monitor, Shortcut, Slide, Workspace},
 };
 
 fn socket(name: &str) -> Result<PathBuf> {
@@ -299,7 +299,13 @@ pub fn start_program(line: &str) -> Result<()> {
 
 /// The keys that lead to isle.
 fn shortcuts() -> Vec<Shortcut> {
-    request("j/binds").map(|binds| described(&binds)).unwrap_or_default()
+    let mut all = request("j/binds").map(|binds| described(&binds)).unwrap_or_default();
+    for shortcut in &mut all {
+        if let Ok(Command::Panel(Some(Slide::Own(name)))) = ipc::parse(&shortcut.command) {
+            shortcut.tab = Some(name);
+        }
+    }
+    all
 }
 
 /// With a config in Lua, Hyprland does not say what a key does. So those for
@@ -307,7 +313,8 @@ fn shortcuts() -> Vec<Shortcut> {
 fn described(binds: &str) -> Vec<Shortcut> {
     let binds: Vec<Bind> = serde_json::from_str(binds).unwrap_or_default();
     let command = |b: &Bind| Some(b.description.strip_prefix("isle ")?.trim().to_owned());
-    let shortcut = |b: Bind| Some(Shortcut { command: command(&b)?, mods: b.modmask, name: b.key });
+    let shortcut =
+        |b: Bind| Some(Shortcut { command: command(&b)?, mods: b.modmask, name: b.key, tab: None });
     binds.into_iter().filter_map(shortcut).collect()
 }
 
@@ -724,7 +731,7 @@ mod tests {
             {"modmask": 65, "key": "P", "description": "isle pdf", "dispatcher": "HL.Dispatcher(exec_cmd)", "arg": "8"},
             {"modmask": 64, "key": "E", "description": "an isle of files"}
         ]"#;
-        let pdf = Shortcut { command: "pdf".into(), mods: 65, name: "P".into() };
+        let pdf = Shortcut { command: "pdf".into(), mods: 65, name: "P".into(), tab: None };
         assert_eq!(described(binds), [pdf]);
         assert_eq!(described("unknown request"), []);
     }

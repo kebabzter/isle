@@ -24,7 +24,7 @@ use crate::{
     views,
 };
 
-pub const SAMPLES: [&str; 134] = [
+pub const SAMPLES: [&str; 135] = [
     "bar",
     "ws",
     "ws-many",
@@ -118,6 +118,7 @@ pub const SAMPLES: [&str; 134] = [
     "help-panel",
     "help-launcher",
     "help-mixed",
+    "help-own",
     "help-none",
     "empty",
     "note",
@@ -831,13 +832,20 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
             }
             flash(&m, Flash::Welcome);
         }
-        "help" | "help-mixed" | "help-none" => {
+        "help" | "help-mixed" | "help-own" | "help-none" => {
             m.shortcuts = match name {
                 "help-none" => Vec::new(),
                 _ => SHORTCUTS.map(shortcut).to_vec(),
             };
             if name == "help-mixed" {
                 m.shortcuts.push(shortcut(("inbox", 12, "Return")));
+            }
+            if name == "help-own" {
+                let tabs = ["a-name-that-goes-on", "crypto", "disks", "mail", "updates", "weather"];
+                m.shortcuts.extend(tabs.iter().zip("ACKMUE".chars()).map(|(tab, key)| Shortcut {
+                    tab: Some(tab),
+                    ..shortcut((tab, 65, &key.to_string()))
+                }));
             }
             ui.command(Command::Keys, &m, now);
         }
@@ -880,7 +888,7 @@ fn own(name: &str) -> (&'static str, Page) {
 }
 
 fn shortcut((command, mods, name): (&str, u32, &str)) -> Shortcut {
-    Shortcut { command: command.into(), mods, name: name.into() }
+    Shortcut { command: command.into(), mods, name: name.into(), tab: None }
 }
 
 /// Render `name` as it looks `at` after it starts to open.

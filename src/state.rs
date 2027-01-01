@@ -349,6 +349,8 @@ pub struct Shortcut {
     pub mods: u32,
     /// The name of the key, as the settings have it.
     pub name: String,
+    /// The tab of the user that it opens.
+    pub tab: Option<&'static str>,
 }
 
 impl Shortcut {
@@ -2490,7 +2492,12 @@ mod tests {
 
     #[test]
     fn names_keys_as_they_are_on_the_keyboard() {
-        let key = |mods, name: &str| Shortcut { command: "apps".into(), mods, name: name.into() };
+        let key = |mods, name: &str| Shortcut {
+            command: "apps".into(),
+            mods,
+            name: name.into(),
+            tab: None,
+        };
         let text = |s: Shortcut, bare| (s.mods(bare), s.key());
         assert_eq!(text(key(64, "slash"), true), (String::new(), "/".into()));
         assert_eq!(text(key(65, "P"), true), ("shift".into(), "p".into()));
