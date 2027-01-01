@@ -29,7 +29,7 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
         }
         Flash::Output => {
             title("out", t.aqua);
-            line(&mut s, icons::OUTPUT, &fit_left(&output(model), 32), t.aqua, t);
+            line(&mut s, icons::OUTPUT, &fit_left(output(model), 32), t.aqua, t);
         }
         Flash::Mic(muted) => {
             let (icon, text, color) =
@@ -150,7 +150,7 @@ pub fn echo(flash: &Flash, model: &Model, t: &Theme) -> (String, Rgb) {
             _ => ("mute".into(), t.dim),
         },
         Flash::Brightness(v) => (format!("light {}%", (v * 100.0).round()), t.yellow),
-        Flash::Output => (output(model), t.aqua),
+        Flash::Output => (output(model).into(), t.aqua),
         Flash::Mic(muted) => (format!("mic {}", on(!muted)), if *muted { t.dim } else { t.aqua }),
         Flash::Layout => {
             let name = model.hypr.layouts.get(model.hypr.layout);
@@ -182,8 +182,8 @@ pub fn echo(flash: &Flash, model: &Model, t: &Theme) -> (String, Rgb) {
     (fit_left(&text, 18), color)
 }
 
-fn output(model: &Model) -> String {
-    model.audio.as_ref().map_or("", |a| a.sink_label()).replace('_', " ")
+fn output(model: &Model) -> &str {
+    model.audio.as_ref().map_or("", |a| a.sink_label())
 }
 
 fn gauge(s: &mut Scene, value: f32, color: Rgb, label: &str, t: &Theme) {

@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     gesture::Target,
     render::{
-        cells, fit, fit_left,
+        apart, cells, fit,
         scene::{Hit, Op},
         wrap,
     },
@@ -163,21 +163,27 @@ fn sound(s: &mut Scene, focus: Option<PanelItem>, model: &Model, t: &Theme) -> f
 
     let row = 1.5;
     let more = a.sinks.len() > 1;
-    s.item(edge, OUT as f32 + 1.5, row, PanelItem::Output, more.then_some(Action::CycleSink(1)));
+    // Without a microphone, there is nothing else in this row.
+    let (out, to) = match a.mic_muted {
+        Some(_) => (OUT, OUT as f32 + 1.5),
+        None => (WIDTH, end),
+    };
+    s.item(edge, to, row, PanelItem::Output, more.then_some(Action::CycleSink(1)));
     label(s, 0.0, row, "out", focus == Some(PanelItem::Output), t);
-    let room = OUT as usize - VALUE as usize;
-    // The end of the name says more: `Raptor Lake-P/U/H cAVS Speaker`.
-    let name = fit_left(&a.sink_label().replace('_', " "), room);
-    if let Some(at) = a.sinks.iter().position(|s| s.name == a.sink).filter(|_| more) {
-        let count = format!("{}/{}", at + 1, a.sinks.len());
-        if cells(&name) + cells(&count) + 2 <= room {
-            right(s, OUT, row, &count, t.dim);
+    let room = (out - VALUE as u16) as usize;
+    let name = match a.sinks.iter().position(|s| s.name == a.sink).filter(|_| more) {
+        Some(at) => {
+            let count = format!("{}/{}", at + 1, a.sinks.len());
+            right(s, out, row, &count, t.dim);
+            let names: Vec<&str> = a.sinks.iter().map(|s| &*s.label).collect();
+            apart(&names, room - cells(&count) - 2).swap_remove(at)
         }
-    }
+        None => fit(a.sink_label(), room),
+    };
     s.text(VALUE, row, name, t.text);
 
     if let Some(muted) = a.mic_muted {
-        s.item(OUT as f32 + 1.5, end, row, PanelItem::Mic, Some(Action::ToggleMic));
+        s.item(to, end, row, PanelItem::Mic, Some(Action::ToggleMic));
         label(s, MIC, row, "mic", focus == Some(PanelItem::Mic), t);
         switch(s, WIDTH, row, !muted, t.aqua, t);
     }

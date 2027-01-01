@@ -24,7 +24,7 @@ use crate::{
     views,
 };
 
-pub const SAMPLES: [&str; 133] = [
+pub const SAMPLES: [&str; 134] = [
     "bar",
     "ws",
     "ws-many",
@@ -86,6 +86,7 @@ pub const SAMPLES: [&str; 133] = [
     "out",
     "music-none",
     "sound-many",
+    "sound-no-mic",
     "time-month",
     "plans",
     "plans-next",
@@ -283,7 +284,7 @@ fn model() -> Model {
         muted: false,
         sink: "combined_audio".into(),
         sinks: vec![
-            Sink { name: "combined_audio".into(), label: "Simultaneous_Output".into() },
+            Sink { name: "combined_audio".into(), label: "Simultaneous Output".into() },
             Sink { name: "hdmi".into(), label: "HDMI".into() },
         ],
         mic_muted: Some(false),
@@ -553,11 +554,14 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
         }
         "sound-many" => {
             let audio = m.audio.as_mut().unwrap();
-            (audio.volume, audio.mic_muted, audio.sink) = (1.2, Some(true), "speaker".into());
-            let label = "Raptor Lake-P/U/H cAVS Speaker".into();
-            audio.sinks.push(Sink { name: "speaker".into(), label });
+            (audio.volume, audio.mic_muted, audio.sink) = (1.2, Some(true), "usb".into());
+            audio.sinks.push(Sink { name: "usb".into(), label: "Scarlett Solo 3rd Gen.".into() });
             ui.command(Command::Panel(Some(Slide::Sound)), &m, now);
             ui.focus(PanelItem::Output);
+        }
+        "sound-no-mic" => {
+            m.audio.as_mut().unwrap().mic_muted = None;
+            ui.command(Command::Panel(Some(Slide::Sound)), &m, now);
         }
         "plans" | "plans-next" | "plans-focus" | "plans-long" | "plans-many" | "plans-most"
         | "plans-none" | "plans-month" | "plans-over" => {
