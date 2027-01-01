@@ -12,6 +12,8 @@ use jiff::{
 };
 
 use crate::{
+    agenda::Agenda,
+    ical::Appointment,
     launch::{Entry, Launcher, Mode},
     notes::{self, Note},
     render::scene::Border,
@@ -48,6 +50,10 @@ pub enum Action {
     /// Make it longer or shorter by this many minutes.
     TimerStep(i32),
     StopTimer,
+    /// Show what is planned on a day.
+    PickDay(Date),
+    /// Show all about something planned on that day.
+    FocusPlan(usize),
     /// Turn the calendar by this many months.
     TurnMonth(i32),
     /// Start the full tool behind the slide.
@@ -582,6 +588,8 @@ pub enum Event {
     Inbox(bool),
     Entries(Mode, Vec<Entry>),
     Shortcuts(Vec<Shortcut>),
+    /// All that is planned.
+    Agenda(Vec<Appointment>),
     /// Something that was asked for did not work.
     Failed(String),
     Command(Command),
@@ -657,6 +665,7 @@ pub struct Model {
     pub devices: Vec<Device>,
     pub load: Load,
     pub timer: Option<Timer>,
+    pub agenda: Agenda,
     pub player: Option<Player>,
     /// Open notifications, the newest last.
     pub notes: Vec<Note>,
@@ -689,6 +698,7 @@ impl Model {
             devices: Vec::new(),
             load: Load::default(),
             timer: None,
+            agenda: Agenda::default(),
             player: None,
             notes: Vec::new(),
             inbox: false,
@@ -824,6 +834,10 @@ impl Model {
             }
             Event::Shortcuts(new) => {
                 self.shortcuts = new;
+                None
+            }
+            Event::Agenda(all) => {
+                self.agenda.set(all);
                 None
             }
             Event::Audio(new) => {
@@ -970,6 +984,7 @@ impl Slide {
                 let below = [Some(PanelItem::Output), mic].into_iter().flatten().collect();
                 vec![vec![PanelItem::Volume], below]
             }
+            // What is planned depends on the day: see `Ui::items`.
             Slide::Time => vec![vec![PanelItem::Calendar], vec![PanelItem::Timer]],
             Slide::System => {
                 let layout = (model.hypr.layouts.len() > 1).then_some(PanelItem::Layout);
@@ -1001,6 +1016,8 @@ pub enum PanelItem {
     Mic,
     Calendar,
     Timer,
+    /// Something planned, by its place on that day.
+    Plan(usize),
     Layout,
     Dnd,
     /// A Bluetooth device, by its place in the list.
@@ -1071,6 +1088,8 @@ pub struct Ui {
     item: Option<PanelItem>,
     /// Months the calendar is away from today.
     months: i32,
+    /// The day that was picked on it.
+    day: Option<Date>,
     /// Minutes that the next timer will run.
     pub minutes: u32,
     page: View,
@@ -1118,6 +1137,7 @@ impl Ui {
             slide: Slide::Time,
             item: None,
             months: 0,
+            day: None,
             minutes: 60,
             page: View::Hidden,
             flash: None,
@@ -1583,7 +1603,7 @@ impl Ui {
         self.page = page;
         self.edge = None;
         self.item = None;
-        self.months = 0;
+        self.turn_month(0);
     }
 
     pub fn close(&mut self, now: Instant) {
@@ -1646,7 +1666,7 @@ impl Ui {
         }
         self.slide = slide;
         self.item = None;
-        self.months = 0;
+        self.turn_month(0);
         self.echo = None;
         self.top = 0;
     }
@@ -1658,9 +1678,19 @@ impl Ui {
         self.show_slide(slides[(at as i32 + by).rem_euclid(slides.len() as i32) as usize]);
     }
 
+    fn items(&self, model: &Model) -> Vec<Vec<PanelItem>> {
+        let mut items = self.slide.items(model);
+        if self.slide == Slide::Time && !model.agenda.is_empty() {
+            // On a day with nothing planned, the focus can still go on to others.
+            let plans = model.agenda.on(self.day(model)).len().max(1);
+            items.extend((0..plans).map(|at| vec![PanelItem::Plan(at)]));
+        }
+        items
+    }
+
     /// The focused item of the slide.
     pub fn item(&self, model: &Model) -> Option<PanelItem> {
-        let items = self.slide.items(model);
+        let items = self.items(model);
         let there = |item: &PanelItem| items.iter().flatten().any(|i| i == item);
         self.item.filter(there).or(items.first().map(|row| row[0]))
     }
@@ -1681,7 +1711,7 @@ impl Ui {
     /// Move the focus on a slide, stopping at the ends. On a slide with only
     /// one row, up and down also go left and right.
     pub fn step_item(&mut self, across: i32, down: i32, model: &Model) {
-        let items = self.slide.items(model);
+        let items = self.items(model);
         let Some(item) = self.item(model) else { return };
         let row = items.iter().position(|r| r.contains(&item)).unwrap_or(0);
         let col = items[row].iter().position(|i| *i == item).unwrap_or(0);
@@ -1694,7 +1724,11 @@ impl Ui {
         } else {
             items[row][step(col, across + down, items[row].len())]
         };
-        self.item = Some(next);
+        self.item = match next {
+            // What is over by now comes before that.
+            PanelItem::Plan(0) if down > 0 => Some(self.first_plan(model)),
+            next => Some(next),
+        };
     }
 
     /// The first day of the month the calendar shows.
@@ -1706,6 +1740,48 @@ impl Ui {
     /// Turn the calendar by some months, or back to today with 0.
     pub fn turn_month(&mut self, by: i32) {
         self.months = if by == 0 { 0 } else { self.months + by };
+        self.day = None;
+    }
+
+    /// The day whose plans are listed: the one that was picked, or else the next
+    /// one in this month that has any.
+    pub fn day(&self, model: &Model) -> Date {
+        let (today, month) = (model.now.date(), self.month(model));
+        let next = || match self.months {
+            0 => model.agenda.next(model.now).unwrap_or(today),
+            _ => model.agenda.first_in(month).unwrap_or(month),
+        };
+        self.day.unwrap_or_else(next)
+    }
+
+    /// Whether the calendar was moved away from where it opens.
+    pub fn is_elsewhere(&self) -> bool {
+        self.months != 0 || self.day.is_some()
+    }
+
+    /// Go to a day on the calendar.
+    pub fn pick_day(&mut self, day: Date, model: &Model) {
+        let today = model.now.date();
+        let months = |d: Date| d.year() as i32 * 12 + d.month() as i32;
+        self.months = months(day) - months(today);
+        self.day = Some(day);
+        if let Some(PanelItem::Plan(_)) = self.item {
+            self.item = Some(self.first_plan(model));
+        }
+    }
+
+    /// Go some days forwards or backwards.
+    pub fn step_day(&mut self, by: i32, model: &Model) {
+        self.pick_day(self.day(model).saturating_add(by.days()), model);
+    }
+
+    /// The first thing on the listed day that is not over yet.
+    pub fn coming(&self, model: &Model) -> Option<usize> {
+        model.agenda.on(self.day(model)).iter().position(|p| !p.is_over(model.now))
+    }
+
+    fn first_plan(&self, model: &Model) -> PanelItem {
+        PanelItem::Plan(self.coming(model).unwrap_or(0))
     }
 
     /// Change how long the next timer will run. Larger steps land on multiples
@@ -2012,6 +2088,48 @@ mod tests {
         assert_eq!((ui.slide(), ui.slides(&m).len()), (Slide::Music, 5));
         ui.command(Command::Panel(Some(Slide::Music)), &m, t);
         assert_eq!(ui.view(), View::Hidden, "the same shortcut closes it");
+    }
+
+    #[test]
+    fn plans_are_listed_for_the_day_on_the_calendar() {
+        use PanelItem::*;
+        let (m, mut ui) = crate::preview::sample("plans").unwrap();
+        let today = date(2027, 1, 4);
+        assert_eq!((ui.day(&m), ui.coming(&m)), (today, Some(0)));
+        let go = |ui: &mut Ui, down| {
+            ui.step_item(0, down, &m);
+            ui.item(&m).unwrap()
+        };
+        assert_eq!([go(&mut ui, 1), go(&mut ui, 1), go(&mut ui, 1)], [Timer, Plan(0), Plan(1)]);
+        // From day to day, also those with nothing on them.
+        ui.step_day(1, &m);
+        assert_eq!((ui.day(&m), ui.item(&m)), (date(2027, 1, 5), Some(Plan(0))));
+        assert_eq!(go(&mut ui, 1), Plan(0), "nothing below it");
+        ui.step_day(-5, &m);
+        assert_eq!((ui.day(&m), ui.month(&m)), (date(2026, 12, 31), date(2026, 12, 1)));
+        // Turning the month goes to the first day with something planned.
+        ui.turn_month(2);
+        assert_eq!(ui.day(&m), date(2027, 2, 9));
+        ui.turn_month(2);
+        assert_eq!(ui.day(&m), date(2027, 4, 1), "nothing in April");
+        ui.turn_month(0);
+        assert_eq!((ui.day(&m), ui.is_elsewhere()), (today, false));
+    }
+
+    #[test]
+    fn what_is_over_is_skipped() {
+        let (mut m, mut ui) = crate::preview::sample("plans").unwrap();
+        m.now = date(2027, 1, 4).at(12, 0, 0, 0);
+        ui.focus(PanelItem::Timer);
+        ui.step_item(0, 1, &m);
+        assert_eq!(ui.item(&m), Some(PanelItem::Plan(1)));
+        ui.step_item(0, -1, &m);
+        assert_eq!(ui.item(&m), Some(PanelItem::Plan(0)), "but can be reached");
+        m.now = date(2027, 1, 4).at(15, 30, 0, 0);
+        assert_eq!(ui.day(&m), date(2027, 1, 6), "the day is over");
+        // The account was removed.
+        m.apply(Event::Agenda(Vec::new()));
+        assert_eq!(ui.item(&m), Some(PanelItem::Calendar));
     }
 
     #[test]

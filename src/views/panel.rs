@@ -328,12 +328,14 @@ fn time(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
         s.text(CALENDAR + i as f32 * 3.0, 0.0, name, t.dim);
     }
     let elsewhere = month != today.first_of_month();
+    let planned = !model.agenda.is_empty();
+    let listed = planned.then(|| ui.day(model));
     if elsewhere {
         s.note = Some((lower(month, "%B %Y"), t.plum));
     }
     // Leafing through the months must not make the box jump, and the timer needs
     // room in the shortest one.
-    let weeks = if elsewhere { 6 } else { weeks(month).max(5) };
+    let weeks = if elsewhere || ui.is_elsewhere() { 6 } else { weeks(month).max(5) };
     let rows = 1.0 + weeks as f32;
     s.hits.push(Hit {
         col: CALENDAR - 1.0,
@@ -348,12 +350,20 @@ fn time(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
         let y = 1.0 + (at / 7) as f32;
         let text = format!("{:>2}", day.day());
         let outside = day.first_of_month() != month;
-        if outside {
+        if planned {
+            s.click(x - 0.5, y, 3.0, Action::PickDay(day));
+        } else if outside {
             let way = if day < month { -1 } else { 1 };
             s.click(x - 0.5, y, 3.0, Action::TurnMonth(way));
         }
+        let busy = !model.agenda.on(day).is_empty();
+        // Below the middle of the number.
+        let middle = x + if day.day() < 10 { 1.5 } else { 1.0 };
         if day == today {
             s.inverse(x, y, text, t.base, t.plum);
+            if busy {
+                s.ops.push(Op::Dot { col: middle, row: y, color: t.base });
+            }
             continue;
         }
         let color = match day {
@@ -361,10 +371,18 @@ fn time(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
             _ if day < today => t.dim,
             _ => t.text,
         };
-        s.text(x, y, text, color);
+        if listed == Some(day) {
+            s.inverse(x, y, text, t.bright, t.faint);
+        } else {
+            s.text(x, y, text, color);
+        }
+        if busy {
+            let color = if outside || day < today { t.dim.mix(t.base, 0.4) } else { t.plum };
+            s.ops.push(Op::Dot { col: middle, row: y, color });
+        }
     }
     timer(s, ui, model, t);
-    rows
+    if planned { agenda::list(s, ui, model, t, rows) } else { rows }
 }
 
 /// What is left on the timer, or how long the next one will run, and below it

@@ -11,7 +11,7 @@ It looks like a terminal: one font, few colours, no gradients. One box grows and
 | Flash | What just changed: volume, layout, track, charger, low battery, network, an app that wants attention | By itself, for a moment |
 | Music | Track, progress, controls | `isle music` |
 | Sound | Volume, output device, microphone | `isle sound` |
-| Time | Clock, calendar, timer with controls | `isle time` |
+| Time | Clock, calendar with what is planned, timer with controls | `isle time` |
 | System | Layout, DND, network, battery, Bluetooth devices | `isle system` |
 | Load | How busy the CPU and the GPU are, and how warm | `isle load` |
 | Notification | App, title and the first two lines. More of it, and what the app offers, below the pointer | By itself, until you read it |
@@ -97,6 +97,8 @@ In the panel:
 | `h` `l` on a slider | Volume by 5%, song by 5 s. With `Shift`: 1% or 1 s |
 | `h` `l` on the timer | Shorter, longer by 5 minutes. With `Shift`: 1 minute |
 | `h` `l` on the calendar | Previous, next month. `Space` goes back to today |
+| `h` `l` on what is planned | Previous, next day |
+| `Space`, `Enter` on what is planned | Open the full calendar |
 | `Space`, `Enter` | Toggle or switch the item: play, mute, output, timer, DND, layout, Bluetooth device |
 | `x` on the time slide | Stop the timer |
 | `j` `k` in the inbox | Next, previous notification |
@@ -110,6 +112,18 @@ In the panel:
 | `q`, `Esc` | Close |
 
 The last five rows work on every slide. What changed shows up in the corner if the slide does not show it.
+
+### Calendars
+
+The time slide lists what is planned today, or else on the next day that has something. Days with a mark have something too. The one with the focus shows its whole title, its end and its place.
+
+This comes from Evolution Data Server, which GNOME Calendar uses as well, so the calendars of an online account are there. isle only reads them. To add a Google account outside of GNOME:
+
+```sh
+XDG_CURRENT_DESKTOP=GNOME gnome-control-center online-accounts
+```
+
+Google leaves out calendars that were added by a link, until they are ticked at <https://calendar.google.com/calendar/syncselect>. A calendar that is switched off in GNOME Calendar does not show up here either. Without any of this, the slide has only the calendar.
 
 In the launcher:
 
@@ -148,7 +162,8 @@ The clipboard list holds up to 100 texts, 4 MB together and none longer than 1 M
 | Volume, song position | Drag | Set it. With `Shift` it moves five times slower |
 | Volume on the sound slide | Scroll, middle-click | Volume, with `Shift` 1% for each notch. Mute |
 | Timer | Scroll, click the words below it | A minute for each notch. Start, pause, resume, stop |
-| Calendar | Click a day of another month | Go to that month |
+| Calendar | Click a day | Show what is planned on it, or go to its month |
+| What is planned | Click it, click it again | Show all of it, open the full calendar |
 | Notification | Rest on it | It stays, and shows up to ten lines and what the app offers |
 | Notification | Click, right-click | Open, dismiss |
 | Inbox | Click one, click it again | Show what it says, open it |

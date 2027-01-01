@@ -1,5 +1,6 @@
 //! Views turn the model into scenes. They have no state of their own.
 
+mod agenda;
 mod bar;
 mod flash;
 mod help;

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Deserializer, de::Error};
 
 /// An opaque sRGB colour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 impl Rgb {
@@ -9,6 +9,19 @@ impl Rgb {
     pub fn mix(self, other: Rgb, share: f32) -> Rgb {
         let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * share).round() as u8;
         Rgb(mix(self.0, other.0), mix(self.1, other.1), mix(self.2, other.2))
+    }
+
+    /// Where it is on the colour wheel, from 0 to 6. Greys are nowhere.
+    fn hue(self) -> Option<f32> {
+        let [r, g, b] = [self.0, self.1, self.2].map(f32::from);
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        let span = max - min;
+        match max {
+            _ if span < 12.0 => None,
+            m if m == r => Some(((g - b) / span).rem_euclid(6.0)),
+            m if m == g => Some((b - r) / span + 2.0),
+            _ => Some((r - g) / span + 4.0),
+        }
     }
 
     pub fn parse(s: &str) -> Option<Rgb> {
@@ -48,6 +61,21 @@ pub struct Theme {
     pub plum: Rgb,
 }
 
+impl Theme {
+    /// The accent that comes closest to a colour from elsewhere. Red is not one
+    /// of them, as it means trouble, nor is green, which is almost yellow.
+    pub fn nearest(&self, color: Rgb) -> Rgb {
+        let Some(hue) = color.hue() else { return self.text };
+        let away = |accent: &Rgb| {
+            let away = accent.hue().map_or(6.0, |h| (h - hue).abs());
+            away.min(6.0 - away)
+        };
+        let accents = [self.clay, self.yellow, self.aqua, self.blue, self.plum];
+        let closest = accents.into_iter().min_by(|a, b| away(a).total_cmp(&away(b)));
+        closest.unwrap_or(self.text)
+    }
+}
+
 impl Default for Theme {
     fn default() -> Self {
         Theme {
@@ -78,5 +106,15 @@ mod tests {
         assert_eq!(Rgb::parse("#18171"), None);
         assert_eq!(Rgb::parse("#18zz12"), None);
         assert_eq!(Rgb::parse("#ééé"), None);
+    }
+
+    #[test]
+    fn finds_the_accent_for_a_colour() {
+        let t = Theme::default();
+        let near = |hex| t.nearest(Rgb::parse(hex).unwrap());
+        assert_eq!(near("#fbe983"), t.yellow);
+        assert_eq!(near("#ff7537"), t.clay);
+        assert_eq!(near("#e01b24"), t.clay, "red would mean trouble");
+        assert_eq!(near("#c2c2c2"), t.text);
     }
 }

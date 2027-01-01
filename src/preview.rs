@@ -8,19 +8,20 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use jiff::civil::date;
+use jiff::{civil::date, tz::TimeZone};
 
 use crate::{
     anim::Spring,
     config::Config,
+    ical::{Appointment, When},
     launch::{self, Clips, Entry, History, Launcher, Mode, Window},
     notes::{Note, Urgency},
-    render::{Canvas, Fonts, scene::Paint},
+    render::{Canvas, Fonts, Rgb, scene::Paint},
     state::*,
     views,
 };
 
-pub const SAMPLES: [&str; 86] = [
+pub const SAMPLES: [&str; 95] = [
     "bar",
     "ws",
     "ws-many",
@@ -70,6 +71,15 @@ pub const SAMPLES: [&str; 86] = [
     "music-none",
     "sound-many",
     "time-month",
+    "plans",
+    "plans-next",
+    "plans-focus",
+    "plans-long",
+    "plans-many",
+    "plans-most",
+    "plans-none",
+    "plans-month",
+    "plans-over",
     "time-early",
     "system-dnd",
     "system-plugged",
@@ -278,6 +288,55 @@ fn launcher(mode: Mode, query: &str) -> Launcher {
     l
 }
 
+/// A month at a university.
+fn plan(m: &mut Model) {
+    let uni = Rgb(0x16, 0xa7, 0x65);
+    let own = Rgb(0xff, 0xad, 0x46);
+    let holidays = Rgb(0x9f, 0xe1, 0xe7);
+    let zone = TimeZone::UTC;
+    let mut all = Vec::new();
+    let mut add = |(month, day), hours: Option<[(i8, i8); 2]>, title: &str, place: &str, color| {
+        let day = date(if month == 12 { 2026 } else { 2027 }, month, day);
+        let at = |(h, min)| zone.to_timestamp(day.at(h, min, 0, 0)).unwrap();
+        let when = match hours {
+            Some([from, to]) => When::Time(at(from), at(to)),
+            None => When::Days(day, day),
+        };
+        all.push(Appointment { when, title: title.into(), place: place.into(), color });
+    };
+    let long = "Linear Algebra for pre-masters, lecture 7: eigenvalues, eigenvectors and why \
+                anybody would want them";
+    for day in [4, 11, 18, 25] {
+        add((1, day), Some([(9, 0), (10, 45)]), "Programming in C", "HG 2.14", uni);
+        add(
+            (1, day),
+            Some([(11, 0), (12, 45)]),
+            "Operating Systems, tutorial",
+            "Vrijhof 2, room 5.118",
+            uni,
+        );
+        add(
+            (1, day),
+            Some([(13, 45), (15, 30)]),
+            long,
+            "Auditorium 4, main building, second floor on the left",
+            uni,
+        );
+    }
+    for (day, hour) in
+        [(6, 9), (6, 11), (6, 13), (6, 15), (6, 17), (6, 19), (13, 9), (20, 9), (28, 9)]
+    {
+        add((1, day), Some([(hour, 0), (hour + 1, 45)]), "Discrete Mathematics", "Flux 1.02", uni);
+    }
+    add((1, 15), Some([(20, 0), (23, 0)]), "Вечеря с Мария", "", own);
+    add((1, 1), None, "Нова година", "", holidays);
+    add((12, 31), None, "New Year's Eve", "", holidays);
+    add((12, 31), Some([(21, 0), (23, 30)]), "Party", "At home", own);
+    add((2, 9), Some([(9, 0), (12, 0)]), "Exam: Programming in C", "Sporthal", own);
+    add((3, 3), None, "Ден на Освобождението", "", holidays);
+    m.agenda.set(all);
+}
+
 pub fn sample(name: &str) -> Result<(Model, Ui)> {
     let mut m = model();
     let mut ui = Ui::new(launcher(Mode::Apps, ""));
@@ -421,6 +480,34 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
             audio.sinks.push(Sink { name: "speaker".into(), label });
             ui.command(Command::Panel(Some(Slide::Sound)), &m, now);
             ui.focus(PanelItem::Output);
+        }
+        "plans" | "plans-next" | "plans-focus" | "plans-long" | "plans-many" | "plans-most"
+        | "plans-none" | "plans-month" | "plans-over" => {
+            m.now = date(2027, 1, 4).at(10, 12, 0, 0);
+            plan(&mut m);
+            if name == "plans-next" {
+                m.now = date(2027, 1, 8).at(18, 42, 0, 0);
+            }
+            ui.command(Command::Panel(Some(Slide::Time)), &m, now);
+            match name {
+                "plans-focus" => ui.focus(PanelItem::Plan(1)),
+                "plans-long" => ui.focus(PanelItem::Plan(2)),
+                "plans-many" => ui.pick_day(date(2027, 1, 6), &m),
+                "plans-most" => {
+                    ui.pick_day(date(2027, 1, 6), &m);
+                    ui.focus(PanelItem::Plan(1));
+                }
+                "plans-none" => {
+                    ui.pick_day(date(2027, 1, 9), &m);
+                    ui.focus(PanelItem::Plan(0));
+                }
+                "plans-month" => ui.turn_month(1),
+                "plans-over" => {
+                    ui.pick_day(date(2026, 12, 31), &m);
+                    ui.focus(PanelItem::Plan(1));
+                }
+                _ => {}
+            }
         }
         "time-month" => {
             ui.command(Command::Panel(Some(Slide::Time)), &m, now);

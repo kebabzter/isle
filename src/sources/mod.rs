@@ -2,6 +2,7 @@
 
 mod audio;
 mod bluetooth;
+mod calendar;
 mod clipboard;
 mod dnd;
 mod hyprland;
@@ -96,6 +97,7 @@ impl Controls {
         mpris::start(tx.clone(), config.players.clone());
         power::start(tx.clone());
         timer::start(tx.clone());
+        calendar::start(tx.clone());
         let audio = audio::start(tx.clone())?;
 
         let (bus, calls) = mpsc::channel();

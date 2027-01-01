@@ -135,6 +135,12 @@ pub enum Op {
         col: f32,
         row: f32,
     },
+    /// A small mark below the text in a row, centred on a column.
+    Dot {
+        col: f32,
+        row: f32,
+        color: Rgb,
+    },
     /// Highlight behind a row.
     Select {
         col: f32,
@@ -652,6 +658,10 @@ impl Paint<'_> {
                         let r = Rect::new(px(*col), py(*row) + 2, cell.w, cell.h - 4);
                         canvas.fill(r, t.bright);
                     }
+                }
+                Op::Dot { col, row, color } => {
+                    let r = Rect::new(px(*col) - 2, py(*row) + cell.h - 3, 4, 2);
+                    canvas.fill(r, *color);
                 }
                 Op::Mark { col, row } => {
                     canvas.fill(Rect::new(px(*col) - 9, py(*row) + 3, 3, cell.h - 6), t.bright);

@@ -1,6 +1,8 @@
+mod agenda;
 mod anim;
 mod config;
 mod gesture;
+mod ical;
 mod ipc;
 mod keys;
 mod launch;

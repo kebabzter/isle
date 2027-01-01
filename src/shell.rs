@@ -628,6 +628,7 @@ impl App {
     fn touch_clock(&mut self, now: Instant) {
         let zoned = ZonedDateTime::now();
         self.model.now = zoned.datetime();
+        self.model.agenda.set_zone(zoned.time_zone());
         self.model.unix = zoned.timestamp().as_second();
         self.model.instant = now;
         self.model.beat = (now.duration_since(self.started).as_millis() / BEAT.as_millis()) as u32;
@@ -1090,6 +1091,8 @@ impl App {
             }
             Action::StopTimer => self.change_timer(|_| None, now),
             Action::TurnMonth(by) => self.ui.turn_month(*by),
+            Action::PickDay(day) => self.ui.pick_day(*day, &self.model),
+            Action::FocusPlan(at) => self.ui.focus(PanelItem::Plan(*at)),
             Action::OpenTool => self.open_tool(now),
             Action::Pick(at) => {
                 self.ui.launcher.select(*at);
@@ -1651,6 +1654,7 @@ impl App {
                     self.ui.turn_month(across);
                 }
             }
+            Some(PanelItem::Plan(_)) if across != 0 => self.ui.step_day(across, &self.model),
             Some(PanelItem::Timer) if across != 0 => {
                 self.act(Action::TimerStep(across * step));
             }
@@ -1670,6 +1674,7 @@ impl App {
             // Back to today.
             Some(PanelItem::Calendar) => return self.ui.turn_month(0),
             Some(PanelItem::Timer) => Action::ToggleTimer,
+            Some(PanelItem::Plan(_)) => Action::OpenTool,
             Some(PanelItem::Player) if self.model.player.is_none() => Action::OpenTool,
             Some(PanelItem::Player) => Action::PlayPause,
             Some(PanelItem::Volume) => Action::ToggleMute,
