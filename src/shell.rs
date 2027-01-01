@@ -92,10 +92,18 @@ pub fn size(cell: Cell, top: i32) -> (i32, i32) {
     (cell.w * 96 + 60, top + cell.h * 13 + 80)
 }
 
-/// The small box the island grows out of and shrinks back into.
-pub fn closed_frame(cell: Cell) -> Frame {
-    Frame { w: cell.w * 16, h: cell.h + 8, inset: 4 }
+/// The line that the island grows out of and shrinks back into, as a box.
+fn closed_frame(line: &Line) -> Frame {
+    let r = line.rect(0);
+    Frame { w: r.w, h: r.h, inset: 0 }
 }
+
+/// Speed of growing out of the line and back, where the eye has to follow more
+/// than between two views.
+pub const PACE: f32 = 0.75;
+/// The island has grown completely. This is in the range of pixels, so that it
+/// settles like the rest.
+pub const GROWN: i32 = 500;
 
 /// How much text has been typed out some time after a view appeared.
 pub fn reveal(since: Duration) -> f32 {
@@ -111,8 +119,8 @@ struct Motion {
     h: Spring,
     top: Spring,
     inset: Spring,
-    /// From 0 to 255, in the same range as pixels so it settles alike.
-    opacity: Spring,
+    /// From the line at 0 to the whole island at `GROWN`.
+    grown: Spring,
     /// Sideways offset of the content.
     shift: Spring,
     /// Values of the gauges, from 0 to 1000.
@@ -121,28 +129,14 @@ struct Motion {
 }
 
 impl Motion {
-    fn closed(cell: Cell, now: Instant) -> Self {
-        let f = closed_frame(cell);
+    fn closed(line: &Line, now: Instant) -> Self {
+        let f = closed_frame(line);
         Motion {
             w: Spring::at(f.w as f32),
             h: Spring::at(f.h as f32),
-            top: Spring::at(-f.h as f32),
+            top: Spring::at(0.0),
             inset: Spring::at(f.inset as f32),
-            opacity: Spring::at(255.0),
-            shift: Spring::at(0.0),
-            gauges: [Spring::at(0.0); GAUGES],
-            stepped: now,
-        }
-    }
-
-    /// Already in place but transparent, to fade in without moving.
-    fn faded(frame: Frame, top: i32, now: Instant) -> Self {
-        Motion {
-            w: Spring::at(frame.w as f32),
-            h: Spring::at(frame.h as f32),
-            top: Spring::at(top as f32),
-            inset: Spring::at(frame.inset as f32),
-            opacity: Spring::at(0.0),
+            grown: Spring::at(0.0),
             shift: Spring::at(0.0),
             gauges: [Spring::at(0.0); GAUGES],
             stepped: now,
@@ -150,20 +144,13 @@ impl Motion {
     }
 
     fn springs(&mut self) -> impl Iterator<Item = &mut Spring> {
-        [
-            &mut self.w,
-            &mut self.h,
-            &mut self.top,
-            &mut self.inset,
-            &mut self.opacity,
-            &mut self.shift,
-        ]
-        .into_iter()
-        .chain(&mut self.gauges)
+        [&mut self.w, &mut self.h, &mut self.top, &mut self.inset, &mut self.grown, &mut self.shift]
+            .into_iter()
+            .chain(&mut self.gauges)
     }
 
     fn settled(&self) -> bool {
-        [&self.w, &self.h, &self.top, &self.inset, &self.opacity, &self.shift]
+        [&self.w, &self.h, &self.top, &self.inset, &self.grown, &self.shift]
             .into_iter()
             .chain(&self.gauges)
             .all(|s| s.settled())
@@ -188,7 +175,17 @@ impl Motion {
         }
     }
 
-    fn aim(&mut self, frame: Frame, top: i32, now: Instant) {
+    /// Grow to this size, or change to it.
+    fn open(&mut self, frame: Frame, top: i32, now: Instant) {
+        self.aim(frame, top, GROWN, now);
+    }
+
+    /// Shrink back into the line.
+    fn close(&mut self, line: &Line, now: Instant) {
+        self.aim(closed_frame(line), 0, 0, now);
+    }
+
+    fn aim(&mut self, frame: Frame, top: i32, grown: i32, now: Instant) {
         if self.settled() {
             // Time spent at rest is not part of the animation.
             self.stepped = now;
@@ -197,7 +194,7 @@ impl Motion {
         self.h.aim(frame.h as f32);
         self.top.aim(top as f32);
         self.inset.aim(frame.inset as f32);
-        self.opacity.aim(255.0);
+        self.grown.aim(grown as f32);
     }
 
     /// Let the content come in from the side.
@@ -216,17 +213,11 @@ impl Motion {
         self.h.pos += 8.0;
     }
 
-    fn fade_out(&mut self, now: Instant) {
-        if self.settled() {
-            self.stepped = now;
-        }
-        self.opacity.aim(0.0);
-    }
-
     fn step(&mut self, now: Instant, animate: bool) {
         // The first frame already moves, instead of showing the start again.
         let dt = now.saturating_duration_since(self.stepped).as_secs_f32().max(0.004);
         self.stepped = now;
+        let dt = if self.grown.settled() { dt } else { dt * PACE };
         for s in self.springs() {
             if animate { s.step(dt) } else { s.finish() }
         }
@@ -272,9 +263,19 @@ struct Island {
     keyboard: bool,
     input: Rect,
     painted: Rect,
+    /// It has been on screen, so the line below can go.
+    drawn: bool,
 }
 
 impl Island {
+    fn set_keyboard(&mut self, modal: bool) {
+        if self.keyboard != modal {
+            self.keyboard = modal;
+            self.layer.set_keyboard_interactivity(interactivity(modal));
+            self.layer.commit();
+        }
+    }
+
     /// Whether the compositor wants another picture by now.
     fn is_free(&self, now: Instant) -> bool {
         self.configured && self.waiting.is_none_or(|since| now >= since + LOST_FRAME)
@@ -305,6 +306,7 @@ impl Island {
         self.painted = rect;
         surface.frame(qh, FrameCallbackData(surface.clone()));
         self.waiting = Some(now);
+        self.drawn = true;
         buffer.attach_to(surface)?;
         self.layer.commit();
         Ok(())
@@ -324,8 +326,15 @@ struct Twin {
     scene: Scene,
     motion: Motion,
     dirty: bool,
-    /// It fades out.
+    /// It shrinks back into the line.
     leaving: bool,
+}
+
+impl Twin {
+    /// Whether the line has taken its place.
+    fn is_over(&self) -> bool {
+        self.leaving && !self.dirty && self.motion.settled()
+    }
 }
 
 /// The pointer, while it is on the island.
@@ -438,7 +447,7 @@ pub fn run(config: Config, problem: Option<String>) -> Result<()> {
         qh,
         conn,
         handle,
-        motion: Motion::closed(fonts.cell(), started),
+        motion: Motion::closed(&Line::default(), started),
         fonts,
         controls: Controls::start(tx, &config)?,
         meter: None,
@@ -724,12 +733,14 @@ impl App {
     fn next_deadline(&self, now: Instant) -> Option<Instant> {
         let ui = [self.ui.next_deadline(), self.model.next_deadline()].into_iter().flatten().min();
         let twins = self.twins.iter().filter(|t| t.island.configured);
-        let twins = twins.filter(|t| t.dirty || !t.motion.settled());
+        let twins = twins.filter(|t| t.dirty || t.leaving || !t.motion.settled());
         let ui = twins.map(|t| t.island.next_frame(now)).chain(ui).min();
         let Some(island) = self.island.as_ref().filter(|i| i.configured) else {
             return ui;
         };
-        let frame = (self.dirty || self.moving(now)).then(|| island.next_frame(now));
+        // After the last picture, the surface itself has to go.
+        let busy = self.dirty || self.moving(now) || self.shown == View::Hidden;
+        let frame = busy.then(|| island.next_frame(now));
         let content = match self.shown {
             View::Hidden => None,
             _ if views::animates(&self.ui, &self.model) => Some(now + BEAT),
@@ -803,11 +814,6 @@ impl App {
             let mut scene = views::scene(&self.ui, &self.model, &self.config.colors);
             scene.border = self.config.border();
             if scene != self.scene {
-                if view == View::Workspaces && self.scene.cols == 0 {
-                    // Nothing was visible before, so appear in place.
-                    let frame = scene.frame_target(self.fonts.cell());
-                    self.motion = Motion::faded(frame, self.config.top, now);
-                }
                 // The load has nothing to do with the volume, so neither may
                 // start where the other one was.
                 let load = self.meter.is_some();
@@ -816,7 +822,7 @@ impl App {
                 self.scene_is_load = load;
                 self.motion.aim_gauges(scene.gauges(), glide, now);
                 self.scene = scene;
-                self.motion.aim(self.scene.frame_target(self.fonts.cell()), self.config.top, now);
+                self.motion.open(self.scene.frame_target(self.fonts.cell()), self.config.top, now);
                 self.dirty = true;
             }
             self.update_hover();
@@ -824,6 +830,9 @@ impl App {
                 // Repaint when the cursor blinks.
                 self.dirty |= self.cursor_on(now) != self.cursor_on(self.motion.stepped);
             }
+        } else if let Some(island) = &self.island {
+            // It may have changed on the way there.
+            self.motion.close(&self.line_on(&island.monitor), now);
         }
         self.sync_modal();
 
@@ -831,11 +840,13 @@ impl App {
         let Some(island) = &self.island else { return };
         // A notice that outlives the bar no longer catches clicks.
         self.dirty |= input != island.input;
-        if island.is_free(now) && (self.dirty || self.moving(now)) {
-            if let Err(e) = self.draw(now) {
-                eprintln!("isle: cannot draw: {e:#}");
-            }
-            if self.shown == View::Hidden && self.motion.settled() {
+        if island.is_free(now) {
+            if self.dirty || self.moving(now) {
+                if let Err(e) = self.draw(now) {
+                    eprintln!("isle: cannot draw: {e:#}");
+                }
+            } else if self.shown == View::Hidden {
+                // By now, the line is back below it and looks the same.
                 self.island = None;
                 self.scene = Scene::default();
             }
@@ -847,6 +858,7 @@ impl App {
 
     /// While the main key is held, every other monitor shows its workspaces too.
     fn tick_twins(&mut self, now: Instant) -> Result<()> {
+        self.twins.retain(|t| !(t.is_over() && t.island.is_free(now)));
         let here = self.island.as_ref().map(|i| i.monitor.clone());
         let wanted = here.is_some() && self.ui.is_everywhere();
         if wanted {
@@ -860,7 +872,7 @@ impl App {
                 self.twins.push(Twin {
                     island: self.surface_on(output, name),
                     scene: Scene::default(),
-                    motion: Motion::closed(self.fonts.cell(), now),
+                    motion: Motion::closed(&self.line_on(name), now),
                     dirty: true,
                     leaving: false,
                 });
@@ -868,27 +880,29 @@ impl App {
         }
 
         let (cell, top, size) = (self.fonts.cell(), self.config.top, self.size());
-        for twin in &mut self.twins {
+        let lines: Vec<Line> = self.twins.iter().map(|t| self.line_on(&t.island.monitor)).collect();
+        for (twin, line) in self.twins.iter_mut().zip(&lines) {
             let covered = self.model.hypr.fullscreen_on(&twin.island.monitor);
             if !wanted || covered || here.as_ref() == Some(&twin.island.monitor) {
-                if !std::mem::replace(&mut twin.leaving, true) {
-                    twin.motion.fade_out(now);
-                }
+                twin.leaving = true;
+                twin.island.set_keyboard(false);
+                twin.motion.close(line, now);
             } else {
                 let colors = &self.config.colors;
                 let mut scene = views::workspaces(&twin.island.monitor, &self.model, colors);
                 scene.border = self.config.border();
-                if twin.scene.cols == 0 {
-                    twin.motion = Motion::faded(scene.frame_target(cell), top, now);
-                }
                 if std::mem::take(&mut twin.leaving) || scene != twin.scene {
-                    twin.motion.aim(scene.frame_target(cell), top, now);
+                    twin.motion.open(scene.frame_target(cell), top, now);
                     twin.scene = scene;
                     twin.dirty = true;
                 }
             }
             if !twin.island.is_free(now) || (!twin.dirty && twin.motion.settled()) {
                 continue;
+            }
+            if !twin.island.drawn {
+                // The wait for the surface is not part of the movement.
+                twin.motion.stepped = now;
             }
             twin.motion.step(now, self.config.motion);
             let gauges = [0.0; GAUGES];
@@ -904,7 +918,8 @@ impl App {
                 gauges: &gauges,
                 hover: None,
                 radius: self.config.radius,
-                opacity: twin.motion.opacity.pos / 255.0,
+                line,
+                grown: twin.motion.grown.pos / GROWN as f32,
             };
             let input = if twin.leaving {
                 Rect::default()
@@ -927,7 +942,6 @@ impl App {
             )?;
             twin.dirty = false;
         }
-        self.twins.retain(|t| !t.leaving || !t.motion.settled());
         Ok(())
     }
 
@@ -973,20 +987,10 @@ impl App {
     }
 
     fn change_view(&mut self, view: View, now: Instant) {
-        if view == View::Hidden && self.shown == View::Workspaces {
-            self.motion.fade_out(now);
-        } else if view == View::Hidden {
-            // Keep the last scene, it slides out with the box.
-            let f = closed_frame(self.fonts.cell());
-            let narrow = Frame { w: f.w.min(self.motion.w.px()), ..f };
-            self.motion.aim(narrow, -f.h - self.config.top, now);
-        } else {
+        // To hide, it keeps the last scene while it shrinks.
+        if view != View::Hidden {
             self.shown_at = now;
-            if self.scene.cols > 0 {
-                // It may be on its way out, and look the same as before.
-                let frame = self.scene.frame_target(self.fonts.cell());
-                self.motion.aim(frame, self.config.top, now);
-            }
+            self.reopen(now);
         }
         if view == View::Bar || view == View::Panel {
             self.controls.refresh_network();
@@ -998,6 +1002,14 @@ impl App {
         self.shown = view;
         self.let_go();
         self.dirty = true;
+    }
+
+    /// The island may be on its way out, and look the same as before.
+    fn reopen(&mut self, now: Instant) {
+        if self.scene.cols > 0 {
+            let frame = self.scene.frame_target(self.fonts.cell());
+            self.motion.open(frame, self.config.top, now);
+        }
     }
 
     /// Forget what the pointer was doing. It has something else below it now.
@@ -1078,9 +1090,12 @@ impl App {
     /// Show the workspaces of each monitor at its top edge, except where the
     /// island is right now.
     fn draw_lines(&mut self) -> Result<()> {
-        let island = self.island.as_ref().filter(|_| self.shown != View::Hidden);
-        let twins = self.twins.iter().filter(|t| !t.leaving).map(|t| &t.island);
-        let covered: Vec<&str> = island.into_iter().chain(twins).map(|i| &*i.monitor).collect();
+        // One takes the place of the other, without a moment of neither.
+        let over = self.shown == View::Hidden && self.motion.settled() && !self.dirty;
+        let island = self.island.as_ref().filter(|_| !over);
+        let twins = self.twins.iter().filter(|t| !t.is_over()).map(|t| &t.island);
+        let drawn = island.into_iter().chain(twins).filter(|i| i.drawn);
+        let covered: Vec<&str> = drawn.map(|i| &*i.monitor).collect();
         for screen in &mut self.screens {
             let Some(edge) = screen.edge.as_mut().filter(|e| e.mapped) else { continue };
             let line = match covered.contains(&&*screen.name) {
@@ -1107,18 +1122,28 @@ impl App {
             return;
         }
         self.mouse = None;
-        let there = |t: &Twin| t.island.monitor == self.ui.monitor && !t.leaving;
-        let twin = self.twins.iter().position(there);
+        self.scrims.clear();
+        let twin = self.twins.iter().position(|t| t.island.monitor == self.ui.monitor);
         if let (Some(at), Some(island)) = (twin, &mut self.island) {
             let twin = &mut self.twins[at];
             std::mem::swap(island, &mut twin.island);
             std::mem::swap(&mut self.scene, &mut twin.scene);
             std::mem::swap(&mut self.motion, &mut twin.motion);
-            (self.hover, self.dirty, twin.dirty) = (None, true, true);
+            (self.hover, self.dirty, twin.dirty, twin.leaving) = (None, true, true, false);
+            self.reopen(now);
             return;
         }
-        self.island = None;
-        self.scrims.clear();
+        if let Some(island) = self.island.take().filter(|i| i.drawn) {
+            // What is left behind shrinks back there.
+            let motion = Motion::closed(&Line::default(), now);
+            self.twins.push(Twin {
+                island,
+                scene: std::mem::take(&mut self.scene),
+                motion: std::mem::replace(&mut self.motion, motion),
+                dirty: true,
+                leaving: true,
+            });
+        }
         let screen = self.screens.iter().find(|s| s.name == self.ui.monitor);
         let Some(output) = screen.or(self.screens.first()).map(|s| s.output.clone()) else {
             self.ui.close(now);
@@ -1131,7 +1156,7 @@ impl App {
         }
         self.island = Some(Island { keyboard: self.ui.is_modal(), ..island });
         self.scene = Scene::default();
-        self.motion = Motion::closed(self.fonts.cell(), now);
+        self.motion = Motion::closed(&self.line_on(&self.ui.monitor), now);
         self.shown_at = now;
         self.dirty = true;
     }
@@ -1159,6 +1184,7 @@ impl App {
             keyboard: false,
             input: Rect::default(),
             painted: Rect::default(),
+            drawn: false,
         }
     }
 
@@ -1180,10 +1206,8 @@ impl App {
                 self.scrims.push(scrim);
             }
         }
-        if let Some(island) = self.island.as_mut().filter(|i| i.keyboard != modal) {
-            island.keyboard = modal;
-            island.layer.set_keyboard_interactivity(interactivity(modal));
-            island.layer.commit();
+        if let Some(island) = &mut self.island {
+            island.set_keyboard(modal);
         }
     }
 
@@ -1215,7 +1239,21 @@ impl App {
         input_area(f, self.size().0, self.config.top)
     }
 
+    /// The line that the island on this monitor comes from and goes back to.
+    fn line_on(&self, monitor: &str) -> Line {
+        let edge = self.screens.iter().find(|s| s.name == monitor).and_then(|s| s.edge.as_ref());
+        match edge.is_some_and(|e| e.mapped) {
+            true => Line::new(&self.model.hypr, monitor),
+            false => Line::default(),
+        }
+    }
+
     fn draw(&mut self, now: Instant) -> Result<()> {
+        if self.island.as_ref().is_some_and(|i| !i.drawn) {
+            // The wait for the surface is not part of the movement.
+            self.motion.stepped = now;
+        }
+        let line = self.island.as_ref().map_or_else(Line::default, |i| self.line_on(&i.monitor));
         let (w, h) = self.size();
         let input = self.input_area();
         let animate = self.config.motion;
@@ -1234,7 +1272,8 @@ impl App {
             gauges: &gauges,
             hover: self.hover.as_ref().filter(|_| !hiding),
             radius: self.config.radius,
-            opacity: self.motion.opacity.pos / 255.0,
+            line: &line,
+            grown: self.motion.grown.pos / GROWN as f32,
         };
         let Some(island) = &mut self.island else {
             return Ok(());

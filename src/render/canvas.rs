@@ -57,34 +57,41 @@ const REACH: f32 = 1.84;
 #[derive(Clone, Copy, Debug)]
 pub struct Rounded {
     rect: Rect,
-    reach: f32,
+    /// Length of the corners at the top and at the bottom.
+    top: f32,
+    bottom: f32,
 }
 
 impl Rounded {
     pub fn new(rect: Rect, radius: f32) -> Self {
-        let most = rect.w.min(rect.h).max(0) as f32 / 2.0;
-        Rounded { rect, reach: (radius * REACH).min(most) }
+        Rounded::uneven(rect, radius, radius)
+    }
+
+    /// With another radius at the top than at the bottom.
+    pub fn uneven(rect: Rect, top: f32, bottom: f32) -> Self {
+        let (w, h) = (rect.w.max(0) as f32, rect.h.max(0) as f32);
+        let top = (top * REACH).min(w.min(h) / 2.0);
+        Rounded { rect, top, bottom: (bottom * REACH).min(w / 2.0).min(h - top) }
     }
 
     /// Distance from the outline in pixels, negative inside. Only meant for
     /// pixels near a corner.
     fn distance(&self, x: i32, y: i32) -> f32 {
         let r = &self.rect;
+        let (x, y) = (x as f32 + 0.5 - r.x as f32, y as f32 + 0.5 - r.y as f32);
         // Distance past the start of the corner, on either side.
-        let along = |p: i32, start: i32, len: i32| {
-            let p = p as f32 + 0.5 - start as f32;
-            (self.reach - p).max(p - (len as f32 - self.reach))
-        };
-        let (u, v) = (along(x, r.x, r.w), along(y, r.y, r.h));
+        let (above, below) = (self.top - y, y - (r.h as f32 - self.bottom));
+        let (v, reach) = if above > below { (above, self.top) } else { (below, self.bottom) };
+        let u = (reach - x).max(x - (r.w as f32 - reach));
         if u <= 0.0 || v <= 0.0 {
-            return u.max(v) - self.reach;
+            return u.max(v) - reach;
         }
         let sum = u.powf(SQUIRCLE) + v.powf(SQUIRCLE);
         let norm = sum.powf(1.0 / SQUIRCLE);
         // Dividing by the slope turns the implicit value into a distance.
         let slope = (u.powf(2.0 * SQUIRCLE - 2.0) + v.powf(2.0 * SQUIRCLE - 2.0)).sqrt()
             / sum.powf(1.0 - 1.0 / SQUIRCLE);
-        (norm - self.reach) / slope
+        (norm - reach) / slope
     }
 
     /// How much of a pixel lies inside the outline moved inwards by `inset`.
@@ -94,10 +101,10 @@ impl Rounded {
 
     /// The four squares that hold the corners.
     fn corners(&self) -> [Rect; 4] {
-        let (r, n) = (self.rect, self.reach.ceil() as i32);
-        let (right, bottom) = (r.x + r.w - n, r.y + r.h - n);
-        [(r.x, r.y), (right, r.y), (r.x, bottom), (right, bottom)]
-            .map(|(x, y)| Rect::new(x, y, n, n))
+        let (r, n, m) = (self.rect, self.top.ceil() as i32, self.bottom.ceil() as i32);
+        let (right, bottom) = (r.x + r.w, r.y + r.h);
+        [(r.x, r.y, n), (right - n, r.y, n), (r.x, bottom - m, m), (right - m, bottom - m, m)]
+            .map(|(x, y, n)| Rect::new(x, y, n, n))
     }
 }
 
@@ -142,11 +149,11 @@ impl<'a> Canvas<'a> {
     /// whatever pokes out past the line at the corners.
     pub fn rounded_frame(&mut self, shape: &Rounded, t: i32, line: Rgb, outside: Rgb) {
         let r = shape.rect;
-        let n = shape.reach.ceil() as i32;
+        let (n, m) = (shape.top.ceil() as i32, shape.bottom.ceil() as i32);
         self.fill(Rect::new(r.x + n, r.y, r.w - 2 * n, t), line);
-        self.fill(Rect::new(r.x + n, r.y + r.h - t, r.w - 2 * n, t), line);
-        self.fill(Rect::new(r.x, r.y + n, t, r.h - 2 * n), line);
-        self.fill(Rect::new(r.x + r.w - t, r.y + n, t, r.h - 2 * n), line);
+        self.fill(Rect::new(r.x + m, r.y + r.h - t, r.w - 2 * m, t), line);
+        self.fill(Rect::new(r.x, r.y + n, t, r.h - n - m), line);
+        self.fill(Rect::new(r.x + r.w - t, r.y + n, t, r.h - n - m), line);
         for c in shape.corners() {
             self.blit(c, |i| {
                 let (x, y) = (c.x + i as i32 % c.w, c.y + i as i32 / c.w);
@@ -169,10 +176,25 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Fade an area towards transparent.
-    pub fn fade(&mut self, area: Rect, opacity: f32) {
-        if opacity < 1.0 {
-            self.scale(area, |_, _| opacity.max(0.0));
+    /// Fade an opaque area towards another picture: some boxes on a plain colour.
+    pub fn veil(&mut self, area: Rect, plain: Rgb, boxes: &[(Rect, Rgb)], share: f32) {
+        if share <= 0.0 {
+            return;
+        }
+        let r = area.intersect(&self.clip);
+        for y in r.y..r.y + r.h {
+            let boxed = boxes.iter().any(|(b, _)| y >= b.y && y < b.y + b.h);
+            for x in r.x..r.x + r.w {
+                let on = boxes
+                    .iter()
+                    .filter(|_| boxed)
+                    .find(|(b, _)| x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h);
+                let to = on.map_or(plain, |(_, c)| *c);
+                let o = ((y * self.w + x) * 4) as usize;
+                let px = &mut self.data[o..o + 3];
+                let c = Rgb(px[2], px[1], px[0]).mix(to, share.min(1.0));
+                px.copy_from_slice(&[c.2, c.1, c.0]);
+            }
         }
     }
 

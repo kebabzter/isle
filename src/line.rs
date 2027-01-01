@@ -2,11 +2,13 @@
 //! workspace there. It is all that stays on screen while the island is away.
 
 use crate::{
-    render::{Canvas, Rect, Rounded, Theme},
+    render::{Canvas, Rect, Rgb, Rounded, Theme},
     state::Hypr,
 };
 
 pub const HEIGHT: i32 = 6;
+/// Radius of the corners at the bottom.
+pub const CORNER: f32 = 3.0;
 /// Height of a segment, and its distance from the edge of the screen.
 const THICK: i32 = 3;
 const TOP: i32 = 1;
@@ -17,6 +19,8 @@ const GAP: i32 = 5;
 /// The background reaches this far past the segments. Without it they would
 /// vanish on the border of a window.
 const PAD: i32 = 8;
+/// Width of the place where the island comes out if there is no line.
+const NONE: i32 = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Segment {
@@ -25,6 +29,12 @@ enum Segment {
     Hidden,
     /// An app there wants attention.
     Calls,
+}
+
+impl Segment {
+    fn width(&self) -> i32 {
+        if *self == Segment::Shown { WIDE } else { SHORT }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -48,20 +58,21 @@ impl Line {
         Line { segments: segment.collect(), focused: monitor.focused }
     }
 
-    pub fn draw(&self, canvas: &mut Canvas, width: i32, t: &Theme) {
-        canvas.clear();
+    /// The box that holds it. Without a line, the island comes straight out of
+    /// the edge of the screen.
+    pub fn rect(&self, centre: i32) -> Rect {
         if self.segments.is_empty() {
-            return;
+            return Rect::new(centre - NONE / 2, 0, NONE, 0);
         }
-        let wide = |s: &Segment| if *s == Segment::Shown { WIDE } else { SHORT };
         let gaps = (self.segments.len() as i32 - 1) * GAP;
-        let all = self.segments.iter().map(wide).sum::<i32>() + gaps;
-        let mut x = (width - all) / 2;
-        canvas.fill(Rect::new(x - PAD, 0, all + 2 * PAD, HEIGHT), t.base);
-        // Only the corners at the bottom are round.
-        let above = Rect::new(x - PAD, -HEIGHT, all + 2 * PAD, 2 * HEIGHT);
-        canvas.cut(&Rounded::new(above, 3.0));
-        for segment in &self.segments {
+        let w = self.segments.iter().map(|s| s.width()).sum::<i32>() + gaps + 2 * PAD;
+        Rect::new(centre - w / 2, 0, w, HEIGHT)
+    }
+
+    /// Where the segments are, and their colours.
+    pub fn segments(&self, centre: i32, t: &Theme) -> Vec<(Rect, Rgb)> {
+        let mut x = self.rect(centre).x + PAD;
+        let place = |segment: &Segment| {
             let color = match segment {
                 Segment::Calls => t.clay,
                 // All of it is quieter on a monitor without the keyboard.
@@ -70,9 +81,27 @@ impl Line {
                 Segment::Hidden if self.focused => t.dim,
                 Segment::Hidden => t.dim.mix(t.base, 0.5),
             };
-            canvas.fill(Rect::new(x, TOP, wide(segment), THICK), color);
-            x += wide(segment) + GAP;
+            let r = Rect::new(x, TOP, segment.width(), THICK);
+            x += r.w + GAP;
+            (r, color)
+        };
+        self.segments.iter().map(place).collect()
+    }
+
+    /// Whether the segment for this workspace, counted from the left, is the one
+    /// on screen.
+    pub fn is_shown(&self, at: usize) -> bool {
+        self.segments.get(at) == Some(&Segment::Shown)
+    }
+
+    pub fn draw(&self, canvas: &mut Canvas, width: i32, t: &Theme) {
+        canvas.clear();
+        let all = self.rect(width / 2);
+        canvas.fill(all, t.base);
+        for (r, color) in self.segments(width / 2, t) {
+            canvas.fill(r, color);
         }
+        canvas.cut(&Rounded::uneven(all, 0.0, CORNER));
     }
 }
 

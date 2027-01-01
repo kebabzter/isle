@@ -15,6 +15,7 @@ use crate::{
     config::Config,
     ical::{Appointment, When},
     launch::{self, Clips, Entry, History, Launcher, Mode, Window},
+    line::Line,
     notes::{Note, Urgency},
     render::{Canvas, Fonts, Rgb, scene::Paint},
     state::*,
@@ -775,19 +776,23 @@ fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) 
     scene.border = config.border();
     let mut frame = scene.frame_target(fonts.cell());
     let mut top = config.top as f32;
-    let mut reveal = 1.0;
+    let (mut reveal, mut grown) = (1.0, 1.0);
+    let line = Line::new(&model.hypr, &ui.monitor);
     if let Some(at) = at {
-        let start = crate::shell::closed_frame(fonts.cell());
+        let start = line.rect(0);
         let run = |from: i32, to: i32| {
             let mut s = Spring::at(from as f32);
             s.aim(to as f32);
-            s.step(at.as_secs_f32());
+            s.step(at.as_secs_f32() * crate::shell::PACE);
             s.px()
         };
-        top = run(-start.h, config.top) as f32;
+        top = run(0, config.top) as f32;
+        grown = run(0, crate::shell::GROWN) as f32 / crate::shell::GROWN as f32;
         frame.w = run(start.w, frame.w);
         frame.h = run(start.h, frame.h);
-        reveal = crate::shell::reveal(at);
+        if ui.view() != View::Workspaces {
+            reveal = crate::shell::reveal(at);
+        }
     }
 
     let mut data = vec![0; (W * H * 4) as usize];
@@ -804,10 +809,16 @@ fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) 
         gauges: &[],
         hover: None,
         radius: config.radius,
-        opacity: 1.0,
+        line: &line,
+        grown,
     };
     paint.draw(&mut canvas, fonts);
-    // Put it on a stand-in for a window below, to judge contrast against.
+    on_window(&mut data);
+    Ok(data)
+}
+
+/// Put a picture on a stand-in for a window below, to judge contrast against.
+fn on_window(data: &mut [u8]) {
     for (i, px) in data.chunks_exact_mut(4).enumerate() {
         let v = 0x30 + (i as i32 / W * 0x18 / H) as u32;
         let rest = 255 - px[3] as u32;
@@ -815,7 +826,6 @@ fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) 
             *c = (*c as u32 + below * rest / 255) as u8;
         }
     }
-    Ok(data)
 }
 
 fn save(path: &Path, bgra: &[u8]) -> Result<()> {
@@ -844,6 +854,38 @@ pub fn run(name: &str, out: &Path, at: Option<Duration>, config: &Config) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The island takes over from the line, and the other way round. Nobody may
+    /// see the moment when that happens.
+    #[test]
+    fn every_view_starts_as_the_line() {
+        let config = Config::default();
+        let mut fonts = Fonts::new(&config.font, &config.icon_font, config.font_size);
+        for name in SAMPLES {
+            let (model, ui) = sample(name).unwrap();
+            let line = Line::new(&model.hypr, &ui.monitor);
+            let mut expected = vec![0; (W * H * 4) as usize];
+            line.draw(&mut Canvas::new(&mut expected, W, H), W, &config.colors);
+            on_window(&mut expected);
+            let start = render(name, Some(Duration::ZERO), &config, &mut fonts).unwrap();
+            let wrong = start.iter().zip(&expected).position(|(a, b)| a != b);
+            let wrong = wrong.map(|at| (at as i32 / 4 % W, at as i32 / 4 / W));
+            assert_eq!(wrong, None, "{name} does not start as the line there");
+        }
+    }
+
+    /// Whatever it looks like, it may not panic on a tiny box.
+    #[test]
+    fn every_view_grows_with_any_border() {
+        for radius in [0.0, 14.0, 40.0] {
+            let config = Config { radius, ..Config::default() };
+            let mut fonts = Fonts::new(&config.font, &config.icon_font, config.font_size);
+            for (at, name) in SAMPLES.iter().enumerate() {
+                let at = Duration::from_millis(at as u64 * 7 % 180);
+                render(name, Some(at), &config, &mut fonts).unwrap();
+            }
+        }
+    }
 
     /// No view may draw past its own box, whatever the data.
     #[test]

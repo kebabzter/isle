@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     gesture::Target,
+    line::{self, Line},
     state::{Action, PanelItem},
 };
 
@@ -159,6 +160,25 @@ pub enum Op {
         col: f32,
         row: f32,
     },
+}
+
+impl Op {
+    fn col(&self) -> f32 {
+        match self {
+            Op::Text { col, .. }
+            | Op::Gauge { col, .. }
+            | Op::Cracks { col, .. }
+            | Op::Track { col, .. }
+            | Op::Bars { col, .. }
+            | Op::Matrix { col, .. }
+            | Op::Rule { col, .. }
+            | Op::Cursor { col, .. }
+            | Op::Dot { col, .. }
+            | Op::Outline { col, .. }
+            | Op::Select { col, .. }
+            | Op::Mark { col, .. } => *col,
+        }
+    }
 }
 
 /// An area that reacts to the pointer, in cells.
@@ -411,7 +431,27 @@ pub struct Paint<'a> {
     pub hover: Option<&'a Hit>,
     /// Corner radius of the frame line. Zero is square.
     pub radius: f32,
-    pub opacity: f32,
+    /// The line at the edge of the screen that the box grows out of, and how far
+    /// it got, from 0 to 1.
+    pub line: &'a Line,
+    pub grown: f32,
+}
+
+/// A segment of the line on its way.
+struct Slide {
+    rect: Rect,
+    color: Rgb,
+    /// Distance from where it will end up.
+    shift: i32,
+    /// The columns of the name that it turns into.
+    name: Option<(f32, f32)>,
+    /// It becomes the background of the name.
+    chip: bool,
+}
+
+/// How far something is that takes place from `start` to `end` of a movement.
+fn part(at: f32, start: f32, end: f32) -> f32 {
+    ((at - start) / (end - start)).clamp(0.0, 1.0)
 }
 
 /// Dots across and down one digit of the matrix clock.
@@ -465,6 +505,82 @@ impl Paint<'_> {
         Rect::new(self.centre - self.frame.w / 2, self.top, self.frame.w, self.frame.h)
     }
 
+    /// The outline of the box. The line has square corners at the top.
+    fn shape(&self, outer: Rect) -> Rounded {
+        // Parallel to the frame inside, or just as square.
+        let radius = if self.radius > 0.0 { self.radius + MARGIN as f32 } else { 0.0 };
+        let bottom = line::CORNER + (radius - line::CORNER) * self.grown;
+        Rounded::uneven(outer, radius * self.grown, bottom)
+    }
+
+    /// The segments of the line while the box grows. Each opens up into the name
+    /// of its workspace. In other views, they stretch with the box and fade.
+    fn slides(&self, cell: Cell) -> Vec<Slide> {
+        let line = self.line.segments(self.centre, self.theme);
+        let (ox, oy) = self.scene.origin(cell, self.centre, self.top);
+        let names = |h: &&Hit| matches!(h.click, Some(Action::Workspace(_)));
+        let names: Vec<&Hit> = self.scene.hits.iter().filter(names).collect();
+        let go = |a: i32, b: i32| (a as f32 + (b - a) as f32 * self.grown).round() as i32;
+        let paired = names.len() == line.len();
+        let slide = |(at, (r, color)): (usize, (Rect, Rgb))| {
+            let r = Rect { y: r.y + self.top, ..r };
+            let Some(name) = names.get(at).filter(|_| paired) else {
+                let stretch = self.frame.w as f32 / self.line.rect(0).w as f32;
+                let x = |x: i32| self.centre + ((x - self.centre) as f32 * stretch).round() as i32;
+                let (left, right) = (x(r.x), x(r.x + r.w));
+                let y = r.y + (self.grown * cell.h as f32 / 2.0) as i32;
+                let color = color.mix(self.theme.base, part(self.grown, 0.1, 0.5));
+                let rect = Rect::new(left, y, right - left, r.h);
+                return Slide { rect, color, shift: 0, name: None, chip: false };
+            };
+            let inset = chip_inset(cell);
+            let x = ox + (name.col * cell.w as f32).round() as i32;
+            let (w, h) = ((name.cols * cell.w as f32).round() as i32, cell.h - 2 * inset);
+            let to = match self.line.is_shown(at) {
+                true => Rect::new(x, oy + inset, w, h),
+                // There is no chip, so it ends up below the name.
+                false => Rect::new(x + cell.w, oy + inset + h - 2, w - 2 * cell.w, 2),
+            };
+            let (left, top) = (go(r.x, to.x), go(r.y, to.y));
+            let (right, bottom) = (go(r.x + r.w, to.x + to.w), go(r.y + r.h, to.y + to.h));
+            let mut rect = Rect::new(left, top, right - left, bottom - top);
+            if !self.line.is_shown(at) {
+                // Below the name all the way, as far as the box has room.
+                let target = self.scene.frame_target(cell).h;
+                let below = self.frame.h / 2 + to.y - self.top - target / 2;
+                let room = self.frame.h - (self.line.rect(0).h - (r.y - self.top));
+                rect.y = self.top + below.min(room);
+            }
+            {
+                let name = Some((name.col, name.col + name.cols));
+                Slide { rect, color, shift: left - to.x, name, chip: self.line.is_shown(at) }
+            }
+        };
+        line.into_iter().enumerate().map(slide).collect()
+    }
+
+    /// How far what is at this column still is from its place, and the segment
+    /// that it shows in.
+    fn lag<'s>(&self, col: f32, slides: &'s [Slide], cell: Cell) -> (i32, Option<&'s Slide>) {
+        if self.grown >= 1.0 {
+            return (0, None);
+        }
+        let Some((last, (_, end))) = slides.last().and_then(|s| Some((s, s.name?))) else {
+            // The text keeps its distance from the left side.
+            let wider = self.scene.frame_target(cell).w - self.line.rect(0).w;
+            return ((wider as f32 / 2.0 * (1.0 - self.grown)).round() as i32, None);
+        };
+        let on = |s: &&Slide| s.name.is_some_and(|(from, to)| col >= from && col < to);
+        if let Some(s) = slides.iter().find(on) {
+            return (s.shift, Some(s));
+        }
+        // The time follows the last name.
+        let (ox, _) = self.scene.origin(cell, self.centre, 0);
+        let bare = if self.line.is_shown(slides.len() - 1) { 0 } else { cell.w };
+        let place = ox + (end * cell.w as f32).round() as i32 - bare;
+        (last.rect.x + last.rect.w - place, None)
+    }
+
     fn sweep(&self, col: f32, row: f32) -> Sweep {
         if self.reveal >= 1.0 {
             return Sweep::Done;
@@ -499,9 +615,16 @@ impl Paint<'_> {
         );
 
         let width = if self.scene.frame.is_some() { LINE } else { self.scene.border.width() };
-        canvas.set_clip(line.inset(width).intersect(&outer));
+        let inside = line.inset(width).intersect(&outer);
+        canvas.set_clip(inside);
         let (ox, oy) = self.scene.origin(cell, self.centre, self.top);
         let ox = ox + self.shift;
+        let slides = if self.grown < 1.0 { self.slides(cell) } else { Vec::new() };
+        // A single line of text stays in the middle while the box grows.
+        let single = self.scene.rows <= 1.0 && self.scene.title.is_empty();
+        let higher = self.scene.frame_target(cell).h - self.line.rect(0).h;
+        let rise = if single { higher as f32 / 2.0 * (1.0 - self.grown) } else { 0.0 };
+        let oy = oy - rise.round() as i32;
         let px = |col: f32| ox + (col * cell.w as f32).round() as i32;
         let py = |row: f32| oy + (row * cell.h as f32).round() as i32;
 
@@ -529,6 +652,16 @@ impl Paint<'_> {
 
         let mut gauges = self.gauges.iter();
         for op in &self.scene.ops {
+            let (lag, part) = self.lag(op.col(), &slides, cell);
+            let px = |col: f32| px(col) + lag;
+            let ox = ox + lag;
+            if self.grown < 1.0 {
+                let part = part.map(|s| match s.chip {
+                    true => s.rect,
+                    false => Rect { y: outer.y, h: outer.h, ..s.rect },
+                });
+                canvas.set_clip(part.map_or(inside, |part| part.intersect(&inside)));
+            }
             match op {
                 Op::Text { col, row, text, color, bold, bg } => {
                     // Text that brings no space of its own gets some.
@@ -674,6 +807,8 @@ impl Paint<'_> {
                     let inset = chip_inset(cell);
                     let (x, y) = (px(*col), py(*row) + inset);
                     let (w, h) = (*cells as i32 * cell.w, cell.h - 2 * inset);
+                    let whole = Rect::new(x, y, w, h);
+                    let Rect { x, y, w, h } = part.filter(|s| s.chip).map_or(whole, |s| s.rect);
                     canvas.fill(Rect::new(x, y, w, 1), *color);
                     canvas.fill(Rect::new(x, y + h - 1, w, 1), *color);
                     canvas.fill(Rect::new(x, y, 1, h), *color);
@@ -689,39 +824,51 @@ impl Paint<'_> {
                 }
             }
         }
-        self.finish(canvas, fonts, outer, line);
+        self.finish(canvas, fonts, outer, line, &slides);
     }
 
     /// The frame goes on top of the content, which may still be wider than the
     /// box while it grows.
-    fn finish(&self, canvas: &mut Canvas, fonts: &mut Fonts, outer: Rect, line: Rect) {
+    fn finish(
+        &self,
+        canvas: &mut Canvas,
+        fonts: &mut Fonts,
+        outer: Rect,
+        line: Rect,
+        slides: &[Slide],
+    ) {
         let t = self.theme;
-        let color = self.scene.frame.unwrap_or(t.bright);
-        let cell_w = fonts.cell().w;
+        // The outline is there early, as it is what one sees growing.
+        let early = |c: Rgb| t.base.mix(c, part(self.grown, 0.0, 0.4));
+        let color = early(self.scene.frame.unwrap_or(t.bright));
+        let cell = fonts.cell();
         canvas.set_clip(outer);
-        // Parallel to the frame inside, or just as square.
-        let radius = if self.radius > 0.0 { self.radius + MARGIN as f32 } else { 0.0 };
-        let shape = Rounded::new(outer, radius);
+        let shape = self.shape(outer);
+        if self.scene.border == Border::Frame && line.h > 0 {
+            canvas.rounded_frame(&Rounded::new(line, self.radius), LINE, color, t.base);
+        }
+        self.labels(canvas, fonts, outer, line);
+        self.dots(canvas, cell.w, line);
+        if self.grown < 1.0 {
+            canvas.set_clip(outer);
+            let share = 1.0 - part(self.grown, 0.35, 0.85);
+            let slides: Vec<_> = slides.iter().map(|s| (s.rect, s.color)).collect();
+            canvas.veil(outer, t.base, &slides, share);
+        }
         match (self.scene.border, self.scene.frame) {
-            (Border::Frame, _) => {
-                let shape = Rounded::new(line, self.radius);
-                canvas.rounded_frame(&shape, LINE, color, t.base);
-            }
+            (Border::Frame, _) => {}
+            // The line has no outline.
+            _ if self.grown <= 0.0 => {}
             (Border::Edge, _) | (_, Some(_)) => {
                 canvas.rounded_frame(&shape, LINE, color, color);
             }
             (Border::Hairline, _) => {
-                let color = t.dim.mix(t.base, 0.35);
+                let color = early(t.dim.mix(t.base, 0.35));
                 canvas.rounded_frame(&shape, 1, color, color);
             }
             (Border::None, _) => {}
         }
-        self.labels(canvas, fonts, outer, line);
-        self.dots(canvas, cell_w, line);
-        if self.radius > 0.0 {
-            canvas.cut(&shape);
-        }
-        canvas.fade(outer, self.opacity);
+        canvas.cut(&shape);
     }
 
     /// Page dots, two cells apart. `Scene::page_dots` places their hits.
