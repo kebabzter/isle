@@ -1,0 +1,92 @@
+.TH ISLE 1 "" isle "User Commands"
+.SH NAME
+isle \- a dynamic island for Hyprland
+.SH SYNOPSIS
+.B isle
+.RI [ COMMAND ]
+.SH DESCRIPTION
+A status bar, launcher, notifications and lock screen in one.
+Without a command, isle runs the island.
+.B isle setup
+connects it with Hyprland, so that it starts by itself.
+.SH COMMANDS FOR THE ISLAND
+.TP
+.BR apps ", " pdf ", " projects ", " clipboard
+Open or close the launcher with this list.
+.TP
+.BR panel
+Open or close the panel where it was last.
+.TP
+.BR music ", " sound ", " time ", " system ", " load ", " inbox
+Open or close the panel at this tab.
+The name of a tab of your own works as well.
+.TP
+.BR timer " [" \fIMINUTES ]
+Open the timer, or start one of this many minutes, such as 25 or 1:30.
+.TP
+.BR keys
+Show the keys of isle.
+.TP
+.BR peek
+Show the bar for a moment.
+.TP
+.BR vol ", " light " " \fIN
+Set the volume or how bright the screen is to this many percent.
+With a sign, as in +5 or \-5, it is a step.
+.TP
+.BR mute ", " mic
+Mute or unmute the sound or the microphone.
+.TP
+.BR open ", " dismiss
+Open or put away the notification on screen.
+.TP
+.BR clear
+Put away all notifications.
+.TP
+.BR dnd
+Turn Do Not Disturb on or off.
+.TP
+.BR welcome
+Show the first keys to know.
+.TP
+.BR radius " " \fIPX\fR ", " \fBborder " " \fISTYLE
+Try another look until the next start.
+A border is frame, edge, hairline or none.
+.TP
+.BR hold ", " release ", " combo
+Tell about the main key, which shows the workspaces while it is held.
+.TP
+.BR quit ", " restart
+Stop the island, or stop it and start it again.
+.SH OTHER COMMANDS
+.TP
+.BR setup " [" \-\-yes "] [" \-\-undo ]
+Connect isle with Hyprland, or take that back.
+It asks before each change, unless told not to.
+.TP
+.BR settings
+Open the settings in your editor.
+.TP
+.BR config
+Print all settings with their defaults.
+.TP
+.BR lock " [" \-\-now ]
+Lock the screen, and return when nothing can be seen any more.
+.TP
+.BR render " " \fIVIEW
+Draw a view with sample data to a PNG file.
+.TP
+.BR \-\-version ", " \-\-help
+Print the version, or all commands with their options.
+.SH FILES
+.TP
+.I ~/.config/isle/config.toml
+The settings. They apply as soon as they are saved.
+.TP
+.I ~/.config/isle/tabs
+Programs whose output is a tab, as in weather.10m.sh.
+.TP
+.I ~/.local/state/isle/crashes
+When and where isle crashed.
+.SH SEE ALSO
+https://github.com/kebabzter/isle

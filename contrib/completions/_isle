@@ -1,0 +1,57 @@
+#compdef isle
+# Completion of isle for zsh.
+
+local -a commands tabs
+commands=(
+    'apps:launcher for apps, windows, commands and sums'
+    'pdf:launcher for PDFs'
+    'projects:projects, which open in tmux'
+    'clipboard:what was copied lately'
+    'panel:panel where it was last'
+    'music:the player'
+    'sound:volume and outputs'
+    'time:calendar'
+    'timer:timer, or start one of some minutes'
+    'system:network, battery and devices'
+    'load:how busy the computer is'
+    'inbox:notifications'
+    'keys:the keys of isle'
+    'peek:the bar for a moment'
+    'hold:workspaces, if no release follows'
+    'release:hide the workspaces again'
+    'combo:the main key is part of a shortcut'
+    'vol:set the volume, or change it by a step'
+    'light:set how bright the screen is, or change it'
+    'mute:mute or unmute the sound'
+    'mic:mute or unmute the microphone'
+    'open:open the notification on screen'
+    'dismiss:put away the notification on screen'
+    'clear:put away all notifications'
+    'dnd:Do Not Disturb on or off'
+    'radius:try another corner radius'
+    'border:try another outline'
+    'welcome:the first keys to know'
+    'quit:stop the island'
+    'restart:stop the island and start it again'
+    'setup:connect isle with Hyprland'
+    'settings:open the settings in your editor'
+    'config:print all settings with their defaults'
+    'lock:lock the screen'
+    'render:draw a view to a PNG file'
+    '--version:print the version'
+    '--help:print the help'
+)
+
+if (( CURRENT == 2 )); then
+    # Your own tabs go by the name of their program, up to the first dot.
+    tabs=( ${XDG_CONFIG_HOME:-$HOME/.config}/isle/tabs/*(N:t) )
+    tabs=( ${(u)tabs%%.*} )
+    _describe command commands
+    compadd -a tabs
+else
+    case $words[2] in
+        setup) compadd -- --yes --undo ;;
+        lock) compadd -- --now ;;
+        border) compadd frame edge hairline none ;;
+    esac
+fi

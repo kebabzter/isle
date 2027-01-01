@@ -196,4 +196,21 @@ mod tests {
             assert!(values.contains(name) || here.contains(name), "{name}");
         }
     }
+
+    #[test]
+    fn shells_and_the_manual_know_every_command() {
+        let bash = include_str!("../contrib/completions/isle.bash");
+        let bash = bash.split('"').nth(1).unwrap();
+        let zsh = include_str!("../contrib/completions/_isle");
+        let fish = include_str!("../contrib/completions/isle.fish").replace(" -l ", " -a --");
+        let manual = include_str!("../contrib/isle.1").replace("\\-", "-").replace("\\fB", " ");
+        let titles = manual.lines().filter_map(|l| l.strip_prefix(".BR "));
+        let titles: Vec<&str> = titles.flat_map(|l| l.split([' ', ',', '"', '\\'])).collect();
+        for name in commands().chain(["--help"]) {
+            assert!(bash.split_whitespace().any(|known| known == name), "{name} in bash");
+            assert!(zsh.contains(&format!("    '{name}:")), "{name} in zsh");
+            assert!(fish.contains(&format!(" -a {name} -d '")), "{name} in fish");
+            assert!(titles.contains(&name), "{name} in the manual");
+        }
+    }
 }
