@@ -17,7 +17,12 @@ use jiff::ZonedDateTime;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
     delegate_registry,
+    globals::GlobalData,
     output::{OutputHandler, OutputState},
+    reexports::protocols::wp::viewporter::client::{
+        wp_viewport::{self, WpViewport},
+        wp_viewporter::{self, WpViewporter},
+    },
     reexports::protocols_wlr::screencopy::v1::client::{
         zwlr_screencopy_frame_v1::{self, ZwlrScreencopyFrameV1},
         zwlr_screencopy_manager_v1::{self, ZwlrScreencopyManagerV1},
@@ -67,6 +72,7 @@ use crate::{
         canvas::SHADOW,
         scene::{Paint, SHINE, shining},
     },
+    scale::Scale,
     sources::{clock, hyprland},
     state::Hypr,
     views::lock::{self, Field},
@@ -108,14 +114,43 @@ enum Shot {
     None,
 }
 
+/// A surface for the pixels of a whole monitor.
+struct Sheet<T> {
+    role: T,
+    surface: wl_surface::WlSurface,
+    viewport: WpViewport,
+}
+
+impl<T> Drop for Sheet<T> {
+    fn drop(&mut self) {
+        self.viewport.destroy();
+    }
+}
+
+impl<T> Sheet<T> {
+    fn new(
+        role: T,
+        surface: wl_surface::WlSurface,
+        viewporter: &WpViewporter,
+        qh: &QueueHandle<Screen>,
+    ) -> Self {
+        let viewport = viewporter.get_viewport(&surface, qh, GlobalData);
+        Sheet { role, surface, viewport }
+    }
+}
+
 /// What is on one monitor.
 struct Pane {
     output: wl_output::WlOutput,
     name: String,
+    scale: Scale,
+    /// Size for the compositor.
+    room: (i32, i32),
+    /// Size in pixels.
     size: (i32, i32),
-    lock: Option<SessionLockSurface>,
+    lock: Option<Sheet<SessionLockSurface>>,
     /// Takes the place of the lock while the picture fades.
-    veil: Option<LayerSurface>,
+    veil: Option<Sheet<LayerSurface>>,
     veiled: bool,
     waiting: Option<Instant>,
     /// The screen from before, until it has faded.
@@ -135,9 +170,13 @@ struct Pane {
 }
 
 impl Pane {
-    fn surface(&self) -> Option<&wl_surface::WlSurface> {
-        let veil = self.veil.as_ref().filter(|_| self.veiled).map(|v| v.wl_surface());
-        veil.or_else(|| self.lock.as_ref().map(|l| l.wl_surface()))
+    fn surface(&self) -> Option<(&wl_surface::WlSurface, &WpViewport)> {
+        let veil = self.veil.as_ref().filter(|_| self.veiled).map(|v| (&v.surface, &v.viewport));
+        veil.or_else(|| self.lock.as_ref().map(|l| (&l.surface, &l.viewport)))
+    }
+
+    fn veils(&self, layer: &LayerSurface) -> bool {
+        self.veil.as_ref().is_some_and(|v| v.role == *layer)
     }
 
     fn moving(&self) -> bool {
@@ -163,6 +202,7 @@ struct Screen {
     compositor: CompositorState,
     layer_shell: Option<LayerShell>,
     locker: SessionLockState,
+    viewporter: WpViewporter,
     shm: Shm,
     pool: SlotPool,
     qh: QueueHandle<Screen>,
@@ -250,6 +290,7 @@ pub fn hold(
         compositor: CompositorState::bind(&globals, &qh).context("no wl_compositor")?,
         layer_shell: LayerShell::bind(&globals, &qh).ok(),
         locker: SessionLockState::new(&globals, &qh),
+        viewporter: globals.bind(&qh, 1..=1, GlobalData).context("no wp_viewporter")?,
         pool: SlotPool::new(16 * 1024 * 1024, &shm)?,
         shm,
         qh: qh.clone(),
@@ -357,12 +398,14 @@ impl Screen {
             self.take_off_time(at);
             let pane = &mut self.panes[at];
             let surface = self.compositor.create_surface(qh);
-            pane.lock = Some(lock.create_lock_surface(surface, &pane.output, qh));
+            let role = lock.create_lock_surface(surface.clone(), &pane.output, qh);
+            pane.lock = Some(Sheet::new(role, surface, &self.viewporter, qh));
         }
         self.lock = Some(lock);
         Ok(())
     }
 
+    /// The line on this monitor, for the scale that the fonts are on.
     fn line_on(&self, monitor: &str) -> (Line, bool) {
         let line = Line::new(&self.hypr, monitor).at(ZonedDateTime::now().datetime(), &self.fonts);
         let full = self.hypr.monitors.iter().any(|m| m.name == monitor && m.fullscreen);
@@ -373,9 +416,10 @@ impl Screen {
     /// The time leaves the line, so it has to go from the picture of the screen.
     /// If something else is there, nothing changes.
     fn take_off_time(&mut self, at: usize) {
+        self.fonts.scale_to(self.panes[at].scale.share());
         let (line, _) = self.line_on(&self.panes[at].name);
         let pane = &mut self.panes[at];
-        let (w, h) = (pane.size.0, line::HEIGHT);
+        let (w, h) = (pane.size.0, self.fonts.cell().px(line::HEIGHT));
         pane.line = line;
         let Shot::Done(before) = &mut pane.before else { return };
         let top = &mut before[..(w * h * 4) as usize];
@@ -394,8 +438,8 @@ impl Screen {
 
     fn pane_of(&mut self, surface: &wl_surface::WlSurface) -> Option<&mut Pane> {
         self.panes.iter_mut().find(|p| {
-            p.lock.as_ref().is_some_and(|l| l.wl_surface() == surface)
-                || p.veil.as_ref().is_some_and(|v| v.wl_surface() == surface)
+            p.lock.as_ref().is_some_and(|l| l.surface == *surface)
+                || p.veil.as_ref().is_some_and(|v| v.surface == *surface)
         })
     }
 
@@ -439,17 +483,18 @@ impl Screen {
     fn refresh(&mut self) {
         let now = Instant::now();
         let scene = self.field();
-        let cell = self.fonts.cell();
         let focus = self.focus.clone().or_else(|| self.panes.first().map(|p| p.name.clone()));
         for pane in &mut self.panes {
             pane.dirty = true;
             match scene.as_ref().filter(|_| Some(&pane.name) == focus.as_ref()) {
                 Some(scene) => {
+                    self.fonts.scale_to(pane.scale.share());
+                    let frame = scene.frame_target(self.fonts.cell());
                     pane.scene = scene.clone();
-                    pane.motion.open(scene.frame_target(cell), self.config.top, now);
+                    pane.motion.open(frame, pane.scale.up(self.config.top), now);
                 }
                 // The content stays while it shrinks.
-                None => pane.motion.close(&Line::default(), now),
+                None => pane.motion.close(&Line::none(pane.scale.share()), now),
             }
         }
     }
@@ -532,7 +577,9 @@ impl Screen {
                 self.told.get_or_insert(("wrong password".into(), now));
                 self.refresh();
                 if !self.calm {
-                    self.panes.iter_mut().for_each(|p| p.motion.push(NUDGE, now));
+                    for pane in &mut self.panes {
+                        pane.motion.push(NUDGE * pane.scale.share(), now);
+                    }
                 }
                 return;
             }
@@ -567,7 +614,8 @@ impl Screen {
         for pane in &mut self.panes {
             let surface = self.compositor.create_surface(&self.qh);
             let (layer, output) = (Layer::Overlay, Some(&pane.output));
-            let veil = shell.create_layer_surface(&self.qh, surface, layer, Some("isle"), output);
+            let veil =
+                shell.create_layer_surface(&self.qh, surface.clone(), layer, Some("isle"), output);
             veil.set_anchor(Anchor::all());
             veil.set_exclusive_zone(-1);
             veil.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -576,7 +624,7 @@ impl Screen {
                 veil.wl_surface().set_input_region(Some(region.wl_region()));
             }
             veil.commit();
-            pane.veil = Some(veil);
+            pane.veil = Some(Sheet::new(veil, surface, &self.viewporter, &self.qh));
         }
     }
 
@@ -594,6 +642,7 @@ impl Screen {
         }
         let now = Instant::now();
         for at in 0..self.panes.len() {
+            self.fonts.scale_to(self.panes[at].scale.share());
             let (line, lined) = self.line_on(&self.panes[at].name);
             let pane = &mut self.panes[at];
             pane.lock = None;
@@ -637,9 +686,11 @@ impl Screen {
     }
 
     /// Give a monitor its picture for this size.
-    fn resize(&mut self, at: usize, size: (i32, i32)) {
+    fn resize(&mut self, at: usize, room: (i32, i32)) {
         let pane = &mut self.panes[at];
-        let (w, h) = (size.0.max(1), size.1.max(1));
+        let room = (room.0.max(1), room.1.max(1));
+        let size = (pane.scale.up(room.0), pane.scale.up(room.1));
+        let (w, h) = size;
         let bytes = (w * h * 4) as usize;
         if !matches!(&pane.before, Shot::Done(data) if data.len() == bytes && pane.size == size) {
             // Nothing to fade from.
@@ -653,7 +704,7 @@ impl Screen {
                 None => backdrop::plain(w as usize, h as usize, self.config.colors.base),
             };
         }
-        pane.size = (w, h);
+        (pane.room, pane.size) = (room, size);
         pane.dirty = true;
         pane.stepped = Instant::now();
     }
@@ -662,7 +713,10 @@ impl Screen {
         let shone = self.shine(now);
         let pane = &mut self.panes[at];
         let (w, h) = pane.size;
-        let Some(surface) = pane.surface().cloned() else { return Ok(()) };
+        let Some((surface, viewport)) = pane.surface() else { return Ok(()) };
+        viewport.set_destination(pane.room.0, pane.room.1);
+        let surface = surface.clone();
+        self.fonts.scale_to(pane.scale.share());
         let leaving = self.phase == Phase::Open;
         let dt = now.saturating_duration_since(pane.stepped).as_secs_f32();
         pane.stepped = now;
@@ -704,7 +758,9 @@ impl Screen {
         if pane.motion.grown.pos > 0.0 {
             // On a piece of its own, as the corners cut into what is below.
             let target = pane.scene.frame_target(self.fonts.cell());
-            let (iw, ih) = (target.w + 2 * SHADOW + 40, target.h + self.config.top + SHADOW + 20);
+            let px = |length: i32| pane.scale.up(length);
+            let iw = target.w + 2 * px(SHADOW) + px(40);
+            let ih = target.h + px(self.config.top) + px(SHADOW) + px(20);
             let mut piece = vec![0; (iw * ih * 4) as usize];
             let paint = Paint {
                 scene: &pane.scene,
@@ -720,7 +776,8 @@ impl Screen {
                 shine: shone,
                 hover: None,
                 radius: self.config.radius,
-                line: &Line::default(),
+                scale: pane.scale.share(),
+                line: &Line::none(pane.scale.share()),
                 grown: pane.motion.grown.pos / GROWN as f32,
             };
             paint.draw(&mut Canvas::new(&mut piece, iw, ih), &mut self.fonts);
@@ -814,12 +871,17 @@ impl OutputHandler for Screen {
         }
         let lock = self.lock.as_ref().filter(|_| self.phase == Phase::Locked).map(|lock| {
             let surface = self.compositor.create_surface(qh);
-            lock.create_lock_surface(surface, &output, qh)
+            let role = lock.create_lock_surface(surface.clone(), &output, qh);
+            Sheet::new(role, surface, &self.viewporter, qh)
         });
+        let scale = info.as_ref().map_or(Scale::ONE, Scale::of);
+        let room = info.and_then(|i| i.logical_size).unwrap_or_default();
         self.panes.push(Pane {
             output,
             name,
-            size: info.and_then(|i| i.logical_size).unwrap_or_default(),
+            scale,
+            room,
+            size: (scale.up(room.0), scale.up(room.1)),
             lock,
             veil: None,
             veiled: false,
@@ -829,7 +891,7 @@ impl OutputHandler for Screen {
             line: Line::default(),
             lined: false,
             way,
-            motion: Motion::closed(&Line::default(), now),
+            motion: Motion::closed(&Line::none(scale.share()), now),
             scene: Scene::default(),
             stepped: now,
             painted: Vec::new(),
@@ -838,7 +900,21 @@ impl OutputHandler for Screen {
         });
     }
 
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        let Some(info) = self.output_state.info(&output) else { return };
+        let (scale, at) = (Scale::of(&info), self.panes.iter().position(|p| p.output == output));
+        let Some(at) = at.filter(|at| self.panes[*at].scale != scale) else { return };
+        self.panes[at].scale = scale;
+        if !self.panes[at].back.is_empty() {
+            self.resize(at, self.panes[at].room);
+            self.refresh();
+        }
+    }
 
     fn output_destroyed(
         &mut self,
@@ -872,7 +948,7 @@ impl SessionLockHandler for Screen {
         _: u32,
     ) {
         let (w, h) = configure.new_size;
-        let of = |p: &Pane| p.lock.as_ref().is_some_and(|l| l.wl_surface() == surface.wl_surface());
+        let of = |p: &Pane| p.lock.as_ref().is_some_and(|l| l.surface == *surface.wl_surface());
         if let Some(at) = self.panes.iter().position(of) {
             self.panes[at].waiting = None;
             self.resize(at, (w as i32, h as i32));
@@ -882,7 +958,7 @@ impl SessionLockHandler for Screen {
 
 impl LayerShellHandler for Screen {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
-        for pane in self.panes.iter_mut().filter(|p| p.veil.as_ref() == Some(layer)) {
+        for pane in self.panes.iter_mut().filter(|p| p.veils(layer)) {
             (pane.veil, pane.veiled) = (None, false);
         }
     }
@@ -895,12 +971,12 @@ impl LayerShellHandler for Screen {
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
-        let Some(at) = self.panes.iter().position(|p| p.veil.as_ref() == Some(layer)) else {
+        let Some(at) = self.panes.iter().position(|p| p.veils(layer)) else {
             return;
         };
         let (w, h) = (configure.new_size.0 as i32, configure.new_size.1 as i32);
         let pane = &mut self.panes[at];
-        if self.phase != Phase::Leaving || (w, h) != pane.size {
+        if self.phase != Phase::Leaving || (w, h) != pane.room {
             (pane.veil, pane.veiled) = (None, false);
             return;
         }
@@ -1069,6 +1145,30 @@ impl ShmHandler for Screen {
     }
 }
 
+impl Dispatch<WpViewporter, GlobalData> for Screen {
+    fn event(
+        _: &mut Self,
+        _: &WpViewporter,
+        _: wp_viewporter::Event,
+        _: &GlobalData,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<WpViewport, GlobalData> for Screen {
+    fn event(
+        _: &mut Self,
+        _: &WpViewport,
+        _: wp_viewport::Event,
+        _: &GlobalData,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
 impl Dispatch<ZwlrScreencopyManagerV1, ()> for Screen {
     fn event(
         _: &mut Self,
@@ -1096,7 +1196,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, wl_output::WlOutput> for Screen {
             Event::Buffer { format: WEnum::Value(format), width, height, stride } => {
                 let (w, h, stride) = (width as i32, height as i32, stride as i32);
                 let plain = matches!(format, wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888);
-                // On a scaled or turned monitor the picture has another size.
+                // On a turned monitor the picture has another size.
                 let fits = plain && (w, h) == pane.size && stride == w * 4;
                 let buffer = fits.then(|| app.pool.create_buffer(w, h, stride, format).ok());
                 let Some((buffer, _)) = buffer.flatten() else {

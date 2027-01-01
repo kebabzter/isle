@@ -1,12 +1,12 @@
 //! The clock on its way from the line to the middle of the screen.
 
 use crate::{
-    line::{self, Line},
+    line::Line,
     render::{Canvas, Fonts, Rect, Theme, scene::lit},
 };
 
 /// Distance between two dots of the clock in the line, where they are as large
-/// as the text there.
+/// as the text there, and the monitor is not scaled.
 const TINY: f32 = 1.3;
 /// Columns and rows of a digit.
 const DIGIT: (i32, i32) = (5, 7);
@@ -55,7 +55,9 @@ impl Clock<'_> {
         let wide = (dots as f32 + (chars - 1.0) * (GAP - 1.0) - 1.0 + 2.0 * RADIUS) * large;
         let strength = if self.lined { 1.0 } else { part(self.way, 0.0, 0.6) };
         let color = self.line.time_color(t).mix(t.bright, self.way);
-        let middle = go(line::MIDDLE, h as f32 / 2.0);
+        let middle = go(self.line.middle(), h as f32 / 2.0);
+        let scale = fonts.cell().scale;
+        let tiny = TINY * scale;
 
         if self.way < TEXT && self.lined {
             let mut ends = Vec::new();
@@ -67,13 +69,13 @@ impl Clock<'_> {
             let at = |i| go(self.line.time_at(w / 2, i) as f32, ends[i]).round() as i32;
             fonts.time(canvas, self.time, fonts.small(), at, middle, color);
         } else {
-            let pitch = go(TINY, large);
+            let pitch = go(tiny, large);
             let top = middle - ((DIGIT.1 - 1) as f32 / 2.0) * pitch;
             let mut end = (w as f32 - wide) / 2.0;
             for (i, c) in self.time.chars().enumerate() {
-                let start = self.line.time_at(w / 2, i) as f32 + 0.5;
+                let start = self.line.time_at(w / 2, i) as f32 + 0.5 * scale;
                 // The colon is narrow, but it has a whole cell in the line.
-                let start = start + if c == ':' { 2.0 * TINY } else { 0.0 };
+                let start = start + if c == ':' { 2.0 * tiny } else { 0.0 };
                 let left = go(start, end) + RADIUS * pitch;
                 end += (columns(c) as f32 + GAP - 1.0) * large;
                 for row in 0..DIGIT.1 {
@@ -88,10 +90,11 @@ impl Clock<'_> {
             }
         }
         // With some room for the characters on the way.
+        let room = (3.0 * scale).ceil() as i32;
         let (a, b) = (self.line.time_at(w / 2, 0), self.line.time_at(w / 2, self.time.len()));
-        let left = go(a as f32, (w as f32 - wide) / 2.0) as i32 - 3;
-        let right = go(b as f32, (w as f32 + wide) / 2.0) as i32 + 4;
-        let half = go(8.0, large * DIGIT.1 as f32 / 2.0) as i32 + 3;
+        let left = go(a as f32, (w as f32 - wide) / 2.0) as i32 - room;
+        let right = go(b as f32, (w as f32 + wide) / 2.0) as i32 + room + 1;
+        let half = go(8.0 * scale, large * DIGIT.1 as f32 / 2.0) as i32 + room;
         Rect::new(left, middle as i32 - half, right - left, 2 * half)
     }
 }

@@ -15,7 +15,7 @@ use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
     delegate_registry,
     globals::GlobalData,
-    output::{OutputHandler, OutputState},
+    output::{OutputHandler, OutputInfo, OutputState},
     reexports::protocols::wp::viewporter::client::{
         wp_viewport::{self, WpViewport},
         wp_viewporter::{self, WpViewporter},
@@ -59,8 +59,9 @@ use crate::{
     render::{
         Canvas, Fonts, Frame, Rect, Scene,
         scene::{Hit, Paint, SHINE, shining},
-        text::Cell,
+        text::{Cell, scaled},
     },
+    scale::Scale,
     sources::{self, Controls, Meter, Reason},
     state::{
         Action, Clip, Command, Event, Flash, Help, Model, PanelItem, Push, Slide, Timer, Ui, View,
@@ -89,14 +90,17 @@ const WAKE: f64 = 4.0;
 /// unless the pointer moved in between.
 const SURPRISE: Duration = Duration::from_millis(300);
 
-/// Room for the largest view, with this gap above it.
+/// Room in pixels for the largest view, with this gap above it.
 pub fn size(cell: Cell, top: i32) -> (i32, i32) {
-    (cell.w * 96 + 60, top + cell.h * 13 + 96)
+    (cell.w * 96 + cell.px(60), top + cell.h * 13 + cell.px(96))
 }
 
 struct Screen {
     output: wl_output::WlOutput,
     name: String,
+    scale: Scale,
+    /// Its width for the compositor.
+    width: i32,
     edge: Option<Strip>,
 }
 
@@ -104,11 +108,12 @@ struct Screen {
 struct Strip {
     layer: LayerSurface,
     viewport: WpViewport,
+    scale: Scale,
     mapped: bool,
     size: (i32, i32),
     /// Whether the island is on the same monitor.
     below: bool,
-    /// Part that lets input through, in island coordinates.
+    /// Part that lets input through, in pixels of the island.
     hole: Rect,
     /// What is drawn on it.
     line: Line,
@@ -122,7 +127,11 @@ impl Drop for Strip {
 
 struct Island {
     layer: LayerSurface,
+    viewport: WpViewport,
     monitor: String,
+    scale: Scale,
+    /// Size for the compositor.
+    size: (i32, i32),
     configured: bool,
     /// When the frame callback we are waiting for was requested.
     waiting: Option<Instant>,
@@ -133,7 +142,18 @@ struct Island {
     drawn: bool,
 }
 
+impl Drop for Island {
+    fn drop(&mut self) {
+        self.viewport.destroy();
+    }
+}
+
 impl Island {
+    /// Size in pixels.
+    fn pixels(&self) -> (i32, i32) {
+        (self.scale.up(self.size.0), self.scale.up(self.size.1))
+    }
+
     fn set_keyboard(&mut self, modal: bool) {
         if self.keyboard != modal {
             self.keyboard = modal;
@@ -148,13 +168,11 @@ impl Island {
     }
 
     /// Show a new picture, with the box at some place on it.
-    #[allow(clippy::too_many_arguments)]
     fn present(
         &mut self,
         buffer: &Buffer,
         rect: Rect,
         input: Rect,
-        (w, h): (i32, i32),
         compositor: &CompositorState,
         qh: &QueueHandle<App>,
         now: Instant,
@@ -162,10 +180,12 @@ impl Island {
         let surface = self.layer.wl_surface();
         if input != self.input || self.painted.is_empty() {
             let region = Region::new(compositor)?;
-            region.add(input.x, input.y, input.w, input.h);
+            let area = self.scale.around(input);
+            region.add(area.x, area.y, area.w, area.h);
             surface.set_input_region(Some(region.wl_region()));
             self.input = input;
         }
+        let (w, h) = self.pixels();
         let rect = rect.intersect(&Rect::new(0, 0, w, h));
         let damage = rect.union(&self.painted);
         surface.damage_buffer(damage.x, damage.y, damage.w, damage.h);
@@ -820,7 +840,7 @@ impl App {
                     (self.fonts.cell(), self.scene.frame_target(self.fonts.cell()));
                 self.scene = scene;
                 let frame = self.scene.frame_target(cell);
-                self.motion.open(frame, self.config.top, now);
+                self.motion.open(frame, self.top(), now);
                 if gauge_stays && self.motion.is_whole() {
                     self.motion.ride((frame.w - before.w) as f32);
                 }
@@ -831,9 +851,10 @@ impl App {
                 // Repaint when the cursor blinks.
                 self.dirty |= self.cursor_on(now) != self.cursor_on(self.motion.stepped);
             }
-        } else if let Some(island) = &self.island {
+        } else if let Some(monitor) = self.island.as_ref().map(|i| i.monitor.clone()) {
             // It may have changed on the way there.
-            self.motion.close(&self.line_on(&island.monitor), now);
+            let line = self.line_on(&monitor);
+            self.motion.close(&line, now);
         }
         self.sync_modal();
 
@@ -870,19 +891,24 @@ impl App {
                 if there || here.as_ref() == Some(name) || self.model.hypr.fullscreen_on(name) {
                     continue;
                 }
+                let (output, name) = (output.clone(), name.clone());
+                let (island, line) = (self.surface_on(&output, &name), self.line_on(&name));
                 self.twins.push(Twin {
-                    island: self.surface_on(output, name),
+                    island,
                     scene: Scene::default(),
-                    motion: Motion::closed(&self.line_on(name), now),
+                    motion: Motion::closed(&line, now),
                     dirty: true,
                     leaving: false,
                 });
             }
         }
 
-        let (cell, top, size) = (self.fonts.cell(), self.config.top, self.size());
-        let lines: Vec<Line> = self.twins.iter().map(|t| self.line_on(&t.island.monitor)).collect();
+        let on: Vec<String> = self.twins.iter().map(|t| t.island.monitor.clone()).collect();
+        let lines: Vec<Line> = on.iter().map(|monitor| self.line_on(monitor)).collect();
         for (twin, line) in self.twins.iter_mut().zip(&lines) {
+            let (scale, size) = (twin.island.scale, twin.island.pixels());
+            self.fonts.scale_to(scale.share());
+            let (cell, top) = (self.fonts.cell(), scale.up(self.config.top));
             let covered = self.model.hypr.fullscreen_on(&twin.island.monitor);
             if !wanted || covered || here.as_ref() == Some(&twin.island.monitor) {
                 twin.leaving = true;
@@ -922,30 +948,24 @@ impl App {
                 shine: None,
                 hover: None,
                 radius: self.config.radius,
+                scale: scale.share(),
                 line,
                 grown: twin.motion.grown.pos / GROWN as f32,
             };
             let input = if twin.leaving {
                 Rect::default()
             } else {
-                input_area(twin.scene.frame_target(cell), size.0, top)
+                input_area(twin.scene.frame_target(cell), size.0, top, cell)
             };
             let (buffer, data) =
                 self.pool.create_buffer(size.0, size.1, size.0 * 4, wl_shm::Format::Argb8888)?;
             let mut canvas = Canvas::new(data, size.0, size.1);
             canvas.clear();
             paint.draw(&mut canvas, &mut self.fonts);
-            twin.island.present(
-                &buffer,
-                paint.extent(),
-                input,
-                size,
-                &self.compositor,
-                &self.qh,
-                now,
-            )?;
+            twin.island.present(&buffer, paint.extent(), input, &self.compositor, &self.qh, now)?;
             twin.dirty = false;
         }
+        self.fit_fonts();
         Ok(())
     }
 
@@ -1012,7 +1032,7 @@ impl App {
     fn reopen(&mut self, now: Instant) {
         if self.scene.cols > 0 {
             let frame = self.scene.frame_target(self.fonts.cell());
-            self.motion.open(frame, self.config.top, now);
+            self.motion.open(frame, self.top(), now);
         }
     }
 
@@ -1035,7 +1055,7 @@ impl App {
 
     fn strip(
         &self,
-        output: &wl_output::WlOutput,
+        Screen { output, scale, .. }: &Screen,
         size: (u32, u32),
         anchor: Anchor,
         name: &str,
@@ -1058,6 +1078,7 @@ impl App {
         Strip {
             layer,
             viewport,
+            scale: *scale,
             mapped: false,
             size: (0, 0),
             below: false,
@@ -1075,8 +1096,11 @@ impl App {
                 continue;
             }
             let edge = wanted.then(|| {
-                let size = (self.config.edge_width, line::HEIGHT as u32);
-                let edge = self.strip(&screen.output, size, Anchor::TOP, "isle-edge");
+                let scale = screen.scale;
+                let wide = scale.width(scale.up(self.config.edge_width as i32), screen.width);
+                let high = scale.height(scaled(line::HEIGHT, scale.share()));
+                let size = (wide as u32, high as u32);
+                let edge = self.strip(screen, size, Anchor::TOP, "isle-edge");
                 // The line must not be in the way of what is below it.
                 if let Ok(region) = Region::new(&self.compositor) {
                     region.add(0, 0, size.0 as i32, 2);
@@ -1102,6 +1126,7 @@ impl App {
         let covered: Vec<&str> = drawn.map(|i| &*i.monitor).collect();
         for screen in &mut self.screens {
             let Some(edge) = screen.edge.as_mut().filter(|e| e.mapped) else { continue };
+            self.fonts.scale_to(screen.scale.share());
             let line = match covered.contains(&&*screen.name) {
                 true => Line::default(),
                 false => Line::new(&self.model.hypr, &screen.name).at(self.model.now, &self.fonts),
@@ -1109,7 +1134,7 @@ impl App {
             if line == edge.line {
                 continue;
             }
-            let (w, h) = edge.size;
+            let (w, h) = (edge.scale.up(edge.size.0), edge.scale.up(edge.size.1));
             let (buffer, data) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)?;
             let canvas = &mut Canvas::new(data, w, h);
             line.draw(canvas, &mut self.fonts, w, &self.config.colors);
@@ -1119,6 +1144,7 @@ impl App {
             edge.layer.commit();
             edge.line = line;
         }
+        self.fit_fonts();
         Ok(())
     }
 
@@ -1135,6 +1161,7 @@ impl App {
             std::mem::swap(&mut self.scene, &mut twin.scene);
             std::mem::swap(&mut self.motion, &mut twin.motion);
             (self.hover, self.dirty, twin.dirty, twin.leaving) = (None, true, true, false);
+            self.fit_fonts();
             self.reopen(now);
             return;
         }
@@ -1154,21 +1181,39 @@ impl App {
             self.ui.close(now);
             return;
         };
-        let island = self.surface_on(&output, &self.ui.monitor);
-        if self.ui.is_modal() {
-            island.layer.set_keyboard_interactivity(interactivity(true));
-            island.layer.commit();
-        }
-        self.island = Some(Island { keyboard: self.ui.is_modal(), ..island });
+        let monitor = self.ui.monitor.clone();
+        let mut island = self.surface_on(&output, &monitor);
+        island.set_keyboard(self.ui.is_modal());
+        let line = self.line_on(&monitor);
+        self.island = Some(island);
+        self.fit_fonts();
         self.scene = Scene::default();
-        self.motion = Motion::closed(&self.line_on(&self.ui.monitor), now);
+        self.motion = Motion::closed(&line, now);
         self.shown_at = now;
         self.dirty = true;
     }
 
-    fn surface_on(&self, output: &wl_output::WlOutput, monitor: &str) -> Island {
-        let (w, h) = self.size();
+    /// Take the island away from a monitor at once.
+    fn leave_monitor(&mut self, name: &str) {
+        self.twins.retain(|t| t.island.monitor != name);
+        if self.island.as_ref().is_some_and(|i| i.monitor == name) {
+            self.ui.close(Instant::now());
+            self.shown = View::Hidden;
+            self.island = None;
+            self.scrims.clear();
+        }
+    }
+
+    fn surface_on(&mut self, output: &wl_output::WlOutput, monitor: &str) -> Island {
+        let screen = self.screens.iter().find(|s| s.output == *output);
+        let (scale, width) = screen.map_or((Scale::ONE, 0), |s| (s.scale, s.width));
+        self.fonts.scale_to(scale.share());
+        let (w, h) = size(self.fonts.cell(), scale.up(self.config.top));
+        let (w, h) = (scale.width(w, width), scale.height(h));
+        self.fit_fonts();
         let surface = self.compositor.create_surface(&self.qh);
+        let viewport = self.viewporter.get_viewport(&surface, &self.qh, GlobalData);
+        viewport.set_destination(w, h);
         let layer = self.layer_shell.create_layer_surface(
             &self.qh,
             surface,
@@ -1183,7 +1228,10 @@ impl App {
         layer.commit();
         Island {
             layer,
+            viewport,
             monitor: monitor.to_owned(),
+            scale,
+            size: (w, h),
             configured: false,
             waiting: None,
             keyboard: false,
@@ -1193,8 +1241,25 @@ impl App {
         }
     }
 
+    /// The scale of the monitor that the island is on.
+    fn scale(&self) -> Scale {
+        self.island.as_ref().map_or(Scale::ONE, |i| i.scale)
+    }
+
+    /// The fonts are for the monitor with the island, except for the moment when
+    /// something is drawn on another one.
+    fn fit_fonts(&mut self) {
+        self.fonts.scale_to(self.scale().share());
+    }
+
+    /// Size of the surface of the island in pixels.
     fn size(&self) -> (i32, i32) {
-        size(self.fonts.cell(), self.config.top)
+        self.island.as_ref().map_or((0, 0), |i| i.pixels())
+    }
+
+    /// Height of the gap above the island in pixels.
+    fn top(&self) -> i32 {
+        self.scale().up(self.config.top)
     }
 
     /// Keyboard focus and the scrim follow the launcher and the panel.
@@ -1206,7 +1271,7 @@ impl App {
             // Every monitor, as the keyboard belongs to the island on all.
             let all = Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT;
             for screen in &self.screens {
-                let mut scrim = self.strip(&screen.output, (0, 0), all, "isle-scrim");
+                let mut scrim = self.strip(screen, (0, 0), all, "isle-scrim");
                 scrim.below = screen.name == self.ui.monitor;
                 self.scrims.push(scrim);
             }
@@ -1218,7 +1283,6 @@ impl App {
 
     /// The scrim may be above the island, so it must not take input there.
     fn cut_scrim(&mut self) -> Result<()> {
-        let (w, _) = self.size();
         let scrim = self.scrims.iter_mut().find(|s| s.below);
         let (Some(island), Some(scrim)) = (&self.island, scrim) else {
             return Ok(());
@@ -1229,7 +1293,9 @@ impl App {
         let hole = island.input;
         let region = Region::new(&self.compositor)?;
         region.add(0, 0, scrim.size.0, scrim.size.1);
-        region.subtract((scrim.size.0 - w) / 2 + hole.x, hole.y, hole.w, hole.h);
+        let area = island.scale.around(hole);
+        let left = (scrim.size.0 - island.size.0) / 2;
+        region.subtract(left + area.x, area.y, area.w, area.h);
         scrim.layer.wl_surface().set_input_region(Some(region.wl_region()));
         scrim.layer.commit();
         scrim.hole = hole;
@@ -1241,16 +1307,20 @@ impl App {
             return Rect::default();
         }
         let f = self.scene.frame_target(self.fonts.cell());
-        input_area(f, self.size().0, self.config.top)
+        input_area(f, self.size().0, self.top(), self.fonts.cell())
     }
 
     /// The line that the island on this monitor comes from and goes back to.
-    fn line_on(&self, monitor: &str) -> Line {
-        let edge = self.screens.iter().find(|s| s.name == monitor).and_then(|s| s.edge.as_ref());
-        match edge.is_some_and(|e| e.mapped) {
-            true => Line::new(&self.model.hypr, monitor).at(self.model.now, &self.fonts),
-            false => Line::default(),
+    fn line_on(&mut self, monitor: &str) -> Line {
+        let screen = self.screens.iter().find(|s| s.name == monitor);
+        let Some(Screen { scale, edge, .. }) = screen else { return Line::default() };
+        if !edge.as_ref().is_some_and(|e| e.mapped) {
+            return Line::none(scale.share());
         }
+        self.fonts.scale_to(scale.share());
+        let line = Line::new(&self.model.hypr, monitor).at(self.model.now, &self.fonts);
+        self.fit_fonts();
+        line
     }
 
     fn draw(&mut self, now: Instant) -> Result<()> {
@@ -1258,7 +1328,8 @@ impl App {
             // The wait for the surface is not part of the movement.
             self.motion.stepped = now;
         }
-        let line = self.island.as_ref().map_or_else(Line::default, |i| self.line_on(&i.monitor));
+        let monitor = self.island.as_ref().map(|i| i.monitor.clone()).unwrap_or_default();
+        let line = self.line_on(&monitor);
         let (w, h) = self.size();
         let input = self.input_area();
         let animate = self.config.motion;
@@ -1279,6 +1350,7 @@ impl App {
             shine: self.shine(now),
             hover: self.hover.as_ref().filter(|_| !hiding),
             radius: self.config.radius,
+            scale: self.scale().share(),
             line: &line,
             grown: self.motion.grown.pos / GROWN as f32,
         };
@@ -1291,7 +1363,7 @@ impl App {
         canvas.clear();
         paint.draw(&mut canvas, &mut self.fonts);
 
-        island.present(&buffer, paint.extent(), input, (w, h), &self.compositor, &self.qh, now)?;
+        island.present(&buffer, paint.extent(), input, &self.compositor, &self.qh, now)?;
         self.dirty = false;
         self.shone = self.shine(now);
         self.typed = self.typed_out(now).min(self.told(now));
@@ -1506,10 +1578,14 @@ impl App {
             self.controls.perform(&Action::Mute(false), false);
         }
         let (to, push) = self.model.turn_volume(to, now);
+        let share = self.scale().share();
         match push {
             Push::Free => {}
-            Push::Hit => self.motion.strain(6.0 + 4.0 * self.model.wall.hits() as f32, now),
-            Push::Broke => self.motion.strain(14.0, now),
+            Push::Hit => {
+                let by = 6.0 + 4.0 * self.model.wall.hits() as f32;
+                self.motion.strain(by * share, now);
+            }
+            Push::Broke => self.motion.strain(14.0 * share, now),
         }
         if to != from {
             self.model.set_volume(to, now);
@@ -1535,16 +1611,17 @@ impl App {
 
     /// Cell size, centre and top of the box, to find what is at a position.
     fn place(&self) -> (Cell, i32, i32) {
-        (self.fonts.cell(), self.size().0 / 2, self.config.top)
+        (self.fonts.cell(), self.size().0 / 2, self.top())
     }
 
     fn pointer_moved(&mut self, at: (f64, f64), now: Instant) {
+        let wake = WAKE * f64::from(self.scale().share());
         let Some(mouse) = &mut self.mouse else {
             return;
         };
         mouse.at = at;
         self.ui.touch(now);
-        mouse.awake |= (at.0 - mouse.from.0).hypot(at.1 - mouse.from.1) >= WAKE;
+        mouse.awake |= (at.0 - mouse.from.0).hypot(at.1 - mouse.from.1) >= wake;
         let awake = mouse.awake;
         if let Some((drag, what)) = &mut self.drag {
             let to = drag.to(at.0, self.modifiers.shift);
@@ -1996,8 +2073,14 @@ impl App {
 
 /// Take input where the box will be, up to the screen edge, so that moving down
 /// from the edge never leaves the island.
-fn input_area(f: Frame, width: i32, top: i32) -> Rect {
-    Rect::new(width / 2 - f.w / 2 - 6, 0, f.w + 12, top + f.h + 6)
+fn input_area(f: Frame, width: i32, top: i32, cell: Cell) -> Rect {
+    let more = cell.px(6);
+    Rect::new(width / 2 - f.w / 2 - more, 0, f.w + 2 * more, top + f.h + more)
+}
+
+/// The scale of a monitor, and its width for the compositor.
+fn measure(info: &OutputInfo) -> (Scale, i32) {
+    (Scale::of(info), info.logical_size.map_or(0, |(w, _)| w))
 }
 
 fn interactivity(modal: bool) -> KeyboardInteractivity {
@@ -2061,12 +2144,32 @@ impl OutputHandler for App {
     }
 
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
-        let name = self.output_state.info(&output).and_then(|i| i.name).unwrap_or_default();
-        self.screens.push(Screen { output, name, edge: None });
+        let info = self.output_state.info(&output);
+        let (scale, width) = info.as_ref().map_or((Scale::ONE, 0), measure);
+        let name = info.and_then(|i| i.name).unwrap_or_default();
+        self.screens.push(Screen { output, name, scale, width, edge: None });
         self.sync_edges();
     }
 
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        let Some((scale, width)) = self.output_state.info(&output).as_ref().map(measure) else {
+            return;
+        };
+        let Some(screen) = self.screens.iter_mut().find(|s| s.output == output) else { return };
+        if (screen.scale, screen.width) == (scale, width) {
+            return;
+        }
+        (screen.scale, screen.width, screen.edge) = (scale, width, None);
+        let name = screen.name.clone();
+        // What is there has another size now.
+        self.leave_monitor(&name);
+        self.sync_edges();
+    }
 
     fn output_destroyed(
         &mut self,
@@ -2078,13 +2181,7 @@ impl OutputHandler for App {
             return;
         };
         let gone = self.screens.remove(at);
-        self.twins.retain(|t| t.island.monitor != gone.name);
-        if self.island.as_ref().is_some_and(|i| i.monitor == gone.name) {
-            self.ui.close(Instant::now());
-            self.shown = View::Hidden;
-            self.island = None;
-            self.scrims.clear();
-        }
+        self.leave_monitor(&gone.name);
     }
 }
 
@@ -2268,6 +2365,11 @@ impl PointerHandler for App {
         events: &[PointerEvent],
     ) {
         let now = Instant::now();
+        // The compositor counts in its own pixels.
+        let on = |island: &Island, (x, y): (f64, f64)| {
+            let share = f64::from(island.scale.share());
+            (x * share, y * share)
+        };
         for event in events {
             let is = |layer: &LayerSurface| *layer.wl_surface() == event.surface;
             let (x, y) = event.position;
@@ -2283,7 +2385,8 @@ impl PointerHandler for App {
                 self.ui.monitor = twin.island.monitor.clone();
                 self.ensure_island(now);
                 self.ui.island_enter();
-                self.mouse = Some(Mouse { at: (x, y), from: (x, y), awake: false });
+                let at = self.island.as_ref().map_or((x, y), |i| on(i, (x, y)));
+                self.mouse = Some(Mouse { at, from: at, awake: false });
             }
             if let Some(scrim) = self.scrims.iter().find(|s| is(&s.layer)) {
                 // The box can shrink away from the pointer when a slide turns.
@@ -2292,13 +2395,15 @@ impl PointerHandler for App {
                     PointerEventKind::Press { .. } if !near => self.ui.close(now),
                     PointerEventKind::Axis { horizontal, vertical, source, .. } if scrim.below => {
                         // Same place, in the coordinates of the island.
-                        let at = (x - ((scrim.size.0 - self.size().0) / 2) as f64, y);
+                        let Some(island) = &self.island else { continue };
+                        let left = (scrim.size.0 - island.size.0) / 2;
+                        let at = on(island, (x - f64::from(left), y));
                         self.scrolled((horizontal, vertical), source, at, now);
                     }
                     _ => {}
                 }
-            } else if self.island.as_ref().is_some_and(|i| is(&i.layer)) {
-                let at = (x, y);
+            } else if let Some(island) = self.island.as_ref().filter(|i| is(&i.layer)) {
+                let at = on(island, (x, y));
                 match event.kind {
                     PointerEventKind::Enter { .. } => {
                         self.ui.island_enter();

@@ -13,6 +13,21 @@ use super::{canvas::Canvas, icons, theme::Rgb};
 pub struct Cell {
     pub w: i32,
     pub h: i32,
+    /// How many pixels a length of 1 has on this monitor.
+    pub scale: f32,
+}
+
+impl Cell {
+    /// A length in pixels of this monitor.
+    pub fn px(&self, length: i32) -> i32 {
+        scaled(length, self.scale)
+    }
+}
+
+/// A length in pixels. Nothing gets so thin that it is gone.
+pub fn scaled(length: i32, scale: f32) -> i32 {
+    let px = (length as f32 * scale).round() as i32;
+    if length > 0 { px.max(1) } else { px }
 }
 
 struct Image {
@@ -31,10 +46,14 @@ pub struct Fonts {
     swash: SwashCache,
     family: String,
     icons: String,
+    /// Size of the text on a monitor that is not scaled.
+    base: f32,
     size: f32,
     cell: Cell,
-    /// By text, weight and size.
-    cache: HashMap<(Box<str>, bool, u32), Rc<Vec<Image>>>,
+    /// The cells of all scales so far.
+    cells: Vec<Cell>,
+    /// By text, weight, size, and height of the cell.
+    cache: HashMap<(Box<str>, bool, u32, i32), Rc<Vec<Image>>>,
 }
 
 /// Icons live in the private use areas: those of Nerd Fonts, which programs put
@@ -174,16 +193,33 @@ impl Fonts {
             swash: SwashCache::new(),
             family,
             icons: icons.to_owned(),
+            base: size,
             size,
-            cell: Cell { w: 1, h: (size * 1.5).round() as i32 },
+            cell: Cell { w: 1, h: 1, scale: 0.0 },
+            cells: Vec::new(),
             cache: HashMap::new(),
         };
-        let mut buf = fonts.shape("0", false, size);
-        let advance = buf.layout_runs().next().and_then(|r| r.glyphs.first().map(|g| g.w));
-        buf.set_redraw(false);
-        fonts.cell.w = advance.unwrap_or(size * 0.6).round().max(1.0) as i32;
+        fonts.scale_to(1.0);
         fonts.system.db_mut().load_font_data(icons::FONT.to_vec());
         fonts
+    }
+
+    /// Go on with text for a monitor of this scale.
+    pub fn scale_to(&mut self, scale: f32) {
+        if self.cell.scale == scale {
+            return;
+        }
+        let size = self.base * scale;
+        self.size = size;
+        if let Some(cell) = self.cells.iter().find(|c| c.scale == scale) {
+            self.cell = *cell;
+            return;
+        }
+        self.cell = Cell { w: 1, h: (size * 1.5).round() as i32, scale };
+        let buf = self.shape("0", false, size);
+        let advance = buf.layout_runs().next().and_then(|r| r.glyphs.first().map(|g| g.w));
+        self.cell.w = advance.unwrap_or(size * 0.6).round().max(1.0) as i32;
+        self.cells.push(self.cell);
     }
 
     pub fn cell(&self) -> Cell {
@@ -227,7 +263,7 @@ impl Fonts {
     }
 
     fn glyph(&mut self, g: &str, bold: bool, size: f32) -> Rc<Vec<Image>> {
-        let key = (Box::from(g), bold, size.to_bits());
+        let key = (Box::from(g), bold, size.to_bits(), self.cell.h);
         if let Some(hit) = self.cache.get(&key) {
             return hit.clone();
         }

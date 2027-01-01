@@ -13,6 +13,7 @@ mod motion;
 mod notes;
 mod preview;
 mod render;
+mod scale;
 mod settings;
 mod setup;
 mod shell;
@@ -72,7 +73,7 @@ Without a command, isle runs the island. Commands talk to the running one:
   lock [--now]
            lock the screen, and return when nothing can be seen any more. With
            --now it does not move, as right before the computer sleeps
-  render VIEW [--out PATH] [--at MS] [--radius PX]
+  render VIEW [--out PATH] [--at MS] [--radius PX] [--scale N]
            draw a view with sample data to a PNG file, or all of them
 ";
 
@@ -93,19 +94,21 @@ fn run(args: &[&str]) -> Result<()> {
         ["render", name, rest @ ..] => {
             let mut out = PathBuf::from(format!("{name}.png"));
             let mut at = None;
+            let mut scale = 1.0;
             let (mut config, _) = Config::load();
             for pair in rest.chunks(2) {
                 match pair {
                     ["--out", path] => out = path.into(),
                     ["--radius", px] => config.radius = px.parse()?,
+                    ["--scale", times] => scale = times.parse::<f32>()?.clamp(0.25, 10.0),
                     ["--border", name] => {
                         config.border = Some(Border::parse(name).context("unknown border")?);
                     }
                     ["--at", ms] => at = Some(Duration::from_millis(ms.parse()?)),
-                    _ => bail!("usage: isle render <view|all> [--out PATH] [--at MS]"),
+                    _ => bail!("usage: isle render <view|all> [--out PATH] [--at MS] [--scale N]"),
                 }
             }
-            preview::run(name, &out, at, &config)
+            preview::run(name, &out, at, scale, &config)
         }
         [] => keeper::keep(),
         [keeper::ISLAND] => keeper::island(false),

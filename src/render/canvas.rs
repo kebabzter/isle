@@ -1,4 +1,4 @@
-use super::theme::Rgb;
+use super::{text::scaled, theme::Rgb};
 
 /// Integer pixel rectangle.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -108,7 +108,7 @@ impl Rounded {
     }
 }
 
-/// How far the shadow of a box reaches.
+/// How far the shadow of a box reaches on a monitor that is not scaled.
 pub const SHADOW: i32 = 36;
 
 /// One of the shadows that make up the one of a box.
@@ -233,9 +233,9 @@ impl<'a> Canvas<'a> {
 
     /// Darken what is around a box, as if it floated above it. At a `strength`
     /// below 1 it is fainter.
-    pub fn shadow(&mut self, shape: &Rounded, strength: f32) {
+    pub fn shadow(&mut self, shape: &Rounded, strength: f32, scale: f32) {
         let r = shape.rect;
-        let area = r.inset(-SHADOW).intersect(&self.clip);
+        let area = r.inset(-scaled(SHADOW, scale)).intersect(&self.clip);
         let (half_w, half_h) = (r.w as f32 / 2.0, r.h as f32 / 2.0);
         let (cx, cy) = (r.x as f32 + half_w, r.y as f32 + half_h);
         let radius = shape.bottom / REACH;
@@ -254,11 +254,11 @@ impl<'a> Canvas<'a> {
                 }
                 let (dx, dy) = ((x as f32 - 0.5 - cx).abs(), y as f32 + 0.5 - cy);
                 let light = SHADOWS.iter().fold(1.0, |light, s| {
-                    let qx = dx - half_w - s.spread + radius;
-                    let qy = (dy - s.drop).abs() - half_h - s.spread + radius;
+                    let qx = dx - half_w - s.spread * scale + radius;
+                    let qy = (dy - s.drop * scale).abs() - half_h - s.spread * scale + radius;
                     // How far outside of this shadow, or inside if negative.
                     let away = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
-                    light * (1.0 - s.dark * strength * blurred(away / s.blur))
+                    light * (1.0 - s.dark * strength * blurred(away / (s.blur * scale)))
                 });
                 *px += ((255 - *px) as f32 * (1.0 - light)).round() as u8;
             }

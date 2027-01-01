@@ -7,11 +7,11 @@ use serde::Deserialize;
 
 use super::{
     Canvas, Fonts, Rect, Rgb, Rounded, Theme, canvas,
-    text::{Cell, cells, grid},
+    text::{Cell, cells, grid, scaled},
 };
 use crate::{
     gesture::Target,
-    line::{self, Line},
+    line::Line,
     state::{Action, PanelItem},
 };
 
@@ -112,6 +112,11 @@ impl Border {
             Border::None => 0,
         }
     }
+}
+
+/// Distance from the side of the box to the text area.
+fn side(cell: Cell) -> i32 {
+    cell.px(MARGIN) + cell.px(LINE) + cell.px(PAD_X)
 }
 
 /// Pixels from one gauge block to the next. Rounded down, so that a gauge never
@@ -343,34 +348,36 @@ impl Scene {
     /// Distance from the top of the box to its line.
     fn inset(&self, cell: Cell) -> i32 {
         match self.border {
-            Border::Frame if self.titled() => cell.h / 2 - 3,
-            border => border.margin(),
+            Border::Frame if self.titled() => cell.h / 2 - cell.px(3),
+            border => cell.px(border.margin()),
         }
     }
 
     /// Distance from the top of the box to the text area.
     fn content_top(&self, cell: Cell) -> i32 {
         match (self.border, self.titled()) {
-            (_, false) => MARGIN + LINE + self.pad_y,
-            (Border::Frame, _) => self.inset(cell) + LINE + self.pad_y + TITLE_GAP,
+            (_, false) => cell.px(MARGIN) + cell.px(LINE) + cell.px(self.pad_y),
+            (Border::Frame, _) => {
+                self.inset(cell) + cell.px(LINE) + cell.px(self.pad_y) + cell.px(TITLE_GAP)
+            }
             // Without a line to sit on, the title gets a row of its own.
-            _ => HEADING + cell.h + self.pad_y - 5,
+            _ => cell.px(HEADING) + cell.h + cell.px(self.pad_y) - cell.px(5),
         }
     }
 
     /// Distance from the text area to the bottom of the box.
-    fn content_bottom(&self) -> i32 {
+    fn content_bottom(&self, cell: Cell) -> i32 {
         // Dots on the line need no room, others do.
         let dots = if self.border != Border::Frame && self.dots.is_some() { 4 } else { 0 };
-        self.pad_y + LINE + MARGIN + dots
+        cell.px(self.pad_y) + cell.px(LINE) + cell.px(MARGIN) + cell.px(dots)
     }
 
     /// Size and frame position this scene settles at.
     pub fn frame_target(&self, cell: Cell) -> Frame {
         let rows = (self.rows * cell.h as f32).round() as i32;
         Frame {
-            w: self.cols as i32 * cell.w + 2 * (PAD_X + LINE + MARGIN),
-            h: self.content_top(cell) + rows + self.content_bottom(),
+            w: self.cols as i32 * cell.w + 2 * side(cell),
+            h: self.content_top(cell) + rows + self.content_bottom(cell),
             inset: self.inset(cell),
         }
     }
@@ -378,7 +385,7 @@ impl Scene {
     /// Top left corner of the text area for a box centred on `centre`.
     fn origin(&self, cell: Cell, centre: i32, top: i32) -> (i32, i32) {
         let target = self.frame_target(cell);
-        (centre - target.w / 2 + MARGIN + LINE + PAD_X, top + self.content_top(cell))
+        (centre - target.w / 2 + side(cell), top + self.content_top(cell))
     }
 
     /// The hit areas at a pixel position in a settled box, topmost first.
@@ -455,8 +462,10 @@ pub struct Paint<'a> {
     pub gauges: &'a [f32],
     /// The clickable area below the pointer.
     pub hover: Option<&'a Hit>,
-    /// Corner radius of the frame line. Zero is square.
+    /// Corner radius of the frame line, before it is scaled. Zero is square.
     pub radius: f32,
+    /// How many pixels a length of 1 has on this monitor.
+    pub scale: f32,
     /// The line at the edge of the screen that the box grows out of, and how far
     /// it got, from 0 to 1.
     pub line: &'a Line,
@@ -564,27 +573,33 @@ impl Paint<'_> {
     /// All that it draws on, with the shadow.
     pub fn extent(&self) -> Rect {
         let bare = self.scene.border != Border::None && self.scene.style == Style::Island;
-        self.rect().inset(if bare { 0 } else { -canvas::SHADOW })
+        self.rect().inset(if bare { 0 } else { -self.px(canvas::SHADOW) })
     }
 
     /// Corner radius of the box. Parallel to the frame inside, or just as square.
     fn corner(&self) -> f32 {
-        if self.radius > 0.0 { self.radius + MARGIN as f32 } else { 0.0 }
+        if self.radius > 0.0 { (self.radius + MARGIN as f32) * self.scale } else { 0.0 }
+    }
+
+    /// A length in pixels of this monitor.
+    fn px(&self, length: i32) -> i32 {
+        scaled(length, self.scale)
     }
 
     /// Length of the curves between the edge of the screen and a notch.
     fn ears(&self) -> i32 {
-        let size = (self.corner() * canvas::REACH / 2.0).min(canvas::SHADOW as f32);
+        let size = (self.corner() * canvas::REACH / 2.0).min(self.px(canvas::SHADOW) as f32);
         if self.scene.style == Style::Notch { (size * self.grown).round() as i32 } else { 0 }
     }
 
     /// The outline of the box. The line has square corners at the top.
     fn shape(&self, outer: Rect) -> Rounded {
         let radius = self.corner();
-        let bottom = line::CORNER + (radius - line::CORNER) * self.grown;
+        let corner = self.line.corner();
+        let bottom = corner + (radius - corner) * self.grown;
         if self.scene.style == Style::Notch {
             // It goes on above the screen, and so do its line and its shadow.
-            let more = 2 * canvas::SHADOW;
+            let more = 2 * self.px(canvas::SHADOW);
             let room = (outer.h - self.ears()).max(0) as f32 / canvas::REACH;
             let outer = Rect { y: outer.y - more, h: outer.h + more, ..outer };
             return Rounded::uneven(outer, 0.0, bottom.min(room));
@@ -618,7 +633,10 @@ impl Paint<'_> {
             let to = match self.line.is_shown(at) {
                 true => Rect::new(x, oy + inset, w, h),
                 // There is no chip, so it ends up below the name.
-                false => Rect::new(x + cell.w, oy + inset + h - 2, w - 2 * cell.w, 2),
+                false => {
+                    let thick = cell.px(2);
+                    Rect::new(x + cell.w, oy + inset + h - thick, w - 2 * cell.w, thick)
+                }
             };
             let (left, top) = (go(r.x, to.x), go(r.y, to.y));
             let (right, bottom) = (go(r.x + r.w, to.x + to.w), go(r.y + r.h, to.y + to.h));
@@ -683,12 +701,12 @@ impl Paint<'_> {
             let size = go(small, fonts.size()).round();
             let (_, oy) = self.scene.origin(cell, self.centre, self.top);
             let to = oy as f32 + row * cell.h as f32 + fonts.middle(fonts.size());
-            let middle = go(self.top as f32 + line::MIDDLE, to);
+            let middle = go(self.top as f32 + line.middle(), to);
             fonts.time(canvas, &line.time, size, at, middle, from.mix(*color, self.grown));
         } else if self.grown < 0.5 {
             let color = from.mix(self.theme.base, part(self.grown, 0.1, 0.5));
             let wider = (self.frame.w - line.rect(0).w) / 2;
-            let middle = self.top as f32 + line::MIDDLE + self.grown * cell.h as f32 / 2.0;
+            let middle = self.top as f32 + line.middle() + self.grown * cell.h as f32 / 2.0;
             let at = |i| line.time_at(self.centre, i) + wider;
             fonts.time(canvas, &line.time, small, at, middle, color);
         }
@@ -723,7 +741,8 @@ impl Paint<'_> {
         canvas.set_clip(outer);
         canvas.fill(outer, t.base);
 
-        let margin = self.scene.border.margin();
+        let u = |length: i32| cell.px(length);
+        let margin = u(self.scene.border.margin());
         let line = Rect::new(
             outer.x + margin,
             outer.y + self.frame.inset,
@@ -732,6 +751,7 @@ impl Paint<'_> {
         );
 
         let width = if self.scene.frame.is_some() { LINE } else { self.scene.border.width() };
+        let width = u(width);
         let inside = line.inset(width).intersect(&outer);
         // Nothing may slide below the time on the way.
         let until = self.clock(cell).map_or(inside.x + inside.w, |(_, at)| at(0) - cell.w / 2);
@@ -787,7 +807,7 @@ impl Paint<'_> {
                 Op::Text { col, row, text, color, bold, bg, shine } => {
                     // Text that brings no space of its own gets some.
                     let spaced = text.starts_with(' ') && text.ends_with(' ');
-                    let tight = if spaced { 0 } else { 4 };
+                    let tight = if spaced { 0 } else { u(4) };
                     if let Some(bg) = bg.filter(|_| self.sweep(*col, *row) == Sweep::Done) {
                         let wide = cells(text) as i32 * cell.w + 2 * tight;
                         let (y, h) = (py(*row) + chip_inset(cell), cell.h - 2 * chip_inset(cell));
@@ -801,7 +821,8 @@ impl Paint<'_> {
                             Sweep::Pending => {}
                             Sweep::Head => {
                                 if g != " " {
-                                    canvas.fill(Rect::new(x, y + 3, wide, cell.h - 6), t.faint);
+                                    let r = Rect::new(x, y + u(3), wide, cell.h - 2 * u(3));
+                                    canvas.fill(r, t.faint);
                                 }
                             }
                             Sweep::Done => {
@@ -821,7 +842,7 @@ impl Paint<'_> {
                     let (full, over) = lit_blocks(value, *blocks, *place);
                     let hot = if *color == t.dim { t.dim } else { t.clay };
                     let pitch = pitch(cell);
-                    let block = pitch - 2;
+                    let block = pitch - u(2);
                     let more = if let Over::Beyond(more) = place { *more } else { 0 };
                     for i in 0..(*blocks + more) as i32 {
                         if self.sweep(col + i as f32 * BLOCK, *row) == Sweep::Pending {
@@ -833,7 +854,8 @@ impl Paint<'_> {
                             ((end - i as f32).clamp(0.0, 1.0) * block as f32).round() as i32
                         };
                         let (lit, more) = (upto(full), upto(full + over));
-                        let r = Rect::new(px(*col) + i * pitch, py(*row) + 5, block, cell.h - 10);
+                        let (y, h) = (py(*row) + u(5), cell.h - 2 * u(5));
+                        let r = Rect::new(px(*col) + i * pitch, y, block, h);
                         canvas.fill(r, t.faint);
                         canvas.fill(Rect { w: more, ..r }, hot);
                         canvas.fill(Rect { w: lit, ..r }, *color);
@@ -841,14 +863,15 @@ impl Paint<'_> {
                 }
                 Op::Track { col, row, cells, value, color, handle } => {
                     let w = *cells as i32 * cell.w;
-                    let y = py(*row) + cell.h / 2 - 1;
+                    let y = py(*row) + cell.h / 2 - u(1);
                     let lit = (value.clamp(0.0, 1.0) * w as f32).round() as i32;
                     let shown = (self.reveal * w as f32) as i32;
                     let lit = lit.min(shown);
-                    canvas.fill(Rect::new(px(*col), y, shown, 2), t.faint);
-                    canvas.fill(Rect::new(px(*col), y, lit, 2), *color);
+                    canvas.fill(Rect::new(px(*col), y, shown, u(2)), t.faint);
+                    canvas.fill(Rect::new(px(*col), y, lit, u(2)), *color);
                     if *handle {
-                        canvas.fill(Rect::new(px(*col) + lit - 1, y - 4, 3, 10), *color);
+                        let x = px(*col) + lit - u(1);
+                        canvas.fill(Rect::new(x, y - u(4), u(3), u(2) + 2 * u(4)), *color);
                     }
                 }
                 Op::Bars { col, row, levels, color } => {
@@ -862,7 +885,7 @@ impl Paint<'_> {
                         let on = (level.clamp(0.0, 1.0) * steps as f32).ceil().max(1.0) as i32;
                         for s in 0..on {
                             let y = bottom - (s + 1) * step;
-                            canvas.fill(Rect::new(x, y, pitch - 1, step - 1), *color);
+                            canvas.fill(Rect::new(x, y, pitch - u(1), step - u(1)), *color);
                         }
                     }
                 }
@@ -871,7 +894,7 @@ impl Paint<'_> {
                     let dots: i32 =
                         text.chars().map(|c| if c == ':' { 2 } else { MATRIX.0 + 1 }).sum();
                     let pitch = (*span as i32 * cell.w / dots.max(1)).max(2);
-                    let size = pitch - 1;
+                    let size = pitch - u(1);
                     let mask = dot(size);
                     let (mut x, y) = (px(*col), py(*row));
                     for c in text.chars() {
@@ -893,21 +916,21 @@ impl Paint<'_> {
                     }
                 }
                 Op::Rule { col, row, cells } => {
-                    let y = py(*row) - 1;
+                    let y = py(*row) - u(1);
                     let (x, w) = match cells {
                         Some(n) => (px(*col), *n as i32 * cell.w),
                         None => (line.x, line.w),
                     };
-                    canvas.fill(Rect::new(x, y, w, 1), t.faint);
+                    canvas.fill(Rect::new(x, y, w, u(1)), t.faint);
                 }
                 Op::Cursor { col, row } => {
                     if self.cursor_on {
-                        let r = Rect::new(px(*col), py(*row) + 2, cell.w, cell.h - 4);
+                        let r = Rect::new(px(*col), py(*row) + u(2), cell.w, cell.h - 2 * u(2));
                         canvas.fill(r, t.bright);
                     }
                 }
                 Op::Dot { col, row, color } => {
-                    let r = Rect::new(px(*col) - 2, py(*row) + cell.h - 3, 4, 2);
+                    let r = Rect::new(px(*col) - u(2), py(*row) + cell.h - u(3), 2 * u(2), u(2));
                     canvas.fill(r, *color);
                 }
                 Op::Outline { col, row, cells, color } => {
@@ -916,18 +939,21 @@ impl Paint<'_> {
                     let (w, h) = (*cells as i32 * cell.w, cell.h - 2 * inset);
                     let whole = Rect::new(x, y, w, h);
                     let Rect { x, y, w, h } = part.filter(|s| s.chip).map_or(whole, |s| s.rect);
-                    canvas.fill(Rect::new(x, y, w, 1), *color);
-                    canvas.fill(Rect::new(x, y + h - 1, w, 1), *color);
-                    canvas.fill(Rect::new(x, y, 1, h), *color);
-                    canvas.fill(Rect::new(x + w - 1, y, 1, h), *color);
+                    let thin = u(1);
+                    canvas.fill(Rect::new(x, y, w, thin), *color);
+                    canvas.fill(Rect::new(x, y + h - thin, w, thin), *color);
+                    canvas.fill(Rect::new(x, y, thin, h), *color);
+                    canvas.fill(Rect::new(x + w - thin, y, thin, h), *color);
                 }
                 Op::Mark { col, row } => {
-                    canvas.fill(Rect::new(px(*col) - 9, py(*row) + 3, 3, cell.h - 6), t.bright);
+                    let (x, y) = (px(*col) - u(9), py(*row) + u(3));
+                    canvas.fill(Rect::new(x, y, u(3), cell.h - 2 * u(3)), t.bright);
                 }
                 Op::Select { col, row, cells } => {
-                    let r = Rect::new(px(*col) - 8, py(*row), *cells as i32 * cell.w + 16, cell.h);
+                    let wide = *cells as i32 * cell.w + 2 * u(8);
+                    let r = Rect::new(px(*col) - u(8), py(*row), wide, cell.h);
                     canvas.fill(r, t.faint);
-                    canvas.fill(Rect::new(r.x, r.y, 3, r.h), t.bright);
+                    canvas.fill(Rect::new(r.x, r.y, u(3), r.h), t.bright);
                 }
             }
         }
@@ -952,10 +978,11 @@ impl Paint<'_> {
         canvas.set_clip(outer);
         let shape = self.shape(outer);
         if self.scene.border == Border::Frame && line.h > 0 {
-            canvas.rounded_frame(&Rounded::new(line, self.radius), LINE, color, t.base);
+            let shape = Rounded::new(line, self.radius * self.scale);
+            canvas.rounded_frame(&shape, cell.px(LINE), color, t.base);
         }
         self.labels(canvas, fonts, outer, line);
-        self.dots(canvas, cell.w, line);
+        self.dots(canvas, cell, line);
         if self.grown < 1.0 {
             canvas.set_clip(outer);
             let share = 1.0 - part(self.grown, 0.35, 0.85);
@@ -971,27 +998,29 @@ impl Paint<'_> {
             (Border::Hairline, _) => (1, early(t.dim.mix(t.base, 0.35))),
             (Border::None, _) => (0, color),
         };
+        let wide = cell.px(wide);
         if wide > 0 {
             canvas.rounded_frame(&shape, wide, color, color);
         }
         canvas.cut(&shape);
-        canvas.set_clip(outer.inset(-canvas::SHADOW));
+        canvas.set_clip(outer.inset(-cell.px(canvas::SHADOW)));
         canvas.ears(outer, self.ears(), wide, color, t.base);
         if self.scene.border == Border::None {
-            canvas.shadow(&shape, self.grown);
+            canvas.shadow(&shape, self.grown, self.scale);
         }
     }
 
     /// Page dots, two cells apart. `Scene::page_dots` places their hits.
-    fn dots(&self, canvas: &mut Canvas, cell_w: i32, line: Rect) {
+    fn dots(&self, canvas: &mut Canvas, cell: Cell, line: Rect) {
         let Some((lit, count)) = self.scene.dots else { return };
-        let pitch = 2 * cell_w;
-        let x = self.centre - count as i32 * cell_w;
+        let u = |length: i32| cell.px(length);
+        let pitch = 2 * cell.w;
+        let x = self.centre - count as i32 * cell.w;
         let on_line = self.scene.border == Border::Frame;
         let bottom = line.y + line.h;
-        let y = if on_line { bottom - LINE / 2 - 2 } else { bottom - 11 };
+        let y = if on_line { bottom - u(LINE) / 2 - u(2) } else { bottom - u(11) };
         if on_line {
-            let gap = Rect::new(x - cell_w, y, count as i32 * pitch + 2 * cell_w, 4);
+            let gap = Rect::new(x - cell.w, y, count as i32 * pitch + 2 * cell.w, u(4));
             canvas.fill(gap, self.theme.base);
         }
         // The hits of the dots are the last ones, in order.
@@ -1003,7 +1032,8 @@ impl Paint<'_> {
                 (_, true) => (8, self.theme.text),
                 _ => (4, self.theme.dim),
             };
-            canvas.fill(Rect::new(x + i as i32 * pitch + (pitch - w) / 2, y, w, 4), color);
+            let (w, h) = (u(w), u(4));
+            canvas.fill(Rect::new(x + i as i32 * pitch + (pitch - w) / 2, y, w, h), color);
         }
     }
 
@@ -1012,18 +1042,19 @@ impl Paint<'_> {
         let t = self.theme;
         let cell = fonts.cell();
         let on_line = self.scene.border == Border::Frame;
-        let y = if on_line { line.y + LINE / 2 - cell.h / 2 } else { line.y + HEADING };
+        let thick = cell.px(LINE);
+        let y = if on_line { line.y + thick / 2 - cell.h / 2 } else { line.y + cell.px(HEADING) };
         // Square corners leave room to line labels up with the content. Round
         // ones push them one cell in.
-        let grid_start = LINE + PAD_X;
+        let grid_start = thick + cell.px(PAD_X);
         // It opens the full tool, and says so by lighting up.
         let hovered = self.hover.is_some_and(|h| h.click == Some(Action::OpenTool) && h.row < 0.0);
         let lead = if !on_line {
-            grid_start + MARGIN - cell.w
+            grid_start + cell.px(MARGIN) - cell.w
         } else if self.radius < 6.0 {
             grid_start - cell.w
         } else {
-            grid_start.max(self.radius as i32)
+            grid_start.max((self.radius * self.scale) as i32)
         };
         // In a small box with large corners, the title goes in the middle rather
         // than missing.
@@ -1036,7 +1067,7 @@ impl Paint<'_> {
                 return;
             }
             if on_line {
-                canvas.fill(Rect::new(x, line.y, w, LINE), t.base);
+                canvas.fill(Rect::new(x, line.y, w, thick), t.base);
             }
             for (at, g) in grid(text) {
                 fonts.draw(canvas, x + (at as i32 + 1) * cell.w, y, g, true, color);
@@ -1073,7 +1104,7 @@ impl Paint<'_> {
         }
         let start = end - (total as i32 + 2) * cell.w;
         if on_line {
-            canvas.fill(Rect::new(start, line.y, (total as i32 + 2) * cell.w, LINE), t.base);
+            canvas.fill(Rect::new(start, line.y, (total as i32 + 2) * cell.w, thick), t.base);
         }
         let shown = (total as f32 * self.hinted).ceil() as usize;
         let mut at = 0;

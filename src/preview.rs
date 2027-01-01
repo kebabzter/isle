@@ -173,6 +173,12 @@ const SHORTCUTS: [(&str, u32, &str); 21] = [
 const W: i32 = 940;
 const H: i32 = 420;
 
+/// Size of a picture on a monitor of the scale that the fonts are for.
+fn picture(fonts: &Fonts) -> (i32, i32) {
+    let cell = fonts.cell();
+    (cell.px(W), cell.px(H))
+}
+
 /// Made-up notifications, the newest last.
 fn notes(now: i64) -> Vec<Note> {
     let note = |id, ago: i64, app: &str, title: &str, body: &str, actions: &[&str]| Note {
@@ -831,7 +837,9 @@ fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) 
     scene.border = config.border();
     scene.style = config.style;
     let mut frame = scene.frame_target(fonts.cell());
-    let mut top = config.top as f32;
+    let scale = fonts.cell().scale;
+    let below = fonts.cell().px(config.top);
+    let mut top = below as f32;
     let (mut reveal, mut grown) = (1.0, 1.0);
     let line = Line::new(&model.hypr, &ui.monitor).at(model.now, fonts);
     if let Some(at) = at {
@@ -842,7 +850,7 @@ fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) 
             s.step(at.as_secs_f32() * crate::motion::PACE);
             s.px()
         };
-        top = run(0, config.top) as f32;
+        top = run(0, below) as f32;
         grown = run(0, crate::motion::GROWN) as f32 / crate::motion::GROWN as f32;
         frame.w = run(start.w, frame.w);
         frame.h = run(start.h, frame.h);
@@ -851,13 +859,14 @@ fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) 
         }
     }
 
-    let mut data = vec![0; (W * H * 4) as usize];
-    let mut canvas = Canvas::new(&mut data, W, H);
+    let (w, h) = picture(fonts);
+    let mut data = vec![0; (w * h * 4) as usize];
+    let mut canvas = Canvas::new(&mut data, w, h);
     let paint = Paint {
         scene: &scene,
         theme: &config.colors,
         frame,
-        centre: W / 2,
+        centre: w / 2,
         top: top as i32,
         reveal,
         shift: 0,
@@ -867,18 +876,19 @@ fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) 
         shine: Some(0.45),
         hover: None,
         radius: config.radius,
+        scale,
         line: &line,
         grown,
     };
     paint.draw(&mut canvas, fonts);
-    on_window(&mut data);
+    on_window(&mut data, (w, h));
     Ok(data)
 }
 
 /// Put a picture on a stand-in for a window below, to judge contrast against.
-fn on_window(data: &mut [u8]) {
+fn on_window(data: &mut [u8], (w, h): (i32, i32)) {
     for (i, px) in data.chunks_exact_mut(4).enumerate() {
-        let v = 0x30 + (i as i32 / W * 0x18 / H) as u32;
+        let v = 0x30 + (i as i32 / w * 0x18 / h) as u32;
         let rest = 255 - px[3] as u32;
         for (c, below) in px.iter_mut().zip([v + 12, v + 6, v, 255]) {
             *c = (*c as u32 + below * rest / 255) as u8;
@@ -886,24 +896,32 @@ fn on_window(data: &mut [u8]) {
     }
 }
 
-fn save(path: &Path, bgra: &[u8]) -> Result<()> {
+fn save(path: &Path, bgra: &[u8], (w, h): (i32, i32)) -> Result<()> {
     let rgb: Vec<u8> = bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
     let file = File::create(path).with_context(|| format!("cannot write {}", path.display()))?;
-    let mut png = png::Encoder::new(BufWriter::new(file), W as u32, H as u32);
+    let mut png = png::Encoder::new(BufWriter::new(file), w as u32, h as u32);
     png.set_color(png::ColorType::Rgb);
     png.write_header()?.write_image_data(&rgb)?;
     Ok(())
 }
 
-pub fn run(name: &str, out: &Path, at: Option<Duration>, config: &Config) -> Result<()> {
+pub fn run(
+    name: &str,
+    out: &Path,
+    at: Option<Duration>,
+    scale: f32,
+    config: &Config,
+) -> Result<()> {
     let mut fonts = Fonts::new(&config.font, &config.icon_font, config.font_size);
+    fonts.scale_to(scale);
+    let size = picture(&fonts);
     if name != "all" {
-        return save(out, &render(name, at, config, &mut fonts)?);
+        return save(out, &render(name, at, config, &mut fonts)?, size);
     }
     std::fs::create_dir_all(out)?;
     let start = Instant::now();
     for name in SAMPLES {
-        save(&out.join(format!("{name}.png")), &render(name, at, config, &mut fonts)?)?;
+        save(&out.join(format!("{name}.png")), &render(name, at, config, &mut fonts)?, size)?;
     }
     println!("{} views in {:?}", SAMPLES.len(), start.elapsed());
     Ok(())
@@ -919,16 +937,20 @@ mod tests {
     fn every_view_starts_as_the_line() {
         let config = Config::default();
         let mut fonts = Fonts::new(&config.font, &config.icon_font, config.font_size);
-        for name in SAMPLES {
+        let scales = [1.0, 1.25, 1.5, 2.0].into_iter().cycle();
+        let all = SAMPLES.iter().zip(scales).chain(SAMPLES.iter().map(|name| (name, 1.0)));
+        for (name, scale) in all {
+            fonts.scale_to(scale);
+            let (w, h) = picture(&fonts);
             let (model, ui) = sample(name).unwrap();
             let line = Line::new(&model.hypr, &ui.monitor).at(model.now, &fonts);
-            let mut expected = vec![0; (W * H * 4) as usize];
-            line.draw(&mut Canvas::new(&mut expected, W, H), &mut fonts, W, &config.colors);
-            on_window(&mut expected);
+            let mut expected = vec![0; (w * h * 4) as usize];
+            line.draw(&mut Canvas::new(&mut expected, w, h), &mut fonts, w, &config.colors);
+            on_window(&mut expected, (w, h));
             let start = render(name, Some(Duration::ZERO), &config, &mut fonts).unwrap();
             let wrong = start.iter().zip(&expected).position(|(a, b)| a != b);
-            let wrong = wrong.map(|at| (at as i32 / 4 % W, at as i32 / 4 / W));
-            assert_eq!(wrong, None, "{name} does not start as the line there");
+            let wrong = wrong.map(|at| (at as i32 / 4 % w, at as i32 / 4 / w));
+            assert_eq!(wrong, None, "{name} does not start as the line there at {scale}");
         }
     }
 
@@ -939,6 +961,7 @@ mod tests {
             let config = Config { radius, ..Config::default() };
             let mut fonts = Fonts::new(&config.font, &config.icon_font, config.font_size);
             for (at, name) in SAMPLES.iter().enumerate() {
+                fonts.scale_to([1.0, 1.5, 0.5, 2.0][at % 4]);
                 let at = Duration::from_millis(at as u64 * 7 % 180);
                 render(name, Some(at), &config, &mut fonts).unwrap();
             }
@@ -949,16 +972,19 @@ mod tests {
     #[test]
     fn every_sample_fits_its_box() {
         let config = Config::default();
-        let cell = Fonts::new(&config.font, &config.icon_font, config.font_size).cell();
-        for name in SAMPLES {
+        let mut fonts = Fonts::new(&config.font, &config.icon_font, config.font_size);
+        for (at, name) in SAMPLES.iter().enumerate() {
+            fonts.scale_to([1.0, 1.25, 1.6, 2.0][at % 4]);
+            let cell = fonts.cell();
+            let top = cell.px(config.top);
             let (model, ui) = sample(name).unwrap();
             let mut s = views::scene(&ui, &model, &config.colors);
             s.border = config.border();
             s.style = config.style;
             assert!(s.cols > 0 && s.rows > 0.0, "{name} is empty");
             assert!(s.cols <= 96, "{name} is {} cells wide", s.cols);
-            let (frame, (_, high)) = (s.frame_target(cell), crate::shell::size(cell, config.top));
-            assert!(config.top + frame.h <= high, "{name} is {} pixels high", frame.h);
+            let (frame, (_, high)) = (s.frame_target(cell), crate::shell::size(cell, top));
+            assert!(top + frame.h <= high, "{name} is {} pixels high", frame.h);
             for op in &s.ops {
                 if let crate::render::scene::Op::Text { col, row, text, .. } = op {
                     let end = col + crate::render::cells(text.trim_end()) as f32;
