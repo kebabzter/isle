@@ -95,39 +95,102 @@ fn number(device: &Path, file: &str) -> Option<f64> {
     text(device, file)?.parse().ok()
 }
 
+/// What one battery says.
+struct Cell {
+    status: String,
+    percent: f64,
+    now: Option<f64>,
+    full: Option<f64>,
+    rate: Option<f64>,
+    /// What makes a charge an energy, if it is not one already.
+    volts: Option<f64>,
+    is_charge: bool,
+}
+
+impl Cell {
+    fn read(device: &Path) -> Option<Cell> {
+        // Charge and current, or energy and power, depending on the battery.
+        let is_charge = number(device, "charge_now").is_some();
+        let pick = |charge, energy| number(device, if is_charge { charge } else { energy });
+        Some(Cell {
+            status: text(device, "status").unwrap_or_default(),
+            percent: number(device, "capacity")?,
+            now: pick("charge_now", "energy_now"),
+            full: pick("charge_full", "energy_full"),
+            rate: pick("current_now", "power_now").map(f64::abs),
+            volts: number(device, "voltage_now").filter(|v| *v > 0.0).map(|micro| micro / 1e6),
+            is_charge,
+        })
+    }
+
+    /// In the units of those that tell their energy.
+    fn into_energy(mut self) -> Cell {
+        if self.is_charge {
+            for value in [&mut self.now, &mut self.full, &mut self.rate] {
+                *value = value.zip(self.volts).map(|(value, volts)| value * volts);
+            }
+        }
+        self
+    }
+}
+
+/// All batteries of the computer as if they were one.
 fn read_battery(dir: &Path) -> Option<Battery> {
     let devices = devices(dir);
-    let battery = devices.iter().find(|d| {
-        // Mice and headsets are batteries too, with a scope of `Device`.
-        text(d, "type").as_deref() == Some("Battery")
-            && text(d, "scope").as_deref() != Some("Device")
-            && text(d, "present").as_deref() != Some("0")
-    })?;
-    let status = text(battery, "status").unwrap_or_default();
+    let mut cells: Vec<Cell> = devices
+        .iter()
+        .filter(|d| {
+            // Mice and headsets are batteries too, with a scope of `Device`.
+            text(d, "type").as_deref() == Some("Battery")
+                && text(d, "scope").as_deref() != Some("Device")
+                && text(d, "present").as_deref() != Some("0")
+        })
+        .filter_map(|d| Cell::read(d))
+        .collect();
+    if cells.is_empty() {
+        return None;
+    }
+    if cells.iter().any(|c| c.is_charge) && !cells.iter().all(|c| c.is_charge) {
+        cells = cells.into_iter().map(Cell::into_energy).collect();
+    }
     let online = devices
         .iter()
         .filter(|d| text(d, "type").is_some_and(|t| t != "Battery"))
         .any(|d| text(d, "online").as_deref() == Some("1"));
-    let charging = status == "Charging";
-
-    // Charge and current, or energy and power, depending on the battery.
-    let pick = |charge: &str, energy: &str| number(battery, charge).or(number(battery, energy));
-    let now = pick("charge_now", "energy_now");
-    let full = pick("charge_full", "energy_full");
-    let rate = pick("current_now", "power_now").map(f64::abs).filter(|r| *r > 0.0);
-    let left = if charging { full.zip(now).map(|(f, n)| f - n) } else { now };
-    let minutes = left
-        .zip(rate)
-        .filter(|_| charging || status == "Discharging")
-        .map(|(left, rate)| (left / rate * 60.0).max(0.0) as u32)
-        // Right after a change the reported rate is close to zero.
-        .filter(|m| *m < 48 * 60);
+    let charging = cells.iter().any(|c| c.status == "Charging");
     Some(Battery {
-        percent: number(battery, "capacity")?.clamp(0.0, 100.0) as u8,
+        percent: percent(&cells).clamp(0.0, 100.0) as u8,
         plugged: online || charging,
         charging,
-        minutes,
+        minutes: minutes(&cells, charging),
     })
+}
+
+/// A large battery counts more than a small one. If the sizes are not known, all
+/// count the same.
+fn percent(cells: &[Cell]) -> f64 {
+    let sizes: Option<Vec<f64>> = cells.iter().map(|c| c.full).collect();
+    let sizes = sizes.filter(|all| all.iter().sum::<f64>() > 0.0);
+    let sizes = sizes.unwrap_or_else(|| vec![1.0; cells.len()]);
+    let charge: f64 = cells.iter().zip(&sizes).map(|(c, size)| c.percent * size).sum();
+    (charge / sizes.iter().sum::<f64>()).round()
+}
+
+/// Minutes until all of them are empty or full. Some laptops use one after the
+/// other, so those that rest count as well.
+fn minutes(cells: &[Cell], charging: bool) -> Option<u32> {
+    let active = if charging { "Charging" } else { "Discharging" };
+    let rate: f64 = cells.iter().filter(|c| c.status == active).filter_map(|c| c.rate).sum();
+    let left = cells.iter().map(|c| match charging {
+        // This one is done, also if it stopped a little before its end.
+        true if c.status == "Full" => Some(0.0),
+        true => Some((c.full? - c.now?).max(0.0)),
+        false => c.now,
+    });
+    let left = left.sum::<Option<f64>>()?;
+    let minutes = (rate > 0.0).then(|| (left / rate * 60.0) as u32);
+    // Right after a change the reported rate is close to zero.
+    minutes.filter(|m| *m < 48 * 60)
 }
 
 fn read_backlight(dir: &Path) -> Option<f32> {
@@ -233,6 +296,54 @@ mod tests {
         device(&dir, "BAT1", &[("status", "Full"), ("current_now", "0"), ("capacity", "100")]);
         let b = read_battery(&dir).unwrap();
         assert_eq!((b.percent, b.plugged, b.charging, b.minutes), (100, true, false, None));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn several_batteries_are_one() {
+        let dir = std::env::temp_dir().join(format!("isle-batteries-{}", std::process::id()));
+        // Energy and power, as on most laptops: one in use, and a small one that rests.
+        let energy = |name: &str, status: &str, percent: &str, [now, full, power]: [&str; 3]| {
+            let _ = fs::remove_dir_all(dir.join(name));
+            let files = [("energy_now", now), ("energy_full", full), ("power_now", power)];
+            device(&dir, name, &[("type", "Battery"), ("status", status), ("capacity", percent)]);
+            device(&dir, name, &files);
+        };
+        let read = || {
+            let b = read_battery(&dir).unwrap();
+            (b.percent, b.charging, b.minutes)
+        };
+        energy("BAT0", "Discharging", "50", ["30000000", "60000000", "10000000"]);
+        assert_eq!(read(), (50, false, Some(180)));
+        energy("BAT1", "Unknown", "100", ["20000000", "20000000", "0"]);
+        assert_eq!(read(), (63, false, Some(300)), "62.5, and both last longer");
+        energy("BAT0", "Charging", "50", ["30000000", "60000000", "10000000"]);
+        assert_eq!(read(), (63, true, Some(180)));
+        energy("BAT1", "Full", "98", ["18000000", "20000000", "0"]);
+        assert_eq!(read(), (62, true, Some(180)), "nothing more goes into this one");
+        energy("BAT1", "Charging", "0", ["0", "20000000", "10000000"]);
+        assert_eq!(read(), (38, true, Some(150)));
+
+        // Slots without a battery.
+        energy("BAT1", "Unknown", "0", ["0", "0", "0"]);
+        assert_eq!(read(), (50, true, Some(180)));
+        energy("BAT1", "Discharging", "10", ["1", "9", "9"]);
+        device(&dir, "BAT1", &[("present", "0")]);
+        assert_eq!(read(), (50, true, Some(180)));
+        fs::remove_dir_all(dir.join("BAT1")).unwrap();
+        device(&dir, "BAT1", &[("type", "Battery"), ("present", "1")]);
+        assert_eq!(read(), (50, true, Some(180)));
+
+        // One of 20 Wh that tells its charge: 2 Ah at 10 V.
+        energy("BAT0", "Discharging", "50", ["30000000", "60000000", "10000000"]);
+        let charge = [("charge_now", "2000000"), ("charge_full", "2000000"), ("current_now", "0")];
+        device(&dir, "BAT1", &[("status", "Full"), ("capacity", "100")]);
+        device(&dir, "BAT1", &charge);
+        assert_eq!(read(), (75, false, None), "nobody knows how large it is");
+        device(&dir, "BAT1", &[("voltage_now", "10000000")]);
+        assert_eq!(read(), (63, false, Some(300)));
+        device(&dir, "BAT1", &[("status", "Discharging"), ("current_now", "1000000")]);
+        assert_eq!(read(), (63, false, Some(150)));
         fs::remove_dir_all(&dir).unwrap();
     }
 
