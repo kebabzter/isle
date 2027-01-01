@@ -1,6 +1,8 @@
 //! Changes to other programs' configs that can be taken back. A line that is
 //! replaced stays above the new one as a comment.
 
+use crate::config;
+
 /// Ends the lines that are ours.
 const MARK: &str = "isle setup";
 
@@ -289,7 +291,9 @@ pub fn new_hypridle(isle: &str) -> String {
 
 /// The settings of isle with a shortcut changed.
 pub fn with_key(text: &str, name: &str, value: &str) -> String {
-    let line = format!("{name} = {value}");
+    // The tab of someone may be called anything.
+    let bare = name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
+    let line = if bare { format!("{name} = {value}") } else { format!("{name:?} = {value}") };
     let lines: Vec<&str> = text.lines().collect();
     let Some(from) = lines.iter().position(|l| l.trim() == "[keys]") else {
         return format!("{}\n\n[keys]\n{line}\n", text.trim_end());
@@ -298,8 +302,8 @@ pub fn with_key(text: &str, name: &str, value: &str) -> String {
     let end = rest.iter().position(|l| l.trim_start().starts_with('['));
     let section = &rest[..end.unwrap_or(rest.len())];
     let at = section.iter().position(|l| {
-        let key = l.trim_start_matches(['#', ' ']).split_once('=');
-        key.is_some_and(|(key, _)| key.trim() == name)
+        let key = config::key(l.trim_start_matches(['#', ' ']));
+        key.is_some_and(|key| key.split('.').next() == Some(name))
     });
     let mut new: Vec<&str> = lines[..=from].to_vec();
     match at {
@@ -411,5 +415,9 @@ hl.bind("SUPER + B", hl.dsp.exec_cmd("pkill waybar; waybar"))
         let new = with_key(text, "load", "false");
         assert_eq!(keys(&new), "apps\tF1\nload\n");
         assert!(new.ends_with("[open]\nload = \"btop\"\n"));
+        // Also for tabs of the user.
+        let text = "[keys]\n\"weather.10m.sh\" = \"F1\"\n";
+        assert_eq!(keys(&with_key(text, "weather", "false")), "weather\n");
+        assert_eq!(keys(&with_key(text, "my \"tab\"", "\"F2\"")), "my \"tab\"\tF2\nweather\tF1\n");
     }
 }

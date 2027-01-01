@@ -13,9 +13,11 @@ optdepends=(
     'ttf-cascadia-code-nerd: the default font'
     'hyprpaper: the wallpaper behind the lock screen'
     'hypridle: lock the screen by itself'
+    'fprintd: unlock with a fingerprint'
     'tmux: projects in the launcher'
     'xdg-utils: open PDFs'
     'networkmanager: network'
+    'iwd: network, without NetworkManager'
     'bluez: Bluetooth devices'
     'evolution-data-server: events in the calendar'
     'pavucontrol: full tool behind the sound tab'
@@ -31,6 +33,12 @@ package() {
     cd isle
     install -Dm755 isle "$pkgdir/usr/bin/isle"
     install -Dm644 -t "$pkgdir/usr/share/isle" hyprland.lua config.toml
+    install -Dm644 -t "$pkgdir/usr/share/isle/tabs" tabs/*
+    [ ! -d colors ] || install -Dm644 -t "$pkgdir/usr/share/isle/colors" colors/*
+    install -Dm644 -t "$pkgdir/usr/share/man/man1" isle.1
+    install -Dm644 completions/isle.bash "$pkgdir/usr/share/bash-completion/completions/isle"
+    install -Dm644 -t "$pkgdir/usr/share/zsh/site-functions" completions/_isle
+    install -Dm644 -t "$pkgdir/usr/share/fish/vendor_completions.d" completions/isle.fish
     install -Dm644 README.md "$pkgdir/usr/share/doc/isle/README.md"
     install -Dm644 -t "$pkgdir/usr/share/licenses/isle" LICENSE LICENSE-phosphor
 }

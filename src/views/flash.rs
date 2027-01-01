@@ -125,7 +125,7 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
         Flash::Failed(why) => {
             title("error", t.red);
             s.frame = Some(t.red);
-            line(&mut s, icons::CROSS, &fit(why, 60), t.red, t);
+            line(&mut s, icons::CROSS, &fit(why, 72), t.red, t);
         }
     }
     // The frame needs a cell on either side of the title.

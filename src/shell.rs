@@ -531,10 +531,23 @@ impl App {
                 // the answer to the key.
                 self.ui.show_flash(Flash::Volume, &self.model, now);
             }
-            Event::Command(Command::Light(_)) if self.model.brightness.is_none() => {
+            Event::Command(Command::VolumeTo(percent)) => {
+                self.set_volume(percent as f32 / 100.0, now);
+                self.ui.show_flash(Flash::Volume, &self.model, now);
+            }
+            Event::Command(Command::Light(_) | Command::LightTo(_))
+                if self.model.brightness.is_none() =>
+            {
                 self.fail("no screen with a backlight".into(), now);
             }
             Event::Command(Command::Light(by)) => self.step_light(by, now),
+            Event::Command(Command::LightTo(percent)) => {
+                if let Some(light) = self.model.brightness {
+                    let light = light.at(percent as f64 / 100.0);
+                    self.set_light(light, now);
+                    self.ui.show_flash(Flash::Brightness(light.seen()), &self.model, now);
+                }
+            }
             Event::Command(Command::ToggleMute) => self.act(Action::ToggleMute),
             Event::Command(Command::ToggleMic) => self.act(Action::ToggleMic),
             Event::Command(Command::StartTimer(minutes)) => {

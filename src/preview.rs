@@ -24,7 +24,7 @@ use crate::{
     views,
 };
 
-pub const SAMPLES: [&str; 138] = [
+pub const SAMPLES: [&str; 140] = [
     "bar",
     "ws",
     "ws-many",
@@ -57,6 +57,7 @@ pub const SAMPLES: [&str; 138] = [
     "power",
     "low",
     "net",
+    "wrong",
     "track",
     "timer",
     "music",
@@ -120,6 +121,7 @@ pub const SAMPLES: [&str; 138] = [
     "help-panel",
     "help-launcher",
     "help-mixed",
+    "help-own",
     "help-none",
     "empty",
     "note",
@@ -518,6 +520,10 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
         "power" => flash(&m, Flash::Power { plugged: true, percent: 73 }),
         "low" => flash(&m, Flash::BatteryLow(10)),
         "net" => flash(&m, Flash::Net),
+        "wrong" => {
+            let why = "config.toml, line 47: clipboard needs keys, as in \"SUPER + R\", or false";
+            flash(&m, Flash::Failed(why.into()));
+        }
         "track" => flash(&m, Flash::Track),
         "timer" => flash(&m, Flash::TimerDone),
         "timer-on" => {
@@ -845,13 +851,20 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
             }
             flash(&m, Flash::Welcome);
         }
-        "help" | "help-mixed" | "help-none" => {
+        "help" | "help-mixed" | "help-own" | "help-none" => {
             m.shortcuts = match name {
                 "help-none" => Vec::new(),
                 _ => SHORTCUTS.map(shortcut).to_vec(),
             };
             if name == "help-mixed" {
                 m.shortcuts.push(shortcut(("inbox", 12, "Return")));
+            }
+            if name == "help-own" {
+                let tabs = ["a-name-that-goes-on", "crypto", "disks", "mail", "updates", "weather"];
+                m.shortcuts.extend(tabs.iter().zip("ACKMUE".chars()).map(|(tab, key)| Shortcut {
+                    tab: Some(tab),
+                    ..shortcut((tab, 65, &key.to_string()))
+                }));
             }
             ui.command(Command::Keys, &m, now);
         }
@@ -894,7 +907,7 @@ fn own(name: &str) -> (&'static str, Page) {
 }
 
 fn shortcut((command, mods, name): (&str, u32, &str)) -> Shortcut {
-    Shortcut { command: command.into(), mods, name: name.into() }
+    Shortcut { command: command.into(), mods, name: name.into(), tab: None }
 }
 
 /// Render `name` as it looks `at` after it starts to open.

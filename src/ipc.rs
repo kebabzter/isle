@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Error, Result, anyhow, bail};
 use rustix::process::Pid;
 
 use crate::{
@@ -18,28 +18,56 @@ use crate::{
     render::scene::Border,
     sources::Tx,
     state::{Command, Event, Slide, minutes},
-    tabs,
+    tabs, typo,
 };
 
-pub fn parse(line: &str) -> Option<Command> {
-    if let Some(px) = line.strip_prefix("radius ") {
-        return px.trim().parse().ok().map(|px: f32| Command::Radius(px.clamp(0.0, 40.0)));
+/// What a line asks for, or else what is wrong with it.
+pub fn parse(line: &str) -> Result<Command> {
+    if let Some(command) = word(line) {
+        return Ok(command);
     }
-    if let Some(name) = line.strip_prefix("border ") {
-        return Border::parse(name.trim()).map(Command::Border);
-    }
-    for (name, command) in
-        [("vol ", Command::Volume as fn(i32) -> Command), ("light ", Command::Light)]
-    {
-        if let Some(by) = line.strip_prefix(name) {
-            // `+5` or `-5`.
-            let by = by.trim().parse().ok().filter(|by| (-100..=100).contains(by) && *by != 0);
-            return by.map(command);
+    let (name, value) = line.split_once(' ').unwrap_or((line, ""));
+    let value = value.trim();
+    Ok(match name {
+        "radius" => {
+            let px = value.parse().ok().filter(|px: &f32| px.is_finite());
+            Command::Radius(px.context("radius takes pixels, such as 14")?.clamp(0.0, 40.0))
         }
+        "border" => {
+            let border = Border::parse(value);
+            Command::Border(border.context("border takes frame, edge, hairline or none")?)
+        }
+        "vol" => percent(name, value, Command::VolumeTo, Command::Volume)?,
+        "light" => percent(name, value, Command::LightTo, Command::Light)?,
+        "timer" => {
+            let length = minutes(value).context("timer takes minutes, such as 25 or 1:30")?;
+            Command::StartTimer(length)
+        }
+        _ => own_tab(&tabs_dir(), line)?,
+    })
+}
+
+/// `50`, or `+5` and `-5` for a step.
+fn percent(
+    name: &str,
+    value: &str,
+    to: fn(i32) -> Command,
+    by: fn(i32) -> Command,
+) -> Result<Command> {
+    let value = value.strip_suffix('%').unwrap_or(value).trim_end();
+    let is_step = value.starts_with(['+', '-']);
+    match value.parse() {
+        Ok(step @ -100..=100) if is_step && step != 0 => Ok(by(step)),
+        Ok(level @ 0..=100) if !is_step => Ok(to(level)),
+        // Louder than that distorts, so it takes some insisting.
+        Ok(_) if !is_step && name == "vol" => bail!("only steps go above 100, such as vol +5"),
+        Ok(_) if !is_step => bail!("{name} ends at 100"),
+        _ => bail!("{name} takes a percentage such as 50, or a step such as +5"),
     }
-    if let Some(length) = line.strip_prefix("timer ") {
-        return minutes(length.trim()).map(Command::StartTimer);
-    }
+}
+
+/// A command without anything after it.
+fn word(line: &str) -> Option<Command> {
     if let Some(mode) = Mode::parse(line) {
         return Some(Command::Launch(mode));
     }
@@ -61,15 +89,30 @@ pub fn parse(line: &str) -> Option<Command> {
         "clear" => Command::Clear,
         "welcome" => Command::Welcome,
         "quit" => Command::Quit,
-        name => return own_tab(&tabs_dir(), name),
+        _ => return None,
     })
 }
 
 /// A tab of the user goes by its name as well, once there is a program for it.
-fn own_tab(dir: &Path, name: &str) -> Option<Command> {
-    let name = tabs::name(name).filter(|known| *known == name)?;
-    tabs::find(dir, name).ok()?;
-    Some(Command::Panel(Some(Slide::Own(name))))
+fn own_tab(dir: &Path, line: &str) -> Result<Command> {
+    let tabs = tabs::names(dir);
+    let Some(name) = tabs.iter().find(|name| **name == line) else {
+        return Err(unknown(line, &tabs));
+    };
+    match tabs::find(dir, name) {
+        Ok(_) => Ok(Command::Panel(Some(Slide::Own(name)))),
+        Err(trouble) => bail!("{}. To let it:\n{}", trouble.what, trouble.why),
+    }
+}
+
+fn unknown(line: &str, tabs: &[&'static str]) -> Error {
+    let name = line.split(' ').next().unwrap_or_default();
+    if name != line && crate::commands().any(|known| known == name) {
+        return anyhow!("{name} takes nothing after it");
+    }
+    let near = typo::near(name, crate::commands().chain(tabs.iter().copied()));
+    let near = near.map_or(String::new(), |near| format!(", maybe {near}?"));
+    anyhow!("there is no {name}{near}\nisle --help lists all commands")
 }
 
 pub fn path() -> Result<PathBuf> {
@@ -137,11 +180,11 @@ fn answer(mut stream: UnixStream, tx: &Tx) -> Result<()> {
     let mut line = String::new();
     BufReader::new((&stream).take(64)).read_line(&mut line)?;
     match parse(line.trim()) {
-        Some(command) => {
+        Ok(command) => {
             tx.send(Event::Command(command))?;
             writeln!(stream, "ok")?;
         }
-        None => writeln!(stream, "unknown command {:?}", line.trim())?,
+        Err(e) => writeln!(stream, "{e}")?,
     }
     Ok(())
 }
@@ -156,30 +199,65 @@ mod tests {
         let dir = env::temp_dir().join(format!("isle-commands-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("weather.10m.sh"), "").unwrap();
-        let open = Some(Command::Panel(Some(Slide::Own("weather"))));
-        assert_eq!(own_tab(&dir, "weather"), None, "it may not run");
+        let why = own_tab(&dir, "weather").unwrap_err().to_string();
+        let file = dir.join("weather.10m.sh");
+        let expected =
+            format!("weather.10m.sh may not run. To let it:\nchmod +x {}", file.display());
+        assert_eq!(why, expected);
         let mode = fs::Permissions::from_mode(0o755);
-        fs::set_permissions(dir.join("weather.10m.sh"), mode).unwrap();
-        assert_eq!(own_tab(&dir, "weather"), open);
+        fs::set_permissions(file, mode).unwrap();
+        let open = Command::Panel(Some(Slide::Own("weather")));
+        assert_eq!(own_tab(&dir, "weather").unwrap(), open);
         for wrong in ["weather.10m", "crypto", "", "weather now"] {
-            assert_eq!(own_tab(&dir, wrong), None, "{wrong}");
+            assert!(own_tab(&dir, wrong).is_err(), "{wrong}");
         }
+        let why = own_tab(&dir, "waether").unwrap_err().to_string();
+        assert!(why.starts_with("there is no waether, maybe weather?\n"), "{why}");
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn reads_steps() {
-        assert_eq!(parse("light +5"), Some(Command::Light(5)));
-        assert_eq!(parse("clipboard"), Some(Command::Launch(Mode::Clipboard)));
-        for pdfs in ["pdf", "pdfs"] {
-            assert_eq!(parse(pdfs), Some(Command::Launch(Mode::Pdf)));
+    fn reads_commands() {
+        for (line, command) in [
+            ("light +5", Command::Light(5)),
+            ("clipboard", Command::Launch(Mode::Clipboard)),
+            ("pdf", Command::Launch(Mode::Pdf)),
+            ("pdfs", Command::Launch(Mode::Pdf)),
+            ("vol +5", Command::Volume(5)),
+            ("vol -1", Command::Volume(-1)),
+            ("vol +5%", Command::Volume(5)),
+            ("vol 50", Command::VolumeTo(50)),
+            ("vol 0", Command::VolumeTo(0)),
+            ("light 100%", Command::LightTo(100)),
+            ("timer", Command::Panel(Some(Slide::Timer))),
+            ("timer 1:30", Command::StartTimer(90)),
+            ("radius 99", Command::Radius(40.0)),
+        ] {
+            assert_eq!(parse(line).unwrap(), command, "{line}");
         }
-        assert_eq!(parse("vol +5"), Some(Command::Volume(5)));
-        assert_eq!(parse("vol -1"), Some(Command::Volume(-1)));
-        assert_eq!(parse("timer"), Some(Command::Panel(Some(Slide::Timer))));
-        assert_eq!(parse("timer 1:30"), Some(Command::StartTimer(90)));
-        for wrong in ["timer 0", "timer soon", "vol", "vol 0", "vol up", "vol 500", "volume +5"] {
-            assert_eq!(parse(wrong), None, "{wrong}");
+    }
+
+    #[test]
+    fn says_what_is_wrong() {
+        let more = "\nisle --help lists all commands";
+        for (line, why) in [
+            ("lod", format!("there is no lod, maybe load?{more}")),
+            ("vlo +5", format!("there is no vlo, maybe vol?{more}")),
+            ("qwertz", format!("there is no qwertz{more}")),
+            ("apps now", "apps takes nothing after it".into()),
+            ("timer abc", "timer takes minutes, such as 25 or 1:30".into()),
+            ("timer 0", "timer takes minutes, such as 25 or 1:30".into()),
+            ("radius x", "radius takes pixels, such as 14".into()),
+            ("radius", "radius takes pixels, such as 14".into()),
+            ("border round", "border takes frame, edge, hairline or none".into()),
+            ("vol 120", "only steps go above 100, such as vol +5".into()),
+            ("light 101%", "light ends at 100".into()),
+            ("vol up", "vol takes a percentage such as 50, or a step such as +5".into()),
+            ("vol", "vol takes a percentage such as 50, or a step such as +5".into()),
+            ("light +0", "light takes a percentage such as 50, or a step such as +5".into()),
+            ("light -500", "light takes a percentage such as 50, or a step such as +5".into()),
+        ] {
+            assert_eq!(parse(line).unwrap_err().to_string(), why, "{line}");
         }
     }
 }

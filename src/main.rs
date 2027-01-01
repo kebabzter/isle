@@ -21,6 +21,7 @@ mod shell;
 mod sources;
 mod state;
 mod tabs;
+mod typo;
 mod views;
 
 use std::{path::PathBuf, process::ExitCode, time::Duration};
@@ -48,10 +49,10 @@ Without a command, isle runs the island. Commands talk to the running one:
   hold     show the workspaces if no release follows shortly
   release  hide the workspaces again
   combo    the main key is part of a shortcut, so do not show them
-  vol +N, vol -N
-           change the volume by this many percent
-  light +N, light -N
-           make the screen brighter or darker by this many percent
+  vol N, vol +N, vol -N
+           set the volume to this many percent, or change it by as many
+  light N, light +N, light -N
+           the same for how bright the screen is
   mute, mic
            mute or unmute the sound or the microphone
   timer [MINUTES]
@@ -63,10 +64,12 @@ Without a command, isle runs the island. Commands talk to the running one:
   dnd      turn Do Not Disturb on or off
   radius PX
            try another corner radius, 0 is square
-  border frame, edge, hairline or none
-           try another outline until the next start
+  border STYLE
+           try another outline until the next start: frame, edge, hairline or
+           none
   welcome  show the first keys to know, as after the installation
   quit     stop the island
+  restart  stop it and start it again, which an update needs
 
   setup [--yes] [--undo]
            connect isle with Hyprland, and turn off other bars and notification
@@ -81,6 +84,16 @@ Without a command, isle runs the island. Commands talk to the running one:
   render VIEW [--out PATH] [--at MS] [--radius PX] [--scale N]
            draw a view with sample data to a PNG file, or all of them
 ";
+
+/// All commands in the help.
+fn commands() -> impl Iterator<Item = &'static str> {
+    let lines = USAGE.lines().filter_map(|l| l.strip_prefix("  ")).filter(|l| !l.starts_with(' '));
+    lines.flat_map(|line| {
+        // What a short one does is on the same line.
+        let name = line.get(..9).filter(|name| name.trim_end().len() < 9 && !name.contains(", "));
+        name.unwrap_or(line).split(", ").filter_map(|part| part.split(' ').next())
+    })
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -104,12 +117,20 @@ fn run(args: &[&str]) -> Result<()> {
             for pair in rest.chunks(2) {
                 match pair {
                     ["--out", path] => out = path.into(),
-                    ["--radius", px] => config.radius = px.parse()?,
-                    ["--scale", times] => scale = times.parse::<f32>()?.clamp(0.25, 10.0),
+                    ["--radius", px] => {
+                        config.radius = px.parse().context("--radius takes pixels")?;
+                    }
+                    ["--scale", times] => {
+                        let times: f32 = times.parse().context("--scale takes a number")?;
+                        scale = times.clamp(0.25, 10.0);
+                    }
                     ["--border", name] => {
                         config.border = Some(Border::parse(name).context("unknown border")?);
                     }
-                    ["--at", ms] => at = Some(Duration::from_millis(ms.parse()?)),
+                    ["--at", ms] => {
+                        let ms = ms.parse().context("--at takes milliseconds")?;
+                        at = Some(Duration::from_millis(ms));
+                    }
                     _ => bail!("usage: isle render <view|all> [--out PATH] [--at MS] [--scale N]"),
                 }
             }
@@ -123,9 +144,11 @@ fn run(args: &[&str]) -> Result<()> {
             Ok(())
         }
         ["settings"] => settings::edit(),
+        ["restart"] => setup::restart(),
         ["setup", rest @ ..] if rest.iter().all(|a| ["--yes", "--undo"].contains(a)) => {
             setup::run(rest)
         }
+        ["setup", ..] => bail!("setup takes --yes or --undo"),
         ["bindings"] => {
             // For `contrib/hyprland.lua`.
             print!("{}", config::bindings(&Config::load().0.keys));
@@ -136,6 +159,8 @@ fn run(args: &[&str]) -> Result<()> {
         ["lock", "--now"] => lock::lock(true),
         ["lock", "--stay"] => lock::stay(false),
         ["lock", "--stay-now"] => lock::stay(true),
+        ["lock", ..] => bail!("lock takes --now"),
+        ["render"] => bail!("render takes a view, or all"),
         ["-V" | "--version"] => {
             println!("isle {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -144,7 +169,48 @@ fn run(args: &[&str]) -> Result<()> {
             print!("{USAGE}");
             Ok(())
         }
-        _ if ipc::parse(&args.join(" ")).is_some() => ipc::send(&args.join(" ")),
-        _ => bail!("unknown arguments: {}\n\n{USAGE}", args.join(" ")),
+        _ => {
+            let line = args.join(" ");
+            ipc::parse(&line)?;
+            ipc::send(&line)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_commands_in_the_help() {
+        let all: Vec<&str> = commands().collect();
+        let first = ["apps", "pdfs", "projects", "clipboard", "panel", "music", "sound"];
+        assert_eq!(all[..7], first);
+        for name in ["inbox", "light", "mic", "timer", "border", "setup", "lock", "--version"] {
+            assert!(all.contains(&name), "{name}");
+        }
+        let known = |name: &&str| ipc::parse(name).is_ok();
+        let values = ["vol", "light", "radius", "border"];
+        let here = ["restart", "setup", "settings", "config", "lock", "--version", "render"];
+        for name in all.iter().filter(|name| !known(name)) {
+            assert!(values.contains(name) || here.contains(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn shells_and_the_manual_know_every_command() {
+        let bash = include_str!("../contrib/completions/isle.bash");
+        let bash = bash.split('"').nth(1).unwrap();
+        let zsh = include_str!("../contrib/completions/_isle");
+        let fish = include_str!("../contrib/completions/isle.fish").replace(" -l ", " -a --");
+        let manual = include_str!("../contrib/isle.1").replace("\\-", "-").replace("\\fB", " ");
+        let titles = manual.lines().filter_map(|l| l.strip_prefix(".BR "));
+        let titles: Vec<&str> = titles.flat_map(|l| l.split([' ', ',', '"', '\\'])).collect();
+        for name in commands().chain(["--help"]) {
+            assert!(bash.split_whitespace().any(|known| known == name), "{name} in bash");
+            assert!(zsh.contains(&format!("    '{name}:")), "{name} in zsh");
+            assert!(fish.contains(&format!(" -a {name} -d '")), "{name} in fish");
+            assert!(titles.contains(&name), "{name} in the manual");
+        }
     }
 }

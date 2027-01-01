@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    render::{cells, scene::Hit},
+    render::{cells, fit, scene::Hit},
     state::{Action, Help, Shortcut},
 };
 
@@ -9,6 +9,10 @@ const COLS: u16 = 64;
 const GAP: usize = 2;
 /// Most cells between groups.
 const APART: usize = 6;
+/// Most keys in a group, so that it fits on any screen.
+const MOST: usize = 12;
+/// The longest name of a tab, as there may be little room next to the keys.
+const LONGEST: usize = 12;
 
 /// What keys lead to isle, by its commands. The keys themselves are up to the
 /// settings of Hyprland.
@@ -87,7 +91,7 @@ const LAUNCHER: [&[(&str, &str, &str)]; 2] = [
 struct Row {
     mods: String,
     key: String,
-    does: &'static str,
+    does: String,
 }
 
 impl Row {
@@ -127,7 +131,12 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
     }
 
     let groups: Vec<Vec<Row>> = match page {
-        Help::Anywhere => COMMANDS.map(|g| anywhere(g, &model.shortcuts, bare)).into(),
+        Help::Anywhere => {
+            let mut groups = COMMANDS.map(|g| anywhere(g, &model.shortcuts, bare));
+            groups[1].extend(own(&model.shortcuts, bare));
+            groups[1].truncate(MOST);
+            groups.into()
+        }
         Help::Panel => {
             let mut groups: Vec<Vec<Row>> = PANEL.map(fixed).into();
             // One key for each tab, as far as there are any.
@@ -163,22 +172,32 @@ pub fn first(s: &mut Scene, model: &Model, t: &Theme) -> f32 {
     top + 1.5
 }
 
-fn fixed(keys: &[(&str, &str, &'static str)]) -> Vec<Row> {
-    let row = |(mods, key, does): &(&str, &str, &'static str)| Row {
+fn fixed(keys: &[(&str, &str, &str)]) -> Vec<Row> {
+    let row = |(mods, key, does): &(&str, &str, &str)| Row {
         mods: (*mods).into(),
         key: (*key).into(),
-        does,
+        does: (*does).into(),
     };
     keys.iter().map(row).collect()
 }
 
 /// The keys that Hyprland has for these commands, the first one for each.
-fn anywhere(commands: &[(&str, &'static str)], shortcuts: &[Shortcut], bare: bool) -> Vec<Row> {
-    let row = |(command, does): &(&str, &'static str)| {
+fn anywhere(commands: &[(&str, &str)], shortcuts: &[Shortcut], bare: bool) -> Vec<Row> {
+    let row = |(command, does): &(&str, &str)| {
         let found = shortcuts.iter().find(|s| s.command == *command)?;
-        Some(Row { mods: found.mods(bare), key: found.key(), does })
+        Some(Row { mods: found.mods(bare), key: found.key(), does: (*does).into() })
     };
     commands.iter().filter_map(row).collect()
+}
+
+/// The same for the tabs of the user.
+fn own(shortcuts: &[Shortcut], bare: bool) -> Vec<Row> {
+    let mut tabs: Vec<&str> = shortcuts.iter().filter_map(|s| s.tab).collect();
+    tabs.sort_unstable();
+    tabs.dedup();
+    let mut rows = anywhere(&tabs.iter().map(|t| (*t, *t)).collect::<Vec<_>>(), shortcuts, bare);
+    rows.iter_mut().for_each(|row| row.does = fit(&row.does, LONGEST));
+    rows
 }
 
 /// Lay out groups of keys side by side. The keys line up on the right, next to
@@ -187,7 +206,7 @@ fn columns(s: &mut Scene, mut groups: Vec<Vec<Row>>, t: &Theme) -> f32 {
     groups.retain(|g| !g.is_empty());
     let widest = |g: &[Row], width: fn(&Row) -> usize| g.iter().map(width).max().unwrap_or(0);
     let widths: Vec<(usize, usize)> =
-        groups.iter().map(|g| (widest(g, Row::width), widest(g, |r| cells(r.does)))).collect();
+        groups.iter().map(|g| (widest(g, Row::width), widest(g, |r| cells(&r.does)))).collect();
     let used: usize = widths.iter().map(|(keys, does)| keys + GAP + does).sum();
     let between = groups.len().saturating_sub(1);
     s.cols = s.cols.max((used + between * 2) as u16);
@@ -200,7 +219,7 @@ fn columns(s: &mut Scene, mut groups: Vec<Vec<Row>>, t: &Theme) -> f32 {
             let start = (col + keys - row.width()) as f32;
             s.text(start, y, &*row.mods, t.dim);
             s.bold((col + keys - cells(&row.key)) as f32, y, &*row.key, t.bright);
-            s.text((col + keys + GAP) as f32, y, row.does, t.text);
+            s.text((col + keys + GAP) as f32, y, &*row.does, t.text);
         }
         col += keys + GAP + does + gap;
     }
@@ -216,10 +235,10 @@ mod tests {
     fn lists_commands_that_exist_and_have_a_key() {
         let keys = include_str!("../../contrib/hyprland.lua");
         for (command, _) in COMMANDS.into_iter().flatten() {
-            // Restarting is up to the shell, locking to another process, and the
-            // inbox needs no key.
+            // Restarting and locking are up to another process, and the inbox
+            // needs no key.
             let elsewhere = ["restart", "lock"].contains(command);
-            assert!(elsewhere || ipc::parse(command).is_some(), "{command}");
+            assert!(elsewhere || ipc::parse(command).is_ok(), "{command}");
             let described = [format!("{{ \"{command}\", "), format!("\"isle {command}\"")]
                 .iter()
                 .any(|shown| keys.contains(shown));

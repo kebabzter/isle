@@ -78,6 +78,8 @@
 #keys = "SUPER + slash"
 #lock = "SUPER + SHIFT + L"
 #restart = "SUPER + SHIFT + W"
+# A tab of your own, by its name.
+# weather = "SUPER + E"
 # These have no key of their own.
 #inbox = false
 #clear = false
@@ -85,7 +87,7 @@
 #mic = false
 # To the window that wants attention.
 #urgent = "SUPER + U"
-# Holding SUPER shows the workspaces.
+# Holding SUPER shows the workspaces. "ALT" and "CTRL" work as well.
 #hold = true
 # The keys for volume and brightness.
 #media = true

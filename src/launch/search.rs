@@ -9,6 +9,7 @@ use nucleo_matcher::{
 };
 
 use super::{Entry, History, Mode, Target, calc};
+use crate::typo;
 
 /// Results visible at once.
 pub const PAGE: usize = 9;
@@ -16,6 +17,8 @@ pub const PAGE: usize = 9;
 const THINK: Duration = Duration::from_millis(600);
 /// Windows and commands give way to apps that match about as well.
 const QUIET: f64 = 15.0;
+/// What a mistake costs, which is more than habit can make up for.
+const MISTAKE: f64 = 100.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
@@ -260,8 +263,13 @@ impl Launcher {
             (typed, us) if typed == us => vec![Query::new(typed)],
             (typed, us) => vec![Query::new(typed), Query::new(us)],
         };
-        for (index, entry) in entries.iter().enumerate() {
+        // Habit breaks near ties but cannot outrank a much better match.
+        let habit = |entry: &Entry| {
             let used = self.history.weight(&entry.key, self.now);
+            let quiet = if entry.quiet { QUIET } else { 0.0 };
+            40.0 * (1.0 - 0.5f64.powf(used / 2.0)) - quiet
+        };
+        for (index, entry) in entries.iter().enumerate() {
             let index = Some(index);
             if queries.is_empty() {
                 if entry.quiet {
@@ -270,7 +278,7 @@ impl Launcher {
                 // Apps are a habit. Files and projects matter while they are
                 // new, or were just opened.
                 let rank = match self.mode {
-                    Mode::Apps => used,
+                    Mode::Apps => self.history.weight(&entry.key, self.now),
                     _ => self.history.last(&entry.key).max(entry.at) as f64,
                 };
                 scored.push((rank, Found { index, matched: Vec::new() }));
@@ -281,10 +289,16 @@ impl Launcher {
                 .filter_map(|q| q.score(&mut self.matcher, entry))
                 .max_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((score, matched)) = best {
-                // Habit breaks near ties but cannot outrank a much better match.
-                let habit = 40.0 * (1.0 - 0.5f64.powf(used / 2.0));
-                let quiet = if entry.quiet { QUIET } else { 0.0 };
-                scored.push((score + habit - quiet, Found { index, matched }));
+                scored.push((score + habit(entry), Found { index, matched }));
+            }
+        }
+        if scored.is_empty() && self.sum.is_none() {
+            // Maybe there is a mistake in it.
+            for (index, entry) in entries.iter().enumerate() {
+                if let Some(count) = queries.iter().filter_map(|q| q.mistakes(entry)).min() {
+                    let found = Found { index: Some(index), matched: Vec::new() };
+                    scored.push((habit(entry) - MISTAKE * count as f64, found));
+                }
             }
         }
         if self.sum.is_some() {
@@ -310,12 +324,36 @@ impl Launcher {
 struct Query {
     fuzzy: Pattern,
     exact: Pattern,
+    words: Vec<String>,
+}
+
+fn words(text: &str) -> Vec<String> {
+    let text = text.to_lowercase();
+    let words = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+    words.map(str::to_owned).collect()
 }
 
 impl Query {
     fn new(q: &str) -> Self {
         let make = |kind| Pattern::new(q, CaseMatching::Ignore, Normalization::Smart, kind);
-        Query { fuzzy: make(AtomKind::Fuzzy), exact: make(AtomKind::Substring) }
+        Query { fuzzy: make(AtomKind::Fuzzy), exact: make(AtomKind::Substring), words: words(q) }
+    }
+
+    /// Mistakes that lead from the title to what was typed, if there are few. Any
+    /// short word would be close to some other one, so those have to be right.
+    fn mistakes(&self, entry: &Entry) -> Option<usize> {
+        let title = words(&entry.title);
+        let mut count = 0;
+        for typed in &self.words {
+            let most = match typed.chars().count() {
+                0..=3 => 0,
+                4..=7 => 1,
+                _ => 2,
+            };
+            let least = title.iter().map(|word| typo::distance_so_far(typed, word)).min();
+            count += least.filter(|least| *least <= most)?;
+        }
+        (count > 0).then_some(count)
     }
 
     fn score(&self, matcher: &mut Matcher, entry: &Entry) -> Option<(f64, Vec<u32>)> {
@@ -390,6 +428,47 @@ mod tests {
     }
 
     #[test]
+    fn a_mistake_still_finds_what_was_meant() {
+        let mut l = launcher();
+        let mut find = |typed: &str| {
+            l.clear();
+            type_us(&mut l, typed);
+            titles(&l).into_iter().map(str::to_owned).collect::<Vec<_>>()
+        };
+        // Swapped, wrong, and one too many, also before all of it is there.
+        for typed in ["fierwall", "fierw", "fitewall", "firewwall", "FIERWALL"] {
+            assert_eq!(find(typed), ["Firewall"], "{typed}");
+        }
+        for typed in ["zen borwser", "manipualtoin", "spto"] {
+            assert_eq!(find(typed).len(), 1, "{typed}");
+        }
+        // Short words have to be right, and so has most of a long one.
+        for typed in ["spx", "zwn browser", "fxrxwxll", "sptofiyy", "zzzz", "???"] {
+            assert!(find(typed).is_empty(), "{typed}");
+        }
+        // One that matches as it is stays alone.
+        assert_eq!(find("fire"), ["Firewall", "Zen Browser"]);
+    }
+
+    #[test]
+    fn the_closest_title_comes_first_and_then_habit() {
+        let mut l = Launcher::new(History::default());
+        let all = ["Calculator", "Calendula", "Calendar"];
+        l.set_entries(Mode::Apps, all.map(|title| entry(title, "", "")).into());
+        l.record("Calculator");
+        l.open(Mode::Apps);
+        type_us(&mut l, "claendar");
+        assert_eq!(titles(&l), ["Calendar"]);
+        l.clear();
+        type_us(&mut l, "claendla");
+        assert_eq!(titles(&l), ["Calendula", "Calendar"]);
+        l.record("Calendar");
+        l.clear();
+        type_us(&mut l, "claen");
+        assert_eq!(titles(&l), ["Calendar", "Calendula"]);
+    }
+
+    #[test]
     fn bulgarian_layout_still_finds_latin_names() {
         let mut l = launcher();
         for (typed, us) in [("с", 's'), ("п", 'p'), ("о", 'o'), ("т", 't')] {
@@ -399,6 +478,11 @@ mod tests {
         assert_eq!(titles(&l), ["Spotify"]);
         l.backspace();
         assert_eq!(l.query(), "спо");
+        l.clear();
+        for (typed, us) in [("с", 's'), ("о", 'o'), ("п", 'p'), ("т", 't')] {
+            l.insert(typed, Some(us));
+        }
+        assert_eq!(titles(&l), ["Spotify"], "swapped letters in the other layout");
     }
 
     #[test]

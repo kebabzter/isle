@@ -48,13 +48,13 @@ local defaults = {
     { "restart", "SUPER + SHIFT + W" },
 }
 
--- The keys from config.toml: a command on each line, then its keys after tabs.
--- They may also be in the table above, as in the first version of this.
+-- The keys from config.toml: a command on each line, then its keys after tab
+-- stops. They may also be in the table above, as in the first version of this.
 local chosen = {}
 local answer = io.popen(path .. " bindings 2>/dev/null")
 if answer then
     for line in answer:lines() do
-        local command, rest = line:match("^(%l+)(.*)$")
+        local command, rest = line:match("^([^\t]+)(.*)$")
         if command then
             local keys = {}
             for key in rest:gmatch("[^\t]+") do keys[#keys + 1] = key end
@@ -68,6 +68,16 @@ for command, keys in pairs(own.keys or {}) do
 end
 if own.media ~= nil then chosen.media = own.media end
 
+-- All others are tabs of your own.
+local known = { media = true, urgent = true, hold = true }
+for _, default in ipairs(defaults) do known[default[1]] = true end
+local tabs = {}
+for command in pairs(chosen) do
+    if not known[command] then tabs[#tabs + 1] = command end
+end
+table.sort(tabs)
+for _, tab in ipairs(tabs) do defaults[#defaults + 1] = { tab } end
+
 local function bind(key, action, options)
     hl.unbind(key)
     hl.bind(key, action, options)
@@ -77,10 +87,8 @@ for _, default in ipairs(defaults) do
     local command = default[1]
     local keys = chosen[command]
     if keys == nil or keys == true then keys = { table.unpack(default, 2) } end
-    local line = path .. " " .. command
-    if command == "restart" then
-        line = "pkill -x isle; sleep 0.2; exec " .. path
-    end
+    -- A tab may be called anything, and this is for the shell.
+    local line = path .. " '" .. command:gsub("'", "'\\''") .. "'"
     for _, key in ipairs(keys or {}) do
         bind(key, hl.dsp.exec_cmd(line), { description = "isle " .. command, locked = command == "lock" })
     end
@@ -114,17 +122,28 @@ end
 -- Holding SUPER shows the workspaces. With another key it is a shortcut
 -- instead. isle hears that there was one, but not which.
 if chosen.hold ~= false then
+    -- What the key is called on both sides of the keyboard, and its codes there.
+    local all = {
+        SUPER = { "SUPER_L", "SUPER_R", 133, 134 },
+        ALT = { "ALT_L", "ALT_R", 64, 108 },
+        CTRL = { "CONTROL_L", "CONTROL_R", 37, 105 },
+    }
+    local mod = type(chosen.hold) == "table" and chosen.hold[1]:upper()
+    if not all[mod] then mod = "SUPER" end
+    local left, right, left_code, right_code = table.unpack(all[mod])
+    for _, key in ipairs({ left, right }) do
+        hl.bind(key, hl.dsp.event("isle hold"), { non_consuming = true, description = "isle hold" })
+        hl.bind(mod .. " + " .. key, hl.dsp.event("isle release"),
+            { release = true, non_consuming = true, transparent = true, ignore_mods = true })
+    end
     local pass = { non_consuming = true, transparent = true }
-    hl.bind("SUPER_L", hl.dsp.event("isle hold"), { non_consuming = true, description = "isle hold" })
-    hl.bind("SUPER + SUPER_L", hl.dsp.event("isle release"),
-        { release = true, non_consuming = true, transparent = true, ignore_mods = true })
-    hl.bind("SUPER + mouse:272", hl.dsp.event("isle combo"), pass)
-    hl.bind("SUPER + mouse:273", hl.dsp.event("isle combo"), pass)
-    local down = false
+    hl.bind(mod .. " + mouse:272", hl.dsp.event("isle combo"), pass)
+    hl.bind(mod .. " + mouse:273", hl.dsp.event("isle combo"), pass)
+    local down = {}
     hl.on("input.keyboard.key", function(key, _, state)
-        if key == 133 then -- SUPER_L
-            down = state ~= 0
-        elseif down and state == 1 then
+        if key == left_code or key == right_code then
+            down[key] = state ~= 0 or nil
+        elseif next(down) and state == 1 then
             hl.dispatch(hl.dsp.event("isle combo"))
         end
     end)

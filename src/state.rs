@@ -394,19 +394,32 @@ pub struct Shortcut {
     pub mods: u32,
     /// The name of the key, as the settings have it.
     pub name: String,
+    /// The tab of the user that it opens.
+    pub tab: Option<&'static str>,
 }
 
 impl Shortcut {
     const SUPER: u32 = 64;
 
     pub fn has_super(&self) -> bool {
-        self.mods & Self::SUPER != 0
+        self.held() & Self::SUPER != 0
+    }
+
+    /// All modifiers, also one that is the key itself.
+    fn held(&self) -> u32 {
+        let itself = match self.name.to_lowercase().as_str() {
+            "super_l" | "super_r" => Self::SUPER,
+            "control_l" | "control_r" => 4,
+            "alt_l" | "alt_r" => 8,
+            _ => 0,
+        };
+        self.mods | itself
     }
 
     /// The modifiers in words, without the main one if that goes without saying.
     pub fn mods(&self, bare: bool) -> String {
         let all = [(Self::SUPER, "super"), (4, "ctrl"), (8, "alt"), (1, "shift")];
-        let held = all.iter().filter(|(bit, _)| self.mods & bit != 0);
+        let held = all.iter().filter(|(bit, _)| self.held() & bit != 0);
         let told = held.filter(|(bit, _)| !(bare && *bit == Self::SUPER));
         told.map(|(_, name)| *name).collect::<Vec<_>>().join(" ")
     }
@@ -415,7 +428,7 @@ impl Shortcut {
         let name = self.name.to_lowercase();
         match name.as_str() {
             // The main key all by itself.
-            "super_l" | "super_r" => "hold",
+            "super_l" | "super_r" | "control_l" | "control_r" | "alt_l" | "alt_r" => "hold",
             "return" => "enter",
             "escape" => "esc",
             "slash" => "/",
@@ -700,6 +713,8 @@ pub enum Command {
     Combo,
     /// Change the volume by this many percent.
     Volume(i32),
+    /// Set it to this many percent.
+    VolumeTo(i32),
     ToggleMute,
     ToggleMic,
     /// Start a timer of this many minutes.
@@ -707,6 +722,8 @@ pub enum Command {
     ToggleDnd,
     /// Make the screen brighter by this many percent.
     Light(i32),
+    /// Make it this bright, in percent.
+    LightTo(i32),
     /// Open the notification on screen, or else the inbox.
     Open,
     /// Put away the notification on screen.
@@ -2585,13 +2602,20 @@ mod tests {
 
     #[test]
     fn names_keys_as_they_are_on_the_keyboard() {
-        let key = |mods, name: &str| Shortcut { command: "apps".into(), mods, name: name.into() };
+        let key = |mods, name: &str| Shortcut {
+            command: "apps".into(),
+            mods,
+            name: name.into(),
+            tab: None,
+        };
         let text = |s: Shortcut, bare| (s.mods(bare), s.key());
         assert_eq!(text(key(64, "slash"), true), (String::new(), "/".into()));
         assert_eq!(text(key(65, "P"), true), ("shift".into(), "p".into()));
         assert_eq!(text(key(65, "P"), false), ("super shift".into(), "p".into()));
         assert_eq!(text(key(64, "SUPER_L"), true), (String::new(), "hold".into()));
         assert_eq!(text(key(12, "F1"), false), ("ctrl alt".into(), "f1".into()));
+        assert_eq!(text(key(0, "ALT_L"), false), ("alt".into(), "hold".into()));
+        assert!(key(0, "SUPER_L").has_super() && !key(0, "CONTROL_L").has_super());
     }
 
     #[test]

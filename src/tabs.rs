@@ -65,6 +65,17 @@ impl Script {
     }
 }
 
+/// The names of all programs for tabs, whether they may run or not.
+pub fn names(dir: &Path) -> Vec<&'static str> {
+    let files = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+    let files = files.filter(|path| path.is_file());
+    let names = files.filter_map(|path| path.file_name()?.to_str().and_then(name));
+    let mut names: Vec<_> = names.filter(|name| !name.ends_with('~')).collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
 /// The program for a tab.
 pub fn find(dir: &Path, name: &str) -> Result<Script, Trouble> {
     let fits = |path: &PathBuf| {
