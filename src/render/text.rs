@@ -163,6 +163,64 @@ pub fn fit_left(s: &str, max: usize) -> String {
     out
 }
 
+/// Shorten names to at most `max` cells each, so that they can still be told
+/// apart. Those that would look the same leave out what they have in common at
+/// the start: `main-1` and `main-2` become `…-1` and `…-2`.
+pub fn apart(names: &[&str], max: usize) -> Vec<String> {
+    let short: Vec<String> = names
+        .iter()
+        .map(|name| {
+            let mut shown = fit(name, max);
+            let mut same: Vec<&str> =
+                names.iter().copied().filter(|n| fit(n, max) == shown).collect();
+            let mut start = 0;
+            // What is left of some may look the same once more.
+            while let Some(common) = common_start(&same).filter(|end| *end > start) {
+                start = common;
+                shown = ending(name, start, max);
+                same.retain(|n| ending(n, start, max) == shown);
+            }
+            shown
+        })
+        .collect();
+    // `mail 1` and `chat 1` may both have become `…1`.
+    let twice = |s: &String| s.starts_with('…') && short.iter().filter(|o| *o == s).count() > 1;
+    let first = |(s, name): (&String, &&str)| {
+        let first = name.graphemes(true).next().filter(|g| twice(s) && cells(g) + cells(s) <= max);
+        format!("{}{s}", first.unwrap_or_default())
+    };
+    short.iter().zip(names).map(first).collect()
+}
+
+/// How many bytes several names have in common at the start.
+fn common_start(names: &[&str]) -> Option<usize> {
+    let (first, others) = names.split_first()?;
+    let common = |other: &&str| -> usize {
+        let pairs = first.graphemes(true).zip(other.graphemes(true));
+        pairs.take_while(|(a, b)| a == b).map(|(a, _)| a.len()).sum()
+    };
+    others.iter().map(common).min()
+}
+
+/// A name without these bytes at the start, but with the whole words before its
+/// end that fit as well.
+fn ending(name: &str, start: usize, max: usize) -> String {
+    let rest = name[start..].trim_start();
+    if rest.is_empty() {
+        return fit(name, max);
+    }
+    if cells(rest) >= max {
+        return fit(rest, max);
+    }
+    let word = |at: &usize| {
+        let sign = !name[*at..].starts_with(|c: char| c.is_alphanumeric() || c == ' ');
+        (sign || name[..*at].ends_with(' ')) && cells(&name[*at..]) < max
+    };
+    let from = name.grapheme_indices(true).map(|(at, _)| at).filter(|at| (1..=start).contains(at));
+    let from = from.into_iter().find(word);
+    format!("…{}", from.map_or(rest, |at| &name[at..]))
+}
+
 /// Whether there is a font of this name.
 pub fn is_installed(family: &str) -> bool {
     has(family, FontSystem::new().db())
@@ -392,6 +450,32 @@ mod tests {
                 assert!(lines.len() <= most);
                 assert!(lines.iter().all(|l| cells(l) <= width.max(2)), "{width}: {lines:?}");
             }
+        }
+    }
+
+    #[test]
+    fn short_names_can_be_told_apart() {
+        let short = |names: &[&str]| apart(names, 4);
+        assert_eq!(short(&["1", "web", "mail", "music"]), ["1", "web", "mail", "mus…"]);
+        assert_eq!(short(&["main-1", "main-2", "chat"]), ["…-1", "…-2", "chat"]);
+        assert_eq!(short(&["mail 1", "mail 9", "mail 10", "mail 11"]), ["…1", "…9", "…10", "…11"]);
+        // One is the start of the others.
+        assert_eq!(short(&["mailbox", "mailbox 2"]), ["mai…", "…2"]);
+        assert_eq!(short(&["project-alpha", "project-beta"]), ["alp…", "beta"]);
+        // Some are alike for longer than others.
+        let three = ["web-client-1", "web-client-2", "web-server"];
+        assert_eq!(short(&three), ["…-1", "…-2", "ser…"]);
+        let groups = ["mail 1", "mail 2", "chat 1", "chat 2"];
+        assert_eq!(short(&groups), ["m…1", "m…2", "c…1", "c…2"]);
+        assert_eq!(short(&["пощата-1", "пощата-2"]), ["…-1", "…-2"]);
+        // With more room, there is more of them.
+        let long = ["HDA NVidia HDMI 1", "HDA NVidia HDMI 2", "Scarlett Solo USB"];
+        assert_eq!(apart(&long, 14), ["…NVidia HDMI 1", "…NVidia HDMI 2", "Scarlett Solo…"]);
+        assert_eq!(apart(&long, 20), long);
+        // Nothing helps against these, and nothing breaks.
+        assert_eq!(short(&["mailbox", "mailbox"]), ["mai…", "mai…"]);
+        for max in 0..8 {
+            assert!(apart(&groups, max).iter().all(|s| cells(s) <= max), "{max}");
         }
     }
 
