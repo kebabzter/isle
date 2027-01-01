@@ -1,0 +1,14 @@
+# Colours for isle from pywal. Copy this to ~/.config/wal/templates/isle.toml, and
+# run `ln -s ~/.cache/wal/isle.toml ~/.config/isle/colors.toml` once. isle mixes
+# `faint` from base and text, as pywal has no such colour.
+base = "{background}"
+bright = "{color15}"
+text = "{color7}"
+dim = "{color8}"
+green = "{color2}"
+aqua = "{color6}"
+blue = "{color4}"
+yellow = "{color3}"
+plum = "{color5}"
+clay = "{color1}"
+red = "{color1}"

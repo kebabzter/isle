@@ -5,7 +5,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Deserializer, de::Error};
+use serde::{
+    Deserialize, Deserializer,
+    de::{DeserializeOwned, Error},
+};
 
 use crate::{
     habits::{Habits, Hours, WeekStart},
@@ -21,6 +24,9 @@ use crate::{
 /// Every setting with its default, to start from. They have a `#` in front, so
 /// that better defaults reach those who keep the whole file.
 pub const EXAMPLE: &str = include_str!("../contrib/config.toml");
+
+const SETTINGS: &str = "config.toml";
+const COLORS: &str = "colors.toml";
 
 /// Terminals to look for if the settings name none.
 const TERMINALS: [&str; 7] =
@@ -271,12 +277,18 @@ pub fn crashes_path() -> PathBuf {
 
 /// The file with the settings.
 pub fn path() -> PathBuf {
-    xdg("XDG_CONFIG_HOME", ".config").join("config.toml")
+    xdg("XDG_CONFIG_HOME", ".config").join(SETTINGS)
+}
+
+/// Colours that a program makes, such as pywal or matugen.
+pub fn colors_path() -> PathBuf {
+    xdg("XDG_CONFIG_HOME", ".config").join(COLORS)
 }
 
 /// A line of the settings that makes no sense, and was left out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Problem {
+    file: &'static str,
     /// Counted from 1, or 0 for all of it.
     line: usize,
     what: String,
@@ -285,8 +297,8 @@ pub struct Problem {
 impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self.line {
-            0 => write!(f, "config.toml: {}", self.what),
-            line => write!(f, "config.toml, line {line}: {}", self.what),
+            0 => write!(f, "{}: {}", self.file, self.what),
+            line => write!(f, "{}, line {line}: {}", self.file, self.what),
         }
     }
 }
@@ -294,7 +306,8 @@ impl fmt::Display for Problem {
 impl Config {
     /// The settings, and what was wrong with them.
     pub fn load() -> (Config, Vec<Problem>) {
-        match fs::read_to_string(path()) {
+        let unread = |file, e| Problem { file, line: 0, what: format!("cannot read it: {e}") };
+        let (config, mut problems) = match fs::read_to_string(path()) {
             Ok(text) => {
                 let (config, mut problems) = Config::parse(&text);
                 problems.extend(missing_tabs(&text, &config.tabs, &tabs_dir()));
@@ -302,25 +315,52 @@ impl Config {
                 (config, problems)
             }
             Err(e) if e.kind() == ErrorKind::NotFound => Config::parse(""),
-            Err(e) => {
-                let problem = Problem { line: 0, what: format!("cannot read it: {e}") };
-                (Config::default().checked(), vec![problem])
+            Err(e) => (Config::default().checked(), vec![unread(SETTINGS, e)]),
+        };
+        match fs::read_to_string(colors_path()) {
+            Ok(text) => {
+                let (config, more) = config.with_colors(&text);
+                problems.extend(more);
+                return (config, problems);
             }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => problems.push(unread(COLORS, e)),
         }
+        (config, problems)
+    }
+
+    pub fn parse(text: &str) -> (Config, Vec<Problem>) {
+        let (config, problems) = Config::lenient::<Config>(SETTINGS, text);
+        (config.checked(), problems)
+    }
+
+    /// With the colours from a program. Those in the settings go over them.
+    fn with_colors(mut self, text: &str) -> (Config, Vec<Problem>) {
+        let (mut colors, problems) = Config::lenient::<BTreeMap<Shade, Rgb>>(COLORS, text);
+        let found = |shade| colors.get(&shade).copied();
+        if let (Some(base), Some(ink), None) =
+            (found(Shade::Base), found(Shade::Text), found(Shade::Faint))
+        {
+            // pywal has nothing between the background and the text.
+            colors.insert(Shade::Faint, base.mix(ink, 0.2));
+        }
+        colors.extend(self.own_colors);
+        self.own_colors = colors;
+        (self.checked(), problems)
     }
 
     /// A mistake costs the line it is on, and the others still count.
-    pub fn parse(text: &str) -> (Config, Vec<Problem>) {
+    fn lenient<T: DeserializeOwned + Default>(file: &'static str, text: &str) -> (T, Vec<Problem>) {
         /// With this many, it is no file with settings.
         const MOST: usize = 50;
         let mut lines: Vec<&str> = text.lines().collect();
         let mut problems = Vec::new();
         while problems.len() < MOST {
             let text = lines.join("\n");
-            let error = match toml::from_str::<Config>(&text) {
-                Ok(config) => {
+            let error = match toml::from_str(&text) {
+                Ok(read) => {
                     problems.sort_by_key(|p: &Problem| p.line);
-                    return (config.checked(), problems);
+                    return (read, problems);
                 }
                 Err(error) => error,
             };
@@ -330,10 +370,10 @@ impl Config {
                 Some((from, to)) => (from, to, "a ] is missing".to_owned()),
                 None => (at, section(&lines, at), plain(error.message())),
             };
-            problems.push(Problem { line: from + 1, what });
+            problems.push(Problem { file, line: from + 1, what });
             lines[from..to].fill("");
         }
-        (Config::default().checked(), problems)
+        (T::default(), problems)
     }
 
     /// A frame suits a square box, as in a terminal. Round corners look better
@@ -410,7 +450,7 @@ fn missing_tabs(text: &str, tabs: &[Slide], dir: &Path) -> Vec<Problem> {
             Some((0..=2, near)) => format!("{name} is unknown, maybe {near}?"),
             _ => trouble.what,
         };
-        Some(Problem { line, what })
+        Some(Problem { file: SETTINGS, line, what })
     };
     tabs.iter().filter_map(problem).collect()
 }
@@ -654,7 +694,8 @@ mod tests {
         ] {
             let (c, problems) = Config::parse(text);
             assert_eq!((c.top, c.radius, c.pdf_dirs.len()), (1, 5.0, 2), "{text}");
-            assert_eq!(problems, [Problem { line, what: "a ] is missing".into() }], "{text}");
+            let said: Vec<String> = problems.iter().map(Problem::to_string).collect();
+            assert_eq!(said, [format!("config.toml, line {line}: a ] is missing")], "{text}");
         }
         assert_eq!(parse("pdf_dirs = [\n  'a', # one ]\n  'b=c',\n]\ntop = 2").top, 2);
         let (c, problems) = Config::parse("\u{0}garbage\n\n???");
@@ -672,6 +713,49 @@ mod tests {
         let (c, problems) = Config::parse("theme = 'catpuccin'");
         assert_eq!(c.colors.base, Theme::default().base);
         assert_eq!(problems[0].what, "catpuccin is unknown, maybe catppuccin?");
+    }
+
+    #[test]
+    fn colours_of_a_program_go_between_the_theme_and_the_settings() {
+        let text = "base = '#111111'\ntext = '#bbbbbb'\nplum = '#222222'\nblack = '#000000'\n\
+            dim = 'grey'\n";
+        let settings = parse("theme = 'nord'\nradius = 3\n[colors]\nplum = '#010203'");
+        let (c, problems) = settings.with_colors(text);
+        assert_eq!((c.radius, c.colors.base, c.colors.plum), (3.0, Rgb(17, 17, 17), Rgb(1, 2, 3)));
+        assert_eq!(c.colors.red, Palette::Nord.colors(Mode::Dark).red);
+        assert_eq!(c.colors.faint, Rgb(51, 51, 51), "a little of the text");
+        let said: Vec<String> = problems.iter().map(Problem::to_string).collect();
+        assert_eq!(
+            said,
+            [
+                "colors.toml, line 4: black is unknown",
+                "colors.toml, line 5: expected #rrggbb, got \"grey\"",
+            ]
+        );
+        let (c, problems) = parse("").with_colors("");
+        assert_eq!((c.colors.faint, problems.len()), (Theme::default().faint, 0));
+    }
+
+    #[test]
+    fn the_templates_have_a_colour_for_everything() {
+        for (text, known) in [
+            (include_str!("../contrib/colors/matugen.toml"), ["{{colors.", ".default.hex}}"]),
+            (include_str!("../contrib/colors/pywal.toml"), ["{", "}"]),
+        ] {
+            let mut filled = String::new();
+            for line in text.lines() {
+                let Some((name, value)) = line.split_once(" = ").filter(|_| !line.starts_with('#'))
+                else {
+                    assert!(!line.contains(['{', '}']), "it would be filled in as well: {line}");
+                    continue;
+                };
+                let value = value.trim_matches('"');
+                assert!(value.starts_with(known[0]) && value.ends_with(known[1]), "{line}");
+                filled += &format!("{name} = '#0000ff'\n");
+            }
+            let (c, problems) = parse("").with_colors(&filled);
+            assert_eq!((c.own_colors.len(), problems.len()), (12, 0), "{filled}");
+        }
     }
 
     #[test]

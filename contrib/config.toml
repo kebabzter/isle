@@ -106,7 +106,8 @@
 # sleep = "systemctl suspend"
 # restart = ""         # nothing takes it away
 
-# Colours in place of those from the theme.
+# Colours in place of those from the theme, and from colors.toml next to this
+# file, which pywal or matugen can write.
 [colors]
 # A shade lighter than the windows, so that the island stands out.
 #base = "#2B281F"
