@@ -1,6 +1,6 @@
 //! Surfaces, input and frame timing.
 //!
-//! Each monitor has a thin invisible strip at its top edge that notices the
+//! Each monitor has a thin strip at its top edge that notices the
 //! pointer. The island itself is one surface that exists only while something
 //! is shown, so a hidden island costs the compositor nothing.
 
@@ -53,6 +53,7 @@ use crate::{
     gesture::{Drag, Gesture, Scroll, Target},
     ipc, keys,
     launch::{self, Clips, History, Launcher, Mode, Target as Launch},
+    line::{self, Line},
     notes::Note,
     render::{
         Canvas, Fonts, Frame, Rect, Scene,
@@ -241,7 +242,7 @@ struct Screen {
     edge: Option<Strip>,
 }
 
-/// An invisible surface that only takes input.
+/// A surface that takes input. Only a line may be seen on it.
 struct Strip {
     layer: LayerSurface,
     viewport: WpViewport,
@@ -251,6 +252,8 @@ struct Strip {
     below: bool,
     /// Part that lets input through, in island coordinates.
     hole: Rect,
+    /// What is drawn on it.
+    line: Line,
 }
 
 impl Drop for Strip {
@@ -692,6 +695,13 @@ impl App {
     }
 
     fn tick(&mut self, now: Instant) {
+        self.tick_island(now);
+        if let Err(e) = self.draw_lines() {
+            eprintln!("isle: cannot draw the workspaces: {e:#}");
+        }
+    }
+
+    fn tick_island(&mut self, now: Instant) {
         self.model.settle_volume(now);
         if let Some((_, Action::VolumeSlider)) = self.drag {
             // Holding still is part of dragging.
@@ -881,7 +891,15 @@ impl App {
         layer.set_exclusive_zone(-1);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.commit();
-        Strip { layer, viewport, mapped: false, size: (0, 0), below: false, hole: Rect::default() }
+        Strip {
+            layer,
+            viewport,
+            mapped: false,
+            size: (0, 0),
+            below: false,
+            hole: Rect::default(),
+            line: Line::default(),
+        }
     }
 
     /// Watch the top edge of every monitor, except below fullscreen windows.
@@ -893,14 +911,46 @@ impl App {
                 continue;
             }
             let edge = wanted.then(|| {
-                let size = (self.config.edge_width, 2);
-                self.strip(&screen.output, size, Anchor::TOP, "isle-edge")
+                let size = (self.config.edge_width, line::HEIGHT as u32);
+                let edge = self.strip(&screen.output, size, Anchor::TOP, "isle-edge");
+                // The line must not be in the way of what is below it.
+                if let Ok(region) = Region::new(&self.compositor) {
+                    region.add(0, 0, size.0 as i32, 2);
+                    edge.layer.wl_surface().set_input_region(Some(region.wl_region()));
+                }
+                edge
             });
             self.screens[i].edge = edge;
             if !wanted && self.mouse.is_none() {
                 self.ui.edge_gone(&self.screens[i].name, Instant::now());
             }
         }
+    }
+
+    /// Show the workspaces of each monitor at its top edge, except where the
+    /// island is right now.
+    fn draw_lines(&mut self) -> Result<()> {
+        let island = self.island.as_ref().filter(|_| self.shown != View::Hidden);
+        let island = island.map(|i| i.monitor.as_str());
+        for screen in &mut self.screens {
+            let Some(edge) = screen.edge.as_mut().filter(|e| e.mapped) else { continue };
+            let line = match island == Some(&screen.name) {
+                true => Line::default(),
+                false => Line::new(&self.model.hypr, &screen.name),
+            };
+            if line == edge.line {
+                continue;
+            }
+            let (w, h) = edge.size;
+            let (buffer, data) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)?;
+            line.draw(&mut Canvas::new(data, w, h), w, &self.config.colors);
+            let surface = edge.layer.wl_surface();
+            surface.damage_buffer(0, 0, w, h);
+            buffer.attach_to(surface)?;
+            edge.layer.commit();
+            edge.line = line;
+        }
+        Ok(())
     }
 
     fn ensure_island(&mut self, now: Instant) {

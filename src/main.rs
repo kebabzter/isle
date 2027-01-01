@@ -6,6 +6,7 @@ mod ical;
 mod ipc;
 mod keys;
 mod launch;
+mod line;
 mod notes;
 mod preview;
 mod render;
