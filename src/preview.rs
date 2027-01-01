@@ -24,7 +24,7 @@ use crate::{
     views,
 };
 
-pub const SAMPLES: [&str; 135] = [
+pub const SAMPLES: [&str; 138] = [
     "bar",
     "ws",
     "ws-many",
@@ -74,8 +74,10 @@ pub const SAMPLES: [&str; 135] = [
     "own-wait",
     "own-failed",
     "own-missing",
+    "system-light",
     "system-bt",
     "system-bt-only",
+    "system-most",
     "sum",
     "windows",
     "restart",
@@ -152,6 +154,7 @@ pub const SAMPLES: [&str; 135] = [
     "hint-plans-focus",
     "hint-timer-set",
     "hint-system",
+    "hint-system-light",
     "hint-system-bt",
     "hint-load",
     "hint-inbox",
@@ -292,6 +295,7 @@ fn model() -> Model {
     });
     m.battery = Some(Battery { percent: 73, plugged: false, charging: false, minutes: Some(194) });
     m.net = Some(Net::Wifi { ssid: "home network".into(), strength: 78 });
+    m.brightness = Some(Light { level: 240, max: 1000 });
     m.dnd = Some(false);
     m.player = Some(Player {
         app: "spotifast".into(),
@@ -596,7 +600,7 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
             ui.command(Command::Panel(Some(Slide::Time)), &m, now);
             ui.turn_month(2);
         }
-        "system-bt" | "system-bt-only" => {
+        "system-bt" | "system-bt-only" | "system-most" => {
             let device = |name: &str, battery, connected| Device {
                 path: name.into(),
                 name: name.into(),
@@ -611,11 +615,15 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
             ];
             m.devices[1].busy = true;
             if name == "system-bt-only" {
-                (m.battery, m.net, m.dnd) = (None, None, None);
+                (m.battery, m.net, m.dnd, m.brightness) = (None, None, None, None);
                 m.hypr.layouts.pop();
             }
             ui.command(Command::Panel(Some(Slide::System)), &m, now);
             ui.focus(PanelItem::Device(0));
+            if name == "system-most" {
+                m.devices.push(device("MX Master 3S", Some(40), true));
+                ui.focus(PanelItem::Device(3));
+            }
         }
         "sum" | "windows" | "restart" => {
             let mut apps = vec![
@@ -660,6 +668,10 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
             ui.launcher.set_entries(Mode::Clipboard, clips.entries(m.unix));
             ui.command(Command::Launch(Mode::Clipboard), &m, now);
         }
+        "system-light" => {
+            ui.command(Command::Panel(Some(Slide::System)), &m, now);
+            ui.focus(PanelItem::Light);
+        }
         "system-dnd" => {
             (m.dnd, m.hypr.layout) = (Some(true), 1);
             ui.command(Command::Panel(Some(Slide::System)), &m, now);
@@ -681,12 +693,12 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
         }
         "system-lone" => {
             m.hypr.layouts.truncate(1);
-            m.battery = None;
+            (m.battery, m.brightness) = (None, None);
             m.net = Some(Net::Wifi { ssid: "VIVACOM_FiberNet_5G_extended".into(), strength: 41 });
             ui.command(Command::Panel(Some(Slide::System)), &m, now);
         }
         "system-few" => {
-            (m.battery, m.net) = (None, None);
+            (m.battery, m.net, m.brightness) = (None, None, None);
             ui.command(Command::Panel(Some(Slide::System)), &m, now);
         }
         "system-many" => {

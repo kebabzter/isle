@@ -52,6 +52,7 @@ const PANEL: [&[(&str, &str, &str)]; 3] = [
     ],
     &[
         ("", "- =", "volume"),
+        ("", "[ ]", "brightness"),
         ("", "m", "mute"),
         ("", "i", "microphone"),
         ("", "o", "output"),

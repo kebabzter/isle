@@ -68,8 +68,8 @@ use crate::{
     scale::Scale,
     sources::{self, Controls, Meter, Reason},
     state::{
-        Action, Clip, Command, Event, Flash, Help, Model, Page, PanelItem, Push, Slide, Timer, Ui,
-        View,
+        Action, Clip, Command, Event, Flash, Help, Light, Model, Page, PanelItem, Push, Slide,
+        Timer, Ui, View,
     },
     tabs::{self, Plan, Run},
     views,
@@ -283,8 +283,8 @@ struct App {
     clear: Buffer,
 
     scene: Scene,
-    /// Whether the gauges in it measure the load.
-    scene_is_load: bool,
+    /// The slide with the same gauges as in it.
+    gauges: Slide,
     shown: View,
     slide: Slide,
     help: Help,
@@ -397,7 +397,7 @@ pub fn run(config: Config, problems: &[Problem], again: bool) -> Result<()> {
         pool,
         clear,
         scene: Scene::default(),
-        scene_is_load: false,
+        gauges: Slide::Sound,
         shown: View::Hidden,
         slide: Slide::Time,
         help: Help::Anywhere,
@@ -517,12 +517,10 @@ impl App {
                 // the answer to the key.
                 self.ui.show_flash(Flash::Volume, &self.model, now);
             }
-            Event::Command(Command::Light(by)) => {
-                self.controls.step_light(by);
-                if let Some(light) = self.model.brightness {
-                    self.ui.show_flash(Flash::Brightness(light), &self.model, now);
-                }
+            Event::Command(Command::Light(_)) if self.model.brightness.is_none() => {
+                self.fail("no screen with a backlight".into(), now);
             }
+            Event::Command(Command::Light(by)) => self.step_light(by, now),
             Event::Command(Command::ToggleMute) => self.act(Action::ToggleMute),
             Event::Command(Command::ToggleMic) => self.act(Action::ToggleMic),
             Event::Command(Command::StartTimer(minutes)) => {
@@ -830,6 +828,7 @@ impl App {
 
     fn tick_island(&mut self, now: Instant) {
         self.model.settle_volume(now);
+        self.model.settle_light(now);
         if let Some((_, Action::VolumeSlider)) = self.drag {
             // Holding still is part of dragging.
             self.ui.volume_changed(now);
@@ -885,11 +884,11 @@ impl App {
             if scene != self.scene {
                 // The load has nothing to do with the volume, so neither may
                 // start where the other one was.
-                let load = self.meter.is_some();
-                let glides = self.drag.is_none() && load == self.scene_is_load;
+                let gauges = self.ui.gauges();
+                let glides = self.drag.is_none() && gauges == self.gauges;
                 let glide = if glides { self.scene.gauges().count() } else { 0 };
                 let gauge_stays = glide > 0 && scene.gauges().next().is_some();
-                self.scene_is_load = load;
+                self.gauges = gauges;
                 self.motion.aim_gauges(scene.gauges(), glide, now);
                 let (cell, before) =
                     (self.fonts.cell(), self.scene.frame_target(self.fonts.cell()));
@@ -1489,6 +1488,11 @@ impl App {
                     self.set_volume(audio.stepped(*by), now);
                 }
             }
+            Action::LightStep(by) => {
+                if let Some(light) = self.model.brightness {
+                    self.set_light(light.stepped(*by), now);
+                }
+            }
             Action::ToggleMute => {
                 if let Some(audio) = &self.model.audio {
                     self.controls.perform(&Action::Mute(!audio.muted), false);
@@ -1702,6 +1706,22 @@ impl App {
         self.ui.volume_changed(now);
     }
 
+    fn set_light(&mut self, to: Light, now: Instant) {
+        if self.model.brightness.is_some_and(|light| light != to) {
+            self.model.set_light(to, now);
+            self.controls.set_light(to.level);
+        }
+    }
+
+    /// Make the screen brighter or darker with a key, and answer it also at the
+    /// end of the range, where nothing changes.
+    fn step_light(&mut self, by: i32, now: Instant) {
+        self.act(Action::LightStep(by));
+        if let Some(light) = self.model.brightness {
+            self.ui.show_flash(Flash::Brightness(light.seen()), &self.model, now);
+        }
+    }
+
     fn seek(&mut self, to: Duration, now: Instant) {
         let Some(player) = &mut self.model.player else {
             return;
@@ -1766,6 +1786,11 @@ impl App {
     fn dragged(&mut self, what: &Action, to: f32, now: Instant) {
         match what {
             Action::VolumeSlider => self.set_volume((to * 100.0).round() / 100.0, now),
+            Action::LightSlider => {
+                if let Some(light) = self.model.brightness {
+                    self.set_light(light.at(to.into()), now);
+                }
+            }
             Action::SeekSlider => {
                 self.model.seeking = self.model.player.as_ref().map(|p| p.length.mul_f32(to));
             }
@@ -1810,7 +1835,9 @@ impl App {
                     {
                         // Meant for the glyph that was here until just now.
                     }
-                    Some(what @ (Action::VolumeSlider | Action::SeekSlider)) => {
+                    Some(
+                        what @ (Action::VolumeSlider | Action::LightSlider | Action::SeekSlider),
+                    ) => {
                         let (left, width) = self.scene.extent(cell, centre, &hit);
                         let value = self.slider_value(&what);
                         let drag = Drag::new(left, width, at.0, value, self.modifiers.shift);
@@ -1831,6 +1858,7 @@ impl App {
     fn slider_value(&self, what: &Action) -> f32 {
         match what {
             Action::VolumeSlider => self.model.audio.as_ref().map_or(0.0, |a| a.volume),
+            Action::LightSlider => self.model.brightness.map_or(0.0, Light::seen),
             _ => {
                 let length = self.model.player.as_ref().map_or(0.0, |p| p.length.as_secs_f32());
                 self.model.position().as_secs_f32() / length.max(1.0)
@@ -1894,6 +1922,14 @@ impl App {
                     to = (to * 100.0).round() / 100.0;
                 }
                 self.set_volume(to, now);
+            }
+            Target::Light => {
+                // Less than a notch could be less than one level, and get lost.
+                let notches = -gesture.rows(down, now);
+                let step = if self.modifiers.shift { 1 } else { 2 };
+                if notches != 0 {
+                    self.act(Action::LightStep(notches * step));
+                }
             }
             Target::Timer => {
                 let notches = -gesture.rows(down, now);
@@ -2068,6 +2104,9 @@ impl App {
                 self.act(Action::VolumeStep(if c == '-' { -step } else { step }));
                 return self.ui.show_flash(Flash::Volume, &self.model, self.typed_at);
             }
+            (Some(c @ ('[' | ']')), _) => {
+                return self.step_light(if c == '[' { -step } else { step }, self.typed_at);
+            }
             _ if repeated => return,
             _ => {}
         }
@@ -2157,6 +2196,7 @@ impl App {
             Some(PanelItem::Volume) if across != 0 => {
                 self.act(Action::VolumeStep(across * step));
             }
+            Some(PanelItem::Light) if across != 0 => self.act(Action::LightStep(across * step)),
             Some(PanelItem::Player) if across != 0 => {
                 self.act(Action::SeekStep((across * step) as i64));
             }
@@ -2166,7 +2206,8 @@ impl App {
 
     fn toggle(&mut self) {
         let action = match self.ui.item(&self.model) {
-            None => return,
+            // It cannot be switched off.
+            None | Some(PanelItem::Light) => return,
             // Back to today.
             Some(PanelItem::Calendar) => return self.ui.turn_month(0),
             Some(PanelItem::Timer) => Action::ToggleTimer,

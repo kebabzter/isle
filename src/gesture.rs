@@ -47,6 +47,8 @@ impl Scroll {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Volume,
+    /// The light of the screen.
+    Light,
     /// The slides of the panel.
     Slides,
     /// The entries of the launcher.
