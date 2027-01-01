@@ -64,6 +64,8 @@ pub struct Config {
     /// Picture behind the lock screen, which blurs it. Empty for the wallpaper
     /// that hyprpaper shows.
     pub lock_picture: PathBuf,
+    /// Whether a finger opens the lock screen as well. fprintd has to know it.
+    pub fingerprint: bool,
     /// Empty for `$TERMINAL`, or else the first one that is installed.
     pub terminal: String,
     /// Empty for `$EDITOR`, or else the first one that is installed.
@@ -212,6 +214,7 @@ impl Default for Config {
             week_start: WeekStart::default(),
             players: Vec::new(),
             lock_picture: PathBuf::new(),
+            fingerprint: false,
             terminal: String::new(),
             editor: String::new(),
             pdf_viewer: "xdg-open".into(),

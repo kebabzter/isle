@@ -2,11 +2,13 @@
 //!
 //! It is a program of its own, so restarting the island cannot open the screen.
 //! The compositor keeps everything hidden until this program says that the
-//! password was right, also if it crashes. In that case it starts over.
+//! password or the finger was right, also if it crashes. In that case it starts
+//! over.
 
 mod auth;
 mod backdrop;
 mod dots;
+mod finger;
 mod screen;
 
 use std::{
@@ -17,7 +19,7 @@ use std::{
     os::{fd::OwnedFd, unix::fs::FileExt},
     panic::{AssertUnwindSafe, catch_unwind},
     process::{self, Command, Stdio},
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -152,11 +154,14 @@ pub fn stay(now: bool) -> Result<()> {
             say_locked();
         }
     };
+    // They still count after a crash.
+    let wrong_fingers = Arc::default();
     let mut crashes = 0;
     loop {
         let since = Instant::now();
         let calm = now || locked.get();
-        let hold = || screen::hold(&config, calm, &open, &on_locked, &|| claim.open());
+        let hold =
+            || screen::hold(&config, calm, &open, &wrong_fingers, &on_locked, &|| claim.open());
         let problem = match catch_unwind(AssertUnwindSafe(hold)) {
             Ok(Ok(())) => return Ok(()),
             Ok(Err(e)) => format!("{e:#}"),
