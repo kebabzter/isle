@@ -24,12 +24,17 @@ pub fn scene(ui: &Ui, model: &Model, theme: &Theme) -> Scene {
             None => Scene::default(),
         },
         (View::Flash, Some(f)) => flash::scene(f, model, theme),
-        (View::Workspaces, _) => workspaces::scene(ui, model, theme),
+        (View::Workspaces, _) => workspaces::scene(&ui.monitor, model, theme),
         (View::Bar | View::Flash, _) => bar::scene(ui, model, theme),
         (View::Panel, _) => panel::scene(ui, model, theme),
         (View::Launcher, _) => launcher::scene(ui, model, theme),
         (View::Help, _) => help::scene(ui, model, theme),
     }
+}
+
+/// The workspaces of a monitor that the island is not on.
+pub fn workspaces(monitor: &str, model: &Model, theme: &Theme) -> Scene {
+    workspaces::scene(monitor, model, theme)
 }
 
 /// Whether the view changes by itself, and how often it wants a redraw.

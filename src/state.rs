@@ -1129,6 +1129,8 @@ pub struct Ui {
     workspaces_at: Option<Instant>,
     /// They stay until then, even if the key is let go.
     arrived: Option<Instant>,
+    /// Every monitor shows its own, as the key was held for that.
+    everywhere: bool,
     /// Workspaces are visible until then.
     workspaces: Option<Instant>,
 }
@@ -1162,6 +1164,7 @@ impl Ui {
             held: None,
             workspaces_at: None,
             arrived: None,
+            everywhere: false,
             workspaces: None,
         }
     }
@@ -1540,9 +1543,8 @@ impl Ui {
                 if self.workspaces.is_some() {
                     // Still there from last time, so just stay.
                     self.workspaces = Some(now + HOLD_LIMIT);
-                } else {
-                    self.workspaces_at = Some(now + HOLD);
                 }
+                self.workspaces_at = Some(now + HOLD).filter(|_| !self.is_everywhere());
             }
             Command::Release => {
                 self.held = None;
@@ -1586,8 +1588,14 @@ impl Ui {
         }
     }
 
+    /// Whether the other monitors show their workspaces as well.
+    pub fn is_everywhere(&self) -> bool {
+        self.everywhere && self.view() == View::Workspaces
+    }
+
     fn show_workspaces(&mut self, model: &Model, now: Instant) {
         self.workspaces_at = None;
+        self.everywhere &= self.workspaces.is_some();
         if self.is_modal() {
             return;
         }
@@ -1828,6 +1836,7 @@ impl Ui {
         self.shown.extend(over.map(|(id, _)| id));
         if self.workspaces_at.is_some_and(|at| now >= at) {
             self.show_workspaces(model, now);
+            self.everywhere = self.workspaces.is_some();
         }
         if self.hide_at.is_some_and(|at| now >= at) {
             self.hide_at = None;
@@ -2002,6 +2011,38 @@ mod tests {
         assert_eq!(ui.view(), View::Workspaces);
         ui.tick(&m, t + MS(6000));
         assert_eq!(ui.view(), View::Hidden);
+    }
+
+    #[test]
+    fn only_holding_the_key_shows_them_on_every_monitor() {
+        let (mut ui, t) = ui();
+        let m = model(false);
+        // A quick switch is about the monitor one is on.
+        ui.command(Command::Hold, &m, t);
+        ui.command(Command::Combo, &m, t + MS(50));
+        ui.workspace_changed(&m, true, t + MS(60));
+        assert_eq!((ui.view(), ui.is_everywhere()), (View::Workspaces, false));
+        ui.command(Command::Release, &m, t + MS(100));
+
+        // Holding the key while they are still there brings the others.
+        ui.command(Command::Hold, &m, t + MS(300));
+        ui.tick(&m, t + MS(400));
+        assert!(!ui.is_everywhere());
+        ui.tick(&m, t + MS(530));
+        assert!(ui.is_everywhere());
+        // They stay for a switch, and all go together.
+        ui.command(Command::Combo, &m, t + MS(900));
+        ui.workspace_changed(&m, true, t + MS(910));
+        assert!(ui.is_everywhere());
+        ui.command(Command::Release, &m, t + MS(1000));
+        ui.tick(&m, t + MS(2000));
+        assert!(ui.is_everywhere());
+        ui.tick(&m, t + MS(2200));
+        assert_eq!((ui.view(), ui.is_everywhere()), (View::Hidden, false));
+
+        // The next switch starts over.
+        ui.workspace_changed(&m, true, t + MS(5000));
+        assert_eq!((ui.view(), ui.is_everywhere()), (View::Workspaces, false));
     }
 
     #[test]

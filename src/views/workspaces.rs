@@ -7,11 +7,10 @@ use crate::{
 /// Between the workspaces and the clock.
 const GAP: f32 = 2.0;
 
-/// All workspaces and what runs on them, and the time, shown while the main key
-/// is held.
-pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
+/// The workspaces of one monitor and what runs on them, and the time.
+pub fn scene(on: &str, model: &Model, t: &Theme) -> Scene {
     let mut s = Scene { rows: 1.0, pad_y: 3, ..Scene::default() };
-    let list = &model.hypr.workspaces;
+    let list: Vec<&Workspace> = model.hypr.workspaces.iter().filter(|w| w.monitor == on).collect();
     let monitor = |w: &Workspace| model.hypr.monitors.iter().find(|m| m.workspace == w.name);
     let time = model.now.strftime("%H:%M").to_string();
     // The battery only matters here once it runs low.
@@ -27,30 +26,20 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
         2 => monitor(w).is_some(),
         _ => false,
     };
-    // Those of one monitor stand together.
-    let splits = list.windows(2).filter(|w| w[0].monitor != w[1].monitor).count();
-    let wide = |tight| {
-        let labels = list.iter().map(|w| cells(&label(w, named(w, tight), tight)) + 1);
-        labels.sum::<usize>() + splits
-    };
+    let wide =
+        |tight| list.iter().map(|w| cells(&label(w, named(w, tight), tight)) + 1).sum::<usize>();
     let room = (bar::MAX as usize - 2).saturating_sub(status);
     let tight = (0..4).find(|tight| wide(*tight) <= room).unwrap_or(4);
 
     // The padding of the names reaches into the margin of the box.
     let mut col = -1.0;
-    let mut before = None;
-    for w in list {
-        if before.is_some_and(|monitor| monitor != &w.monitor) {
-            s.ops.push(Op::Split { col, row: 0.0 });
-            col += 1.0;
-        }
-        before = Some(&w.monitor);
+    for w in &list {
         let here = monitor(w);
         let text = label(w, named(w, tight), tight);
         s.click(col, 0.0, cells(&text) as f32, Action::Workspace(w.name.clone()));
         col = match here {
-            Some(m) if m.name == ui.monitor => s.inverse(col, 0.0, text, t.base, t.bright),
-            // Visible on another monitor.
+            Some(m) if m.focused => s.inverse(col, 0.0, text, t.base, t.bright),
+            // On screen, but the keyboard is on another monitor.
             Some(_) => {
                 let cells = cells(&text) as u16;
                 s.ops.push(Op::Outline { col, row: 0.0, cells, color: t.dim });

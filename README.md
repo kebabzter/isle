@@ -7,7 +7,7 @@ It looks like a terminal: one font, few colours, no gradients. One box grows and
 | View | Shows | Opens with |
 |---|---|---|
 | Bar | Playing track, timer, sound, unread notifications, DND, network, battery, layout, clock | Pointer at the top edge, or `isle peek` |
-| Workspaces | Each workspace and its apps, by monitor as they stand on the desk, the time, a low battery. Filled is where you are, outlined is what another monitor shows | Holding `SUPER`, or for a moment after going to another one |
+| Workspaces | The workspaces of that monitor and their apps, the time, a low battery. Filled is where you are, outlined is on screen without the keyboard | Holding `SUPER`, on every monitor. After going to another one, for a moment and only there |
 | Line | A segment for each workspace of that monitor. The wide one is on screen, red ones want attention. It is quieter where the keyboard is not | Always, at the top edge, except over fullscreen windows |
 | Flash | What just changed: volume, layout, track, charger, low battery, network, an app that wants attention | By itself, for a moment |
 | Music | Track, progress, controls | `isle music` |

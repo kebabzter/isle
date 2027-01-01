@@ -141,11 +141,6 @@ pub enum Op {
         row: f32,
         color: Rgb,
     },
-    /// A thin upright line between two groups.
-    Split {
-        col: f32,
-        row: f32,
-    },
     /// An outline with the size of a filled background, around so many cells.
     Outline {
         col: f32,
@@ -674,11 +669,6 @@ impl Paint<'_> {
                 Op::Dot { col, row, color } => {
                     let r = Rect::new(px(*col) - 2, py(*row) + cell.h - 3, 4, 2);
                     canvas.fill(r, *color);
-                }
-                Op::Split { col, row } => {
-                    let inset = chip_inset(cell);
-                    let r = Rect::new(px(*col), py(*row) + inset, 1, cell.h - 2 * inset);
-                    canvas.fill(r, t.dim.mix(t.base, 0.4));
                 }
                 Op::Outline { col, row, cells, color } => {
                     let inset = chip_inset(cell);

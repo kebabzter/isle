@@ -1,8 +1,9 @@
 //! Surfaces, input and frame timing.
 //!
-//! Each monitor has a thin strip at its top edge that notices the
-//! pointer. The island itself is one surface that exists only while something
-//! is shown, so a hidden island costs the compositor nothing.
+//! Each monitor has a thin strip at its top edge that notices the pointer and
+//! shows a line for the workspaces. The island itself is one surface that exists
+//! only while something is shown, so a hidden island costs the compositor
+//! nothing. While the main key is held, the other monitors have one as well.
 
 use std::time::{Duration, Instant};
 
@@ -273,6 +274,60 @@ struct Island {
     painted: Rect,
 }
 
+impl Island {
+    /// Whether the compositor wants another picture by now.
+    fn is_free(&self, now: Instant) -> bool {
+        self.configured && self.waiting.is_none_or(|since| now >= since + LOST_FRAME)
+    }
+
+    /// Show a new picture, with the box at some place on it.
+    #[allow(clippy::too_many_arguments)]
+    fn present(
+        &mut self,
+        buffer: &Buffer,
+        rect: Rect,
+        input: Rect,
+        (w, h): (i32, i32),
+        compositor: &CompositorState,
+        qh: &QueueHandle<App>,
+        now: Instant,
+    ) -> Result<()> {
+        let surface = self.layer.wl_surface();
+        if input != self.input || self.painted.is_empty() {
+            let region = Region::new(compositor)?;
+            region.add(input.x, input.y, input.w, input.h);
+            surface.set_input_region(Some(region.wl_region()));
+            self.input = input;
+        }
+        let rect = rect.intersect(&Rect::new(0, 0, w, h));
+        let damage = rect.union(&self.painted);
+        surface.damage_buffer(damage.x, damage.y, damage.w, damage.h);
+        self.painted = rect;
+        surface.frame(qh, FrameCallbackData(surface.clone()));
+        self.waiting = Some(now);
+        buffer.attach_to(surface)?;
+        self.layer.commit();
+        Ok(())
+    }
+
+    /// When to draw it next, if there is a reason to.
+    fn next_frame(&self, now: Instant) -> Instant {
+        // The frame callback wakes us before this.
+        self.waiting.map_or(now, |since| since + LOST_FRAME)
+    }
+}
+
+/// The workspaces of another monitor, next to those on the island. It trades
+/// places with the island when the focus goes there.
+struct Twin {
+    island: Island,
+    scene: Scene,
+    motion: Motion,
+    dirty: bool,
+    /// It fades out.
+    leaving: bool,
+}
+
 /// The pointer, while it is on the island.
 struct Mouse {
     at: (f64, f64),
@@ -309,6 +364,7 @@ struct App {
     edge_from: (f64, f64),
     /// When the volume gauge last unfolded on the bar.
     unfolded: Option<Instant>,
+    twins: Vec<Twin>,
     island: Option<Island>,
     pool: SlotPool,
     clear: Buffer,
@@ -394,6 +450,7 @@ pub fn run(config: Config, problem: Option<String>) -> Result<()> {
         scrims: Vec::new(),
         edge_from: (0.0, 0.0),
         unfolded: None,
+        twins: Vec::new(),
         island: None,
         pool,
         clear,
@@ -666,15 +723,13 @@ impl App {
     /// When to wake up if nothing happens until then.
     fn next_deadline(&self, now: Instant) -> Option<Instant> {
         let ui = [self.ui.next_deadline(), self.model.next_deadline()].into_iter().flatten().min();
+        let twins = self.twins.iter().filter(|t| t.island.configured);
+        let twins = twins.filter(|t| t.dirty || !t.motion.settled());
+        let ui = twins.map(|t| t.island.next_frame(now)).chain(ui).min();
         let Some(island) = self.island.as_ref().filter(|i| i.configured) else {
             return ui;
         };
-        let frame = match island.waiting {
-            // The frame callback wakes us before this.
-            Some(since) if self.dirty || self.moving(now) => Some(since + LOST_FRAME),
-            None if self.dirty || self.moving(now) => Some(now),
-            _ => None,
-        };
+        let frame = (self.dirty || self.moving(now)).then(|| island.next_frame(now));
         let content = match self.shown {
             View::Hidden => None,
             _ if views::animates(&self.ui, &self.model) => Some(now + BEAT),
@@ -701,6 +756,9 @@ impl App {
 
     fn tick(&mut self, now: Instant) {
         self.tick_island(now);
+        if let Err(e) = self.tick_twins(now) {
+            eprintln!("isle: cannot draw on another monitor: {e:#}");
+        }
         if let Err(e) = self.draw_lines() {
             eprintln!("isle: cannot draw the workspaces: {e:#}");
         }
@@ -773,8 +831,7 @@ impl App {
         let Some(island) = &self.island else { return };
         // A notice that outlives the bar no longer catches clicks.
         self.dirty |= input != island.input;
-        let free = island.waiting.is_none_or(|since| now >= since + LOST_FRAME);
-        if island.configured && free && (self.dirty || self.moving(now)) {
+        if island.is_free(now) && (self.dirty || self.moving(now)) {
             if let Err(e) = self.draw(now) {
                 eprintln!("isle: cannot draw: {e:#}");
             }
@@ -786,6 +843,92 @@ impl App {
         if let Err(e) = self.cut_scrim() {
             eprintln!("isle: cannot set the input area: {e:#}");
         }
+    }
+
+    /// While the main key is held, every other monitor shows its workspaces too.
+    fn tick_twins(&mut self, now: Instant) -> Result<()> {
+        let here = self.island.as_ref().map(|i| i.monitor.clone());
+        let wanted = here.is_some() && self.ui.is_everywhere();
+        if wanted {
+            for at in 0..self.screens.len() {
+                let Screen { name, output, .. } = &self.screens[at];
+                let there = self.twins.iter().any(|t| t.island.monitor == *name);
+                // A film goes on without them.
+                if there || here.as_ref() == Some(name) || self.model.hypr.fullscreen_on(name) {
+                    continue;
+                }
+                self.twins.push(Twin {
+                    island: self.surface_on(output, name),
+                    scene: Scene::default(),
+                    motion: Motion::closed(self.fonts.cell(), now),
+                    dirty: true,
+                    leaving: false,
+                });
+            }
+        }
+
+        let (cell, top, size) = (self.fonts.cell(), self.config.top, self.size());
+        for twin in &mut self.twins {
+            let covered = self.model.hypr.fullscreen_on(&twin.island.monitor);
+            if !wanted || covered || here.as_ref() == Some(&twin.island.monitor) {
+                if !std::mem::replace(&mut twin.leaving, true) {
+                    twin.motion.fade_out(now);
+                }
+            } else {
+                let colors = &self.config.colors;
+                let mut scene = views::workspaces(&twin.island.monitor, &self.model, colors);
+                scene.border = self.config.border();
+                if twin.scene.cols == 0 {
+                    twin.motion = Motion::faded(scene.frame_target(cell), top, now);
+                }
+                if std::mem::take(&mut twin.leaving) || scene != twin.scene {
+                    twin.motion.aim(scene.frame_target(cell), top, now);
+                    twin.scene = scene;
+                    twin.dirty = true;
+                }
+            }
+            if !twin.island.is_free(now) || (!twin.dirty && twin.motion.settled()) {
+                continue;
+            }
+            twin.motion.step(now, self.config.motion);
+            let gauges = [0.0; GAUGES];
+            let paint = Paint {
+                scene: &twin.scene,
+                theme: &self.config.colors,
+                frame: twin.motion.frame(),
+                centre: size.0 / 2,
+                top: twin.motion.top.px(),
+                shift: 0,
+                reveal: 1.0,
+                cursor_on: false,
+                gauges: &gauges,
+                hover: None,
+                radius: self.config.radius,
+                opacity: twin.motion.opacity.pos / 255.0,
+            };
+            let input = if twin.leaving {
+                Rect::default()
+            } else {
+                input_area(twin.scene.frame_target(cell), size.0, top)
+            };
+            let (buffer, data) =
+                self.pool.create_buffer(size.0, size.1, size.0 * 4, wl_shm::Format::Argb8888)?;
+            let mut canvas = Canvas::new(data, size.0, size.1);
+            canvas.clear();
+            paint.draw(&mut canvas, &mut self.fonts);
+            twin.island.present(
+                &buffer,
+                paint.rect(),
+                input,
+                size,
+                &self.compositor,
+                &self.qh,
+                now,
+            )?;
+            twin.dirty = false;
+        }
+        self.twins.retain(|t| !t.leaving || !t.motion.settled());
+        Ok(())
     }
 
     /// Reading the sensors costs a little, so do it only for the slide.
@@ -936,10 +1079,11 @@ impl App {
     /// island is right now.
     fn draw_lines(&mut self) -> Result<()> {
         let island = self.island.as_ref().filter(|_| self.shown != View::Hidden);
-        let island = island.map(|i| i.monitor.as_str());
+        let twins = self.twins.iter().filter(|t| !t.leaving).map(|t| &t.island);
+        let covered: Vec<&str> = island.into_iter().chain(twins).map(|i| &*i.monitor).collect();
         for screen in &mut self.screens {
             let Some(edge) = screen.edge.as_mut().filter(|e| e.mapped) else { continue };
-            let line = match island == Some(&screen.name) {
+            let line = match covered.contains(&&*screen.name) {
                 true => Line::default(),
                 false => Line::new(&self.model.hypr, &screen.name),
             };
@@ -962,14 +1106,37 @@ impl App {
         if self.island.as_ref().is_some_and(|i| i.monitor == self.ui.monitor) {
             return;
         }
-        self.island = None;
         self.mouse = None;
+        let there = |t: &Twin| t.island.monitor == self.ui.monitor && !t.leaving;
+        let twin = self.twins.iter().position(there);
+        if let (Some(at), Some(island)) = (twin, &mut self.island) {
+            let twin = &mut self.twins[at];
+            std::mem::swap(island, &mut twin.island);
+            std::mem::swap(&mut self.scene, &mut twin.scene);
+            std::mem::swap(&mut self.motion, &mut twin.motion);
+            (self.hover, self.dirty, twin.dirty) = (None, true, true);
+            return;
+        }
+        self.island = None;
         self.scrims.clear();
         let screen = self.screens.iter().find(|s| s.name == self.ui.monitor);
         let Some(output) = screen.or(self.screens.first()).map(|s| s.output.clone()) else {
             self.ui.close(now);
             return;
         };
+        let island = self.surface_on(&output, &self.ui.monitor);
+        if self.ui.is_modal() {
+            island.layer.set_keyboard_interactivity(interactivity(true));
+            island.layer.commit();
+        }
+        self.island = Some(Island { keyboard: self.ui.is_modal(), ..island });
+        self.scene = Scene::default();
+        self.motion = Motion::closed(self.fonts.cell(), now);
+        self.shown_at = now;
+        self.dirty = true;
+    }
+
+    fn surface_on(&self, output: &wl_output::WlOutput, monitor: &str) -> Island {
         let (w, h) = self.size();
         let surface = self.compositor.create_surface(&self.qh);
         let layer = self.layer_shell.create_layer_surface(
@@ -977,27 +1144,22 @@ impl App {
             surface,
             Layer::Overlay,
             Some(NAMESPACE),
-            Some(&output),
+            Some(output),
         );
         layer.set_anchor(Anchor::TOP);
         layer.set_size(w as u32, h as u32);
         layer.set_exclusive_zone(-1);
-        let keyboard = self.ui.is_modal();
-        layer.set_keyboard_interactivity(interactivity(keyboard));
+        layer.set_keyboard_interactivity(interactivity(false));
         layer.commit();
-        self.island = Some(Island {
+        Island {
             layer,
-            monitor: self.ui.monitor.clone(),
+            monitor: monitor.to_owned(),
             configured: false,
             waiting: None,
-            keyboard,
+            keyboard: false,
             input: Rect::default(),
             painted: Rect::default(),
-        });
-        self.scene = Scene::default();
-        self.motion = Motion::closed(self.fonts.cell(), now);
-        self.shown_at = now;
-        self.dirty = true;
+        }
     }
 
     fn size(&self) -> (i32, i32) {
@@ -1045,14 +1207,12 @@ impl App {
         Ok(())
     }
 
-    /// Take input where the box will be, up to the screen edge, so that moving
-    /// down from the edge never leaves the island.
     fn input_area(&self) -> Rect {
         if self.shown == View::Hidden || self.ui.is_ghost() {
             return Rect::default();
         }
         let f = self.scene.frame_target(self.fonts.cell());
-        Rect::new(self.size().0 / 2 - f.w / 2 - 6, 0, f.w + 12, self.config.top + f.h + 6)
+        input_area(f, self.size().0, self.config.top)
     }
 
     fn draw(&mut self, now: Instant) -> Result<()> {
@@ -1085,21 +1245,7 @@ impl App {
         canvas.clear();
         paint.draw(&mut canvas, &mut self.fonts);
 
-        let surface = island.layer.wl_surface();
-        if input != island.input || island.painted.is_empty() {
-            let region = Region::new(&self.compositor)?;
-            region.add(input.x, input.y, input.w, input.h);
-            surface.set_input_region(Some(region.wl_region()));
-            island.input = input;
-        }
-        let rect = paint.rect().intersect(&Rect::new(0, 0, w, h));
-        let damage = rect.union(&island.painted);
-        surface.damage_buffer(damage.x, damage.y, damage.w, damage.h);
-        island.painted = rect;
-        surface.frame(&self.qh, FrameCallbackData(surface.clone()));
-        island.waiting = Some(now);
-        buffer.attach_to(surface)?;
-        island.layer.commit();
+        island.present(&buffer, paint.rect(), input, (w, h), &self.compositor, &self.qh, now)?;
         self.dirty = false;
         Ok(())
     }
@@ -1751,6 +1897,12 @@ fn summary(problem: &str) -> String {
     format!("config.toml: {what}")
 }
 
+/// Take input where the box will be, up to the screen edge, so that moving down
+/// from the edge never leaves the island.
+fn input_area(f: Frame, width: i32, top: i32) -> Rect {
+    Rect::new(width / 2 - f.w / 2 - 6, 0, f.w + 12, top + f.h + 6)
+}
+
 fn interactivity(modal: bool) -> KeyboardInteractivity {
     if modal { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None }
 }
@@ -1781,7 +1933,8 @@ impl CompositorHandler for App {
         surface: &wl_surface::WlSurface,
         _: u32,
     ) {
-        if let Some(island) = self.island.as_mut().filter(|i| i.layer.wl_surface() == surface) {
+        let islands = self.twins.iter_mut().map(|t| &mut t.island).chain(&mut self.island);
+        for island in islands.filter(|i| i.layer.wl_surface() == surface) {
             island.waiting = None;
         }
     }
@@ -1828,6 +1981,7 @@ impl OutputHandler for App {
             return;
         };
         let gone = self.screens.remove(at);
+        self.twins.retain(|t| t.island.monitor != gone.name);
         if self.island.as_ref().is_some_and(|i| i.monitor == gone.name) {
             self.ui.close(Instant::now());
             self.shown = View::Hidden;
@@ -1843,6 +1997,7 @@ impl LayerShellHandler for App {
             screen.edge.take_if(|e| e.layer == *layer);
         }
         self.scrims.retain(|s| s.layer != *layer);
+        self.twins.retain(|t| t.island.layer != *layer);
         if self.island.take_if(|i| i.layer == *layer).is_some() {
             self.ui.close(Instant::now());
             self.shown = View::Hidden;
@@ -1857,7 +2012,8 @@ impl LayerShellHandler for App {
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
-        if let Some(island) = self.island.as_mut().filter(|i| i.layer == *layer) {
+        let mut islands = self.twins.iter_mut().map(|t| &mut t.island).chain(&mut self.island);
+        if let Some(island) = islands.find(|i| i.layer == *layer) {
             island.configured = true;
             return;
         }
@@ -2022,6 +2178,16 @@ impl PointerHandler for App {
                 self.set_cursor(CursorIcon::Default);
             }
 
+            if let Some(twin) = self.twins.iter().find(|t| is(&t.island.layer)) {
+                if twin.leaving || matches!(event.kind, PointerEventKind::Leave { .. }) {
+                    continue;
+                }
+                // From here on, it is the island that the pointer is on.
+                self.ui.monitor = twin.island.monitor.clone();
+                self.ensure_island(now);
+                self.ui.island_enter();
+                self.mouse = Some(Mouse { at: (x, y), from: (x, y), awake: false });
+            }
             if let Some(scrim) = self.scrims.iter().find(|s| is(&s.layer)) {
                 // The box can shrink away from the pointer when a slide turns.
                 let near = scrim.below && now < self.shown_at + 2 * SURPRISE;
