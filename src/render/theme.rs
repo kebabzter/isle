@@ -43,7 +43,7 @@ impl<'de> Deserialize<'de> for Rgb {
 }
 
 /// Colours, taken from the waybar and wofi stylesheets this tool replaces.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
     pub base: Rgb,
     /// Frame, cursor and emphasised text.

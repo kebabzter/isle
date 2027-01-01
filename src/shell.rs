@@ -62,7 +62,7 @@ use crate::{
     notes::{self, Note},
     render::{
         Canvas, Fonts, Frame, Rect, Scene,
-        scene::{Hit, Paint, SHINE, shining},
+        scene::{Around, Hit, Paint, SHINE, shining},
         text::{Cell, scaled},
     },
     scale::Scale,
@@ -161,6 +161,8 @@ struct Island {
     keyboard: bool,
     input: Rect,
     painted: Rect,
+    /// What the part around the box looks like.
+    around: Option<Around>,
     /// It has been on screen, so the line below can go.
     drawn: bool,
 }
@@ -194,7 +196,7 @@ impl Island {
     fn present(
         &mut self,
         buffer: &Buffer,
-        rect: Rect,
+        paint: &Paint,
         input: Rect,
         compositor: &CompositorState,
         qh: &QueueHandle<App>,
@@ -209,8 +211,13 @@ impl Island {
             self.input = input;
         }
         let (w, h) = self.pixels();
-        let rect = rect.intersect(&Rect::new(0, 0, w, h));
-        let damage = rect.union(&self.painted);
+        let rect = paint.extent().intersect(&Rect::new(0, 0, w, h));
+        // The compositor copies what is named here. Most of it is the shadow, which
+        // stays the same while only the content of the box changes.
+        let around = Some(paint.around());
+        let still = rect == self.painted && around == self.around;
+        let damage = if still { paint.rect() } else { rect.union(&self.painted) };
+        self.around = around;
         surface.damage_buffer(damage.x, damage.y, damage.w, damage.h);
         self.painted = rect;
         surface.frame(qh, FrameCallbackData(surface.clone()));
@@ -1043,7 +1050,7 @@ impl App {
             let mut canvas = Canvas::new(data, size.0, size.1);
             canvas.clear();
             paint.draw(&mut canvas, &mut self.fonts);
-            twin.island.present(&buffer, paint.extent(), input, &self.compositor, &self.qh, now)?;
+            twin.island.present(&buffer, &paint, input, &self.compositor, &self.qh, now)?;
             twin.dirty = false;
         }
         self.fit_fonts();
@@ -1382,6 +1389,7 @@ impl App {
             keyboard: false,
             input: Rect::default(),
             painted: Rect::default(),
+            around: None,
             drawn: false,
         }
     }
@@ -1508,7 +1516,7 @@ impl App {
         canvas.clear();
         paint.draw(&mut canvas, &mut self.fonts);
 
-        island.present(&buffer, paint.extent(), input, &self.compositor, &self.qh, now)?;
+        island.present(&buffer, &paint, input, &self.compositor, &self.qh, now)?;
         self.dirty = false;
         self.shone = self.shine(now);
         self.typed = self.typed_out(now).min(self.told(now));

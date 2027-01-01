@@ -560,6 +560,10 @@ fn dot(size: i32) -> Vec<u8> {
     mask
 }
 
+/// See `Paint::around`.
+#[derive(PartialEq)]
+pub struct Around(Rect, [f32; 3], Border, Style, Option<Rgb>, Theme);
+
 /// What the typing sweep shows in one cell.
 #[derive(PartialEq)]
 enum Sweep {
@@ -577,6 +581,19 @@ impl Paint<'_> {
     pub fn extent(&self) -> Rect {
         let bare = self.scene.border != Border::None && self.scene.style == Style::Island;
         self.rect().inset(if bare { 0 } else { -self.px(canvas::SHADOW) })
+    }
+
+    /// All that the picture outside of the box depends on.
+    pub fn around(&self) -> Around {
+        let Scene { border, style, frame, .. } = self.scene;
+        Around(
+            self.rect(),
+            [self.corner(), self.grown, self.scale],
+            *border,
+            *style,
+            *frame,
+            *self.theme,
+        )
     }
 
     /// Corner radius of the box. Parallel to the frame inside, or just as square.
