@@ -971,7 +971,7 @@ impl Paint<'_> {
         canvas.set_clip(outer.inset(-canvas::SHADOW));
         canvas.ears(outer, self.ears(), wide, color, t.base);
         if self.scene.border == Border::None {
-            canvas.shadow(&shape, 0.5 * self.grown);
+            canvas.shadow(&shape, self.grown);
         }
     }
 

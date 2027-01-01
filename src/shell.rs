@@ -89,7 +89,7 @@ const SURPRISE: Duration = Duration::from_millis(300);
 
 /// Room for the largest view, with this gap above it.
 pub fn size(cell: Cell, top: i32) -> (i32, i32) {
-    (cell.w * 96 + 60, top + cell.h * 13 + 80)
+    (cell.w * 96 + 60, top + cell.h * 13 + 96)
 }
 
 struct Screen {

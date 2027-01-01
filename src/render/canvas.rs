@@ -108,9 +108,33 @@ impl Rounded {
     }
 }
 
-/// How far the shadow of a box reaches, and how far it falls down.
-pub const SHADOW: i32 = 28;
-const DROP: f32 = 4.0;
+/// How far the shadow of a box reaches.
+pub const SHADOW: i32 = 36;
+
+/// One of the shadows that make up the one of a box.
+struct Shadow {
+    /// How far it falls down, as the light comes from above.
+    drop: f32,
+    /// The width of its soft edge, to either side.
+    blur: f32,
+    /// How much larger than the box it is.
+    spread: f32,
+    dark: f32,
+}
+
+/// Real shadows are dark right where things meet, and get wide and faint further
+/// away. No single one looks like that.
+const SHADOWS: [Shadow; 3] = [
+    Shadow { drop: 1.0, blur: 2.0, spread: 0.0, dark: 0.18 },
+    Shadow { drop: 4.0, blur: 10.0, spread: -1.0, dark: 0.13 },
+    Shadow { drop: 12.0, blur: 28.0, spread: -4.0, dark: 0.15 },
+];
+
+/// How dark a blurred edge is, from 1 well inside at -1 to 0 outside at 1.
+fn blurred(at: f32) -> f32 {
+    let t = ((1.0 - at) / 2.0).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
 
 /// A view on a premultiplied BGRA buffer, the byte order of `wl_shm` ARGB8888.
 pub struct Canvas<'a> {
@@ -207,15 +231,14 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Darken what is around a box, as if it floated above it. `depth` is how
-    /// dark it is right at the edge, from 0 to 1.
-    pub fn shadow(&mut self, shape: &Rounded, depth: f32) {
+    /// Darken what is around a box, as if it floated above it. At a `strength`
+    /// below 1 it is fainter.
+    pub fn shadow(&mut self, shape: &Rounded, strength: f32) {
         let r = shape.rect;
         let area = r.inset(-SHADOW).intersect(&self.clip);
-        let (cx, cy) = (r.x as f32 + r.w as f32 / 2.0, r.y as f32 + r.h as f32 / 2.0);
-        // It falls down a little, as the light comes from above.
-        let cy = cy + DROP;
-        let reach = SHADOW as f32 - DROP;
+        let (half_w, half_h) = (r.w as f32 / 2.0, r.h as f32 / 2.0);
+        let (cx, cy) = (r.x as f32 + half_w, r.y as f32 + half_h);
+        let radius = shape.bottom / REACH;
         for y in area.y..area.y + area.h {
             let inside = y >= r.y + shape.top as i32 && y < r.y + r.h - shape.bottom as i32;
             let mut x = area.x;
@@ -229,13 +252,15 @@ impl<'a> Canvas<'a> {
                 if *px == 255 {
                     continue;
                 }
-                let radius = shape.bottom / REACH;
-                let past = |at: f32, half: f32| (at.abs() - half + radius).max(0.0);
-                let dx = past(x as f32 - 0.5 - cx, r.w as f32 / 2.0);
-                let dy = past(y as f32 + 0.5 - cy, r.h as f32 / 2.0);
-                let away = ((dx.hypot(dy) - radius) / reach).clamp(0.0, 1.0);
-                let dark = depth * (1.0 - away) * (1.0 - away);
-                *px += ((255 - *px) as f32 * dark) as u8;
+                let (dx, dy) = ((x as f32 - 0.5 - cx).abs(), y as f32 + 0.5 - cy);
+                let light = SHADOWS.iter().fold(1.0, |light, s| {
+                    let qx = dx - half_w - s.spread + radius;
+                    let qy = (dy - s.drop).abs() - half_h - s.spread + radius;
+                    // How far outside of this shadow, or inside if negative.
+                    let away = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
+                    light * (1.0 - s.dark * strength * blurred(away / s.blur))
+                });
+                *px += ((255 - *px) as f32 * (1.0 - light)).round() as u8;
             }
         }
     }
