@@ -9,7 +9,7 @@ use unicode_width::UnicodeWidthStr;
 use super::{canvas::Canvas, icons, theme::Rgb};
 
 /// Size of one character cell in pixels.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cell {
     pub w: i32,
     pub h: i32,
@@ -33,7 +33,8 @@ pub struct Fonts {
     icons: String,
     size: f32,
     cell: Cell,
-    cache: HashMap<(Box<str>, bool), Rc<Vec<Image>>>,
+    /// By text, weight and size.
+    cache: HashMap<(Box<str>, bool, u32), Rc<Vec<Image>>>,
 }
 
 /// Icons live in the private use areas: those of Nerd Fonts, which programs put
@@ -152,7 +153,7 @@ impl Fonts {
             cell: Cell { w: 1, h: (size * 1.5).round() as i32 },
             cache: HashMap::new(),
         };
-        let mut buf = fonts.shape("0", false);
+        let mut buf = fonts.shape("0", false, size);
         let advance = buf.layout_runs().next().and_then(|r| r.glyphs.first().map(|g| g.w));
         buf.set_redraw(false);
         fonts.cell.w = advance.unwrap_or(size * 0.6).round().max(1.0) as i32;
@@ -170,13 +171,27 @@ impl Fonts {
         (self.size * 1.2).round()
     }
 
-    fn shape(&mut self, g: &str, bold: bool) -> Buffer {
+    /// Font size of the time in the line.
+    pub fn small(&self) -> f32 {
+        (self.size * 0.8).round()
+    }
+
+    pub fn size(&self) -> f32 {
+        self.size
+    }
+
+    /// Width of a digit at another size.
+    pub fn digit(&self, size: f32) -> i32 {
+        (self.cell.w as f32 * size / self.size).round() as i32
+    }
+
+    fn shape(&mut self, g: &str, bold: bool, size: f32) -> Buffer {
         let (family, size) = if icons::is_ours(g) {
             (icons::FAMILY, self.icon_size())
         } else if is_icon(g) {
-            (self.icons.as_str(), self.size * 1.05)
+            (self.icons.as_str(), size * 1.05)
         } else {
-            (self.family.as_str(), self.size)
+            (self.family.as_str(), size)
         };
         let weight = if bold && !icons::is_ours(g) { Weight::BOLD } else { Weight::NORMAL };
         let attrs = Attrs::new().family(Family::Name(family)).weight(weight);
@@ -186,12 +201,12 @@ impl Fonts {
         buf
     }
 
-    fn glyph(&mut self, g: &str, bold: bool) -> Rc<Vec<Image>> {
-        let key = (Box::from(g), bold);
+    fn glyph(&mut self, g: &str, bold: bool, size: f32) -> Rc<Vec<Image>> {
+        let key = (Box::from(g), bold, size.to_bits());
         if let Some(hit) = self.cache.get(&key) {
             return hit.clone();
         }
-        let buf = self.shape(g, bold);
+        let buf = self.shape(g, bold, size);
         let mut images = Vec::new();
         for run in buf.layout_runs() {
             for glyph in run.glyphs {
@@ -215,7 +230,7 @@ impl Fonts {
             }
         }
         // Centre what does not follow the cell grid: icons and fallback glyphs.
-        let width = grapheme_cells(g) as i32 * self.cell.w;
+        let width = grapheme_cells(g) as i32 * self.digit(size);
         let left = images.iter().map(|i| i.x).min().unwrap_or(0);
         let right = images.iter().map(|i| i.x + i.w).max().unwrap_or(0);
         if is_icon(g) || right > width + 1 {
@@ -232,8 +247,10 @@ impl Fonts {
             // The middle of the square belongs beside the middle of the digits.
             let base = buf.layout_runs().next().map_or(0.0, |r| r.line_y.round());
             let middle = base - self.icon_size() * icons::MIDDLE;
-            let digit =
-                self.glyph("0", false).first().map_or(middle, |d| d.y as f32 + d.h as f32 / 2.0);
+            let digit = self
+                .glyph("0", false, size)
+                .first()
+                .map_or(middle, |d| d.y as f32 + d.h as f32 / 2.0);
             let shift = (digit - middle).round() as i32;
             images.iter_mut().for_each(|i| i.y += shift);
         }
@@ -242,12 +259,36 @@ impl Fonts {
         images
     }
 
+    /// The middle of bold digits, from the top of their cell.
+    pub fn middle(&mut self, size: f32) -> f32 {
+        self.glyph("0", true, size).first().map_or(0.0, |d| d.y as f32 + d.h as f32 / 2.0)
+    }
+
+    /// Draw a time at some size, with its middle at this height and each
+    /// character where `at` says.
+    pub fn time(
+        &mut self,
+        canvas: &mut Canvas,
+        text: &str,
+        size: f32,
+        at: impl Fn(usize) -> i32,
+        middle: f32,
+        c: Rgb,
+    ) {
+        let y = (middle - self.middle(size)).round() as i32;
+        for (i, g) in text.graphemes(true).enumerate() {
+            for image in self.glyph(g, true, size).iter() {
+                canvas.mask(at(i) + image.x, y + image.y, image.w, image.h, &image.data, c);
+            }
+        }
+    }
+
     /// Draw one grapheme with its cell's top left corner at `x`, `y`.
     pub fn draw(&mut self, canvas: &mut Canvas, x: i32, y: i32, g: &str, bold: bool, c: Rgb) {
         if g == " " {
             return;
         }
-        for i in self.glyph(g, bold).iter() {
+        for i in self.glyph(g, bold, self.size).iter() {
             if i.colour {
                 canvas.image(x + i.x, y + i.y, i.w, i.h, &i.data);
             } else {
@@ -312,7 +353,7 @@ mod tests {
             let (width, height) = (fonts.cell.w * 2, fonts.cell.h);
             let mut seen = Vec::new();
             for c in icons::ALL {
-                let images = fonts.glyph(&c.to_string(), false);
+                let images = fonts.glyph(&c.to_string(), false, size);
                 assert_eq!(images.len(), 1, "{c:?} at {size}");
                 let i = &images[0];
                 assert!(i.data.iter().any(|a| *a > 100), "{c:?} at {size} is empty");
@@ -326,7 +367,8 @@ mod tests {
 
     /// Left and right edge, and top and bottom edge.
     fn ink(fonts: &mut Fonts, g: &str) -> (i32, i32, i32, i32) {
-        let i = &fonts.glyph(g, false)[0];
+        let size = fonts.size();
+        let i = &fonts.glyph(g, false, size)[0];
         (i.x, i.x + i.w, i.y, i.y + i.h)
     }
 

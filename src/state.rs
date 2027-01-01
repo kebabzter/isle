@@ -596,6 +596,8 @@ pub enum Event {
     Agenda(Vec<Appointment>),
     /// Something that was asked for did not work.
     Failed(String),
+    /// Another minute began.
+    Minute,
     Command(Command),
 }
 
@@ -933,7 +935,7 @@ impl Model {
             }
             // Up to the shell, which has to answer some of them.
             Event::Note(_) | Event::NoteGone(_) | Event::Clip(_) => None,
-            Event::Entries(..) | Event::Command(_) | Event::Failed(_) => None,
+            Event::Entries(..) | Event::Command(_) | Event::Failed(_) | Event::Minute => None,
         }
     }
 }

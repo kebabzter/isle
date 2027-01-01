@@ -1,21 +1,28 @@
 //! A short line at the top edge of each monitor, with a segment for every
-//! workspace there. It is all that stays on screen while the island is away.
+//! workspace there, and the time. It is all that stays on screen while the
+//! island is away.
+
+use jiff::civil::DateTime;
 
 use crate::{
-    render::{Canvas, Rect, Rgb, Rounded, Theme},
+    render::{Canvas, Fonts, Rect, Rgb, Rounded, Theme},
     state::Hypr,
 };
 
-pub const HEIGHT: i32 = 6;
+pub const HEIGHT: i32 = 16;
 /// Radius of the corners at the bottom.
-pub const CORNER: f32 = 3.0;
+pub const CORNER: f32 = 4.0;
 /// Height of a segment, and its distance from the edge of the screen.
 const THICK: i32 = 3;
-const TOP: i32 = 1;
+/// Height of the middle of everything on it.
+pub const MIDDLE: f32 = HEIGHT as f32 / 2.0;
+const TOP: i32 = (HEIGHT - THICK) / 2;
 /// Width of the segment for the workspace on screen, and of the others.
 const WIDE: i32 = 18;
 const SHORT: i32 = 6;
 const GAP: i32 = 5;
+/// Between the segments and the time.
+const APART: i32 = 9;
 /// The background reaches this far past the segments. Without it they would
 /// vanish on the border of a window.
 const PAD: i32 = 8;
@@ -42,6 +49,9 @@ pub struct Line {
     segments: Vec<Segment>,
     /// Whether the keyboard is on this monitor.
     focused: bool,
+    pub time: String,
+    /// Width of each character of the time.
+    digit: i32,
 }
 
 impl Line {
@@ -55,7 +65,13 @@ impl Line {
             Some(_) => Segment::Calls,
             None => Segment::Hidden,
         });
-        Line { segments: segment.collect(), focused: monitor.focused }
+        Line { segments: segment.collect(), focused: monitor.focused, ..Line::default() }
+    }
+
+    /// With the time next to the segments.
+    pub fn at(self, now: DateTime, fonts: &Fonts) -> Line {
+        let time = now.strftime("%H:%M").to_string();
+        Line { time, digit: fonts.digit(fonts.small()), ..self }
     }
 
     /// The box that holds it. Without a line, the island comes straight out of
@@ -65,7 +81,9 @@ impl Line {
             return Rect::new(centre - NONE / 2, 0, NONE, 0);
         }
         let gaps = (self.segments.len() as i32 - 1) * GAP;
-        let w = self.segments.iter().map(|s| s.width()).sum::<i32>() + gaps + 2 * PAD;
+        let segments = self.segments.iter().map(|s| s.width()).sum::<i32>() + gaps;
+        let time = self.time.len() as i32 * self.digit;
+        let w = segments + if time > 0 { APART + time } else { 0 } + 2 * PAD;
         Rect::new(centre - w / 2, 0, w, HEIGHT)
     }
 
@@ -88,18 +106,32 @@ impl Line {
         self.segments.iter().map(place).collect()
     }
 
+    /// Where the character of the time with this number starts.
+    pub fn time_at(&self, centre: i32, number: usize) -> i32 {
+        let r = self.rect(centre);
+        r.x + r.w - PAD - (self.time.len() as i32 - number as i32) * self.digit
+    }
+
+    pub fn time_color(&self, t: &Theme) -> Rgb {
+        if self.focused { t.bright } else { t.dim }
+    }
+
     /// Whether the segment for this workspace, counted from the left, is the one
     /// on screen.
     pub fn is_shown(&self, at: usize) -> bool {
         self.segments.get(at) == Some(&Segment::Shown)
     }
 
-    pub fn draw(&self, canvas: &mut Canvas, width: i32, t: &Theme) {
+    pub fn draw(&self, canvas: &mut Canvas, fonts: &mut Fonts, width: i32, t: &Theme) {
         canvas.clear();
         let all = self.rect(width / 2);
         canvas.fill(all, t.base);
         for (r, color) in self.segments(width / 2, t) {
             canvas.fill(r, color);
+        }
+        if !self.segments.is_empty() {
+            let (at, size) = (|i| self.time_at(width / 2, i), fonts.small());
+            fonts.time(canvas, &self.time, size, at, MIDDLE, self.time_color(t));
         }
         canvas.cut(&Rounded::uneven(all, 0.0, CORNER));
     }

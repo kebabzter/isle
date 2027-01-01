@@ -766,6 +766,7 @@ impl App {
     }
 
     fn tick(&mut self, now: Instant) {
+        self.touch_clock(now);
         self.tick_island(now);
         if let Err(e) = self.tick_twins(now) {
             eprintln!("isle: cannot draw on another monitor: {e:#}");
@@ -1100,14 +1101,15 @@ impl App {
             let Some(edge) = screen.edge.as_mut().filter(|e| e.mapped) else { continue };
             let line = match covered.contains(&&*screen.name) {
                 true => Line::default(),
-                false => Line::new(&self.model.hypr, &screen.name),
+                false => Line::new(&self.model.hypr, &screen.name).at(self.model.now, &self.fonts),
             };
             if line == edge.line {
                 continue;
             }
             let (w, h) = edge.size;
             let (buffer, data) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)?;
-            line.draw(&mut Canvas::new(data, w, h), w, &self.config.colors);
+            let canvas = &mut Canvas::new(data, w, h);
+            line.draw(canvas, &mut self.fonts, w, &self.config.colors);
             let surface = edge.layer.wl_surface();
             surface.damage_buffer(0, 0, w, h);
             buffer.attach_to(surface)?;
@@ -1243,7 +1245,7 @@ impl App {
     fn line_on(&self, monitor: &str) -> Line {
         let edge = self.screens.iter().find(|s| s.name == monitor).and_then(|s| s.edge.as_ref());
         match edge.is_some_and(|e| e.mapped) {
-            true => Line::new(&self.model.hypr, monitor),
+            true => Line::new(&self.model.hypr, monitor).at(self.model.now, &self.fonts),
             false => Line::default(),
         }
     }

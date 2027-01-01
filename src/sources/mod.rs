@@ -4,6 +4,7 @@ mod audio;
 mod bluetooth;
 mod calendar;
 mod clipboard;
+pub mod clock;
 mod dnd;
 mod hyprland;
 mod load;
@@ -88,6 +89,7 @@ enum BusCall {
 
 impl Controls {
     pub fn start(tx: Tx, config: &Config) -> Result<Controls> {
+        clock::start(tx.clone());
         hyprland::start(tx.clone());
         network::start(tx.clone());
         bluetooth::start(tx.clone());

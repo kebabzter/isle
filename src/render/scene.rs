@@ -581,6 +581,44 @@ impl Paint<'_> {
         (last.rect.x + last.rect.w - place, None)
     }
 
+    /// Where the characters of the time are, on its way from the line to the
+    /// clock of this view, and the clock itself.
+    fn clock(&self, cell: Cell) -> Option<(&Op, impl Fn(usize) -> i32)> {
+        let op = self.scene.ops.iter().find(|op| self.is_time(op))?;
+        let (ox, _) = self.scene.origin(cell, self.centre, self.top);
+        let at = move |i: usize| {
+            let from = self.line.time_at(self.centre, i) as f32;
+            let to = ox as f32 + ((op.col() + i as f32) * cell.w as f32).round();
+            (from + (to - from) * self.grown).round() as i32
+        };
+        Some((op, at))
+    }
+
+    /// The time of the line. If this view has no clock, it stays at the right
+    /// side and fades.
+    fn time(&self, canvas: &mut Canvas, fonts: &mut Fonts) {
+        let (line, cell, small) = (self.line, fonts.cell(), fonts.small());
+        let from = line.time_color(self.theme);
+        if let Some((Op::Text { row, color, .. }, at)) = self.clock(cell) {
+            let go = |a: f32, b: f32| a + (b - a) * self.grown;
+            let size = go(small, fonts.size()).round();
+            let (_, oy) = self.scene.origin(cell, self.centre, self.top);
+            let to = oy as f32 + row * cell.h as f32 + fonts.middle(fonts.size());
+            let middle = go(self.top as f32 + line::MIDDLE, to);
+            fonts.time(canvas, &line.time, size, at, middle, from.mix(*color, self.grown));
+        } else if self.grown < 0.5 {
+            let color = from.mix(self.theme.base, part(self.grown, 0.1, 0.5));
+            let wider = (self.frame.w - line.rect(0).w) / 2;
+            let middle = self.top as f32 + line::MIDDLE + self.grown * cell.h as f32 / 2.0;
+            let at = |i| line.time_at(self.centre, i) + wider;
+            fonts.time(canvas, &line.time, small, at, middle, color);
+        }
+    }
+
+    fn is_time(&self, op: &Op) -> bool {
+        matches!(op, Op::Text { text, .. } if self.grown < 1.0 && *text == self.line.time)
+    }
+
     fn sweep(&self, col: f32, row: f32) -> Sweep {
         if self.reveal >= 1.0 {
             return Sweep::Done;
@@ -616,6 +654,9 @@ impl Paint<'_> {
 
         let width = if self.scene.frame.is_some() { LINE } else { self.scene.border.width() };
         let inside = line.inset(width).intersect(&outer);
+        // Nothing may slide below the time on the way.
+        let until = self.clock(cell).map_or(inside.x + inside.w, |(_, at)| at(0) - cell.w / 2);
+        let inside = Rect { w: inside.w.min(until - inside.x), ..inside };
         canvas.set_clip(inside);
         let (ox, oy) = self.scene.origin(cell, self.centre, self.top);
         let ox = ox + self.shift;
@@ -651,7 +692,8 @@ impl Paint<'_> {
         }
 
         let mut gauges = self.gauges.iter();
-        for op in &self.scene.ops {
+        // The time comes from the line, so it is drawn on top of all this.
+        for op in self.scene.ops.iter().filter(|op| !self.is_time(op)) {
             let (lag, part) = self.lag(op.col(), &slides, cell);
             let px = |col: f32| px(col) + lag;
             let ox = ox + lag;
@@ -854,6 +896,7 @@ impl Paint<'_> {
             let share = 1.0 - part(self.grown, 0.35, 0.85);
             let slides: Vec<_> = slides.iter().map(|s| (s.rect, s.color)).collect();
             canvas.veil(outer, t.base, &slides, share);
+            self.time(canvas, fonts);
         }
         match (self.scene.border, self.scene.frame) {
             (Border::Frame, _) => {}

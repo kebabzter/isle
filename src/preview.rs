@@ -778,7 +778,7 @@ fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) 
     let mut frame = scene.frame_target(fonts.cell());
     let mut top = config.top as f32;
     let (mut reveal, mut grown) = (1.0, 1.0);
-    let line = Line::new(&model.hypr, &ui.monitor);
+    let line = Line::new(&model.hypr, &ui.monitor).at(model.now, fonts);
     if let Some(at) = at {
         let start = line.rect(0);
         let run = |from: i32, to: i32| {
@@ -864,9 +864,9 @@ mod tests {
         let mut fonts = Fonts::new(&config.font, &config.icon_font, config.font_size);
         for name in SAMPLES {
             let (model, ui) = sample(name).unwrap();
-            let line = Line::new(&model.hypr, &ui.monitor);
+            let line = Line::new(&model.hypr, &ui.monitor).at(model.now, &fonts);
             let mut expected = vec![0; (W * H * 4) as usize];
-            line.draw(&mut Canvas::new(&mut expected, W, H), W, &config.colors);
+            line.draw(&mut Canvas::new(&mut expected, W, H), &mut fonts, W, &config.colors);
             on_window(&mut expected);
             let start = render(name, Some(Duration::ZERO), &config, &mut fonts).unwrap();
             let wrong = start.iter().zip(&expected).position(|(a, b)| a != b);
