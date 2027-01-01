@@ -126,6 +126,20 @@ struct Strip {
     hole: Rect,
     /// What is drawn on it.
     line: Line,
+    /// Where that takes input, for the compositor.
+    reach: Rect,
+}
+
+impl Strip {
+    /// Notice the pointer at the edge of a screen and on the line. Anywhere else,
+    /// this would be in the way of what is below it.
+    fn notice(&self, compositor: &CompositorState, wide: i32) -> Result<()> {
+        let region = Region::new(compositor)?;
+        region.add(0, 0, wide, 2);
+        region.add(self.reach.x, self.reach.y, self.reach.w, self.reach.h);
+        self.layer.wl_surface().set_input_region(Some(region.wl_region()));
+        Ok(())
+    }
 }
 
 impl Drop for Strip {
@@ -1188,6 +1202,7 @@ impl App {
             below: false,
             hole: Rect::default(),
             line: Line::default(),
+            reach: Rect::default(),
         }
     }
 
@@ -1205,11 +1220,7 @@ impl App {
                 let high = scale.height(scaled(line::HEIGHT, scale.share()));
                 let size = (wide as u32, high as u32);
                 let edge = self.strip(screen, size, Anchor::TOP, "isle-edge");
-                // The line must not be in the way of what is below it.
-                if let Ok(region) = Region::new(&self.compositor) {
-                    region.add(0, 0, size.0 as i32, 2);
-                    edge.layer.wl_surface().set_input_region(Some(region.wl_region()));
-                }
+                let _ = edge.notice(&self.compositor, size.0 as i32);
                 edge
             });
             self.screens[i].edge = edge;
@@ -1231,16 +1242,30 @@ impl App {
         for screen in &mut self.screens {
             let Some(edge) = screen.edge.as_mut().filter(|e| e.mapped) else { continue };
             self.fonts.scale_to(screen.scale.share());
-            let line = match covered.contains(&&*screen.name) {
+            let covered = covered.contains(&&*screen.name);
+            let line = match covered {
                 true => Line::default(),
                 false => {
                     Line::new(&self.model.hypr, &screen.name).at(self.model.clock(), &self.fonts)
                 }
             };
+            let (w, h) = (edge.scale.up(edge.size.0), edge.scale.up(edge.size.1));
+            let reach = match covered {
+                // A notice lets the pointer through to the windows.
+                true if self.ui.is_ghost() && self.ui.monitor == screen.name => Rect::default(),
+                // The box may be wider than the bar that came out of it, and the
+                // pointer at its end must not lose both.
+                true => edge.reach,
+                false => edge.scale.around(line.rect(w / 2)),
+            };
+            if reach != edge.reach {
+                edge.reach = reach;
+                edge.notice(&self.compositor, edge.size.0)?;
+                edge.layer.commit();
+            }
             if line == edge.line {
                 continue;
             }
-            let (w, h) = (edge.scale.up(edge.size.0), edge.scale.up(edge.size.1));
             let (buffer, data) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)?;
             let canvas = &mut Canvas::new(data, w, h);
             line.draw(canvas, &mut self.fonts, w, &self.config.colors);
@@ -1806,9 +1831,23 @@ impl App {
         }
     }
 
+    /// Someone clicked on the line of a monitor.
+    fn open_time(&mut self, monitor: &str, now: Instant) {
+        self.ui.touch(now);
+        self.touch_clock(now);
+        self.ui.open_time(monitor);
+    }
+
     fn press(&mut self, button: u32, at: (f64, f64), now: Instant) {
         self.ui.touch(now);
         let (cell, centre, top) = self.place();
+        if self.shown == View::Bar && button == LEFT_BUTTON && now < self.shown_at + SURPRISE {
+            // The bar has only just come out of the line, which this was aimed at.
+            let monitor = self.ui.monitor.clone();
+            if self.line_on(&monitor).rect(centre).contains(at) {
+                return self.open_time(&monitor, now);
+            }
+        }
         let awake = self.mouse.as_ref().is_some_and(|m| m.awake);
         let changed = self.shown_at.max(self.moved_at);
         if self.shown == View::Hidden || (!awake && now < changed + SURPRISE) {
@@ -2591,9 +2630,9 @@ impl PointerHandler for App {
                 }
             } else {
                 let edge = |s: &&Screen| s.edge.as_ref().is_some_and(|e| is(&e.layer));
-                let Some(name) = self.screens.iter().find(edge).map(|s| s.name.clone()) else {
-                    continue;
-                };
+                let Some(screen) = self.screens.iter().find(edge) else { continue };
+                let on_line = screen.edge.as_ref().is_some_and(|e| e.reach.contains((x, y)));
+                let name = screen.name.clone();
                 match event.kind {
                     PointerEventKind::Enter { .. } => {
                         self.edge_from = (x, y);
@@ -2602,6 +2641,9 @@ impl PointerHandler for App {
                     PointerEventKind::Motion { .. } => {
                         let moved = (x - self.edge_from.0).abs() >= 2.0 * WAKE;
                         self.ui.edge_enter(&name, moved, now);
+                    }
+                    PointerEventKind::Press { button: LEFT_BUTTON, .. } if on_line => {
+                        self.open_time(&name, now);
                     }
                     PointerEventKind::Leave { .. } => self.ui.edge_leave(now),
                     _ => {}

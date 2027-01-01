@@ -1466,6 +1466,12 @@ impl Ui {
         }
     }
 
+    /// Someone clicked on the time that the line of this monitor shows.
+    pub fn open_time(&mut self, monitor: &str) {
+        self.monitor = monitor.to_owned();
+        self.show_slide(Slide::Time);
+    }
+
     pub fn island_enter(&mut self) {
         self.hide_at = None;
     }
@@ -2192,13 +2198,14 @@ impl Ui {
         self.echo.take_if(|(_, until)| over(until));
         self.adjusting.take_if(over);
         if !self.pinned {
-            if let Some((Flash::Note { id, .. }, _)) = self.flash.take_if(|(_, until)| over(until))
-            {
-                self.shown.push(id);
+            let flash = self.flash.take_if(|(_, until)| over(until));
+            if flash.is_some() | self.workspaces.take_if(over).is_some() {
                 // It may go away below a pointer at the edge.
                 self.closed = Some(now);
             }
-            self.workspaces.take_if(over);
+            if let Some((Flash::Note { id, .. }, _)) = flash {
+                self.shown.push(id);
+            }
         }
         let over = self.covered.extract_if(.., |(_, until)| now >= *until);
         self.shown.extend(over.map(|(id, _)| id));
@@ -2788,6 +2795,36 @@ mod tests {
         ui.edge_enter("a", true, t + MS(900));
         ui.tick(&m, t + MS(1100));
         assert_eq!(ui.view(), View::Bar, "unless the pointer moves");
+    }
+
+    #[test]
+    fn what_goes_by_itself_does_not_bring_the_bar() {
+        let (mut ui, t) = ui();
+        let m = model(false);
+        ui.show_flash(Flash::Volume, &m, t);
+        ui.tick(&m, t + MS(1500));
+        // The pointer was on the line all the time.
+        ui.edge_enter("a", false, t + MS(1510));
+        ui.tick(&m, t + MS(2000));
+        assert_eq!(ui.view(), View::Hidden);
+        ui.workspace_changed(&m, true, t + MS(5000));
+        ui.tick(&m, t + MS(6300));
+        ui.edge_enter("a", false, t + MS(6310));
+        ui.tick(&m, t + MS(7000));
+        assert_eq!(ui.view(), View::Hidden);
+    }
+
+    #[test]
+    fn a_click_on_the_clock_opens_the_time() {
+        let (mut ui, t) = ui();
+        let m = model(false);
+        ui.edge_enter("b", false, t);
+        ui.open_time("b");
+        let time = (View::Panel, Slide::Time, "b");
+        assert_eq!((ui.view(), ui.slide(), ui.monitor.as_str()), time);
+        // The bar that was on its way does not get in between.
+        ui.tick(&m, t + MS(200));
+        assert_eq!((ui.view(), ui.slide(), ui.monitor.as_str()), time);
     }
 
     #[test]
