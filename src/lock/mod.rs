@@ -12,11 +12,12 @@ mod screen;
 use std::{
     cell::Cell,
     env,
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Write},
     os::{fd::OwnedFd, unix::fs::FileExt},
     panic::{AssertUnwindSafe, catch_unwind},
-    process::{Command, Stdio},
+    process::{self, Command, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -24,15 +25,17 @@ use std::{
 use anyhow::{Context, Result, bail};
 use rustix::{
     fs::{FlockOperation, flock},
-    process::{DumpableBehavior, set_dumpable_behavior, setsid},
+    process::{DumpableBehavior, Pid, Signal, kill_process, set_dumpable_behavior, setsid},
     thread::set_name,
 };
 
-use crate::{config::Config, ipc};
+use crate::{config::Config, ipc, sources::hyprland};
 
 /// Name of the process, for scripts that want to know whether it runs.
 const NAME: &std::ffi::CStr = c"isle-lock";
-const LOCKED: &[u8] = b"locked";
+const LOCKED: &str = "locked";
+/// The compositor answers questions within this time, or not at all.
+const ANSWER: Duration = Duration::from_millis(500);
 /// Give up after this many crashes in a row.
 const ATTEMPTS: u32 = 20;
 
@@ -44,15 +47,32 @@ pub fn lock(now: bool) -> Result<()> {
     let mut stay = command.stdin(Stdio::null()).stdout(Stdio::piped()).spawn()?;
     let mut line = String::new();
     BufReader::new(stay.stdout.take().context("no output")?).read_line(&mut line)?;
-    if line.trim_end().as_bytes() != LOCKED {
+    if line.trim_end() != LOCKED {
         let _ = stay.wait();
         bail!("the screen is not locked");
     }
     Ok(())
 }
 
-/// Says to others whether the screen is locked. The kernel lets go of it if this
-/// program dies.
+/// The result of this, if it does not take too long.
+fn within<T: Send + 'static>(
+    patience: Duration,
+    what: impl FnOnce() -> T + Send + 'static,
+) -> impl FnOnce() -> Option<T> {
+    let (tx, rx) = mpsc::channel();
+    let until = Instant::now() + patience;
+    thread::spawn(move || tx.send(what()));
+    move || rx.recv_timeout(until.saturating_duration_since(Instant::now())).ok()
+}
+
+/// Whether the compositor says that nothing is locked. If it says nothing, that
+/// is no reason for doubt.
+fn is_open() -> bool {
+    within(ANSWER, hyprland::is_locked)().flatten() == Some(false)
+}
+
+/// Says to others that the screen is locked, and by which process. The kernel
+/// lets go of it if this program dies.
 struct Claim(File);
 
 impl Claim {
@@ -68,9 +88,17 @@ impl Claim {
                 file.set_len(0)?;
                 return Ok(Some(Claim(file)));
             }
-            let mut said = [0; LOCKED.len()];
-            if file.read_exact_at(&mut said, 0).is_ok() && said == LOCKED {
-                return Ok(None);
+            let mut said = [0; 64];
+            let length = file.read_at(&mut said, 0).unwrap_or(0);
+            let said = std::str::from_utf8(&said[..length]).unwrap_or_default();
+            if let Some(process) = said.strip_prefix(LOCKED) {
+                if !is_open() {
+                    return Ok(None);
+                }
+                // Another program took the lock over, and has opened the screen.
+                // The one that is left behind does not know, and must not touch
+                // the next lock.
+                end(process.trim());
             }
             thread::sleep(Duration::from_millis(10));
         }
@@ -78,7 +106,7 @@ impl Claim {
     }
 
     fn locked(&self) {
-        let _ = self.0.write_all_at(LOCKED, 0);
+        let _ = self.0.write_all_at(format!("{LOCKED} {}", process::id()).as_bytes(), 0);
     }
 
     fn open(&self) {
@@ -87,9 +115,18 @@ impl Claim {
     }
 }
 
+/// Stop a lock screen that has no lock any more.
+fn end(process: &str) {
+    let name = fs::read_to_string(format!("/proc/{process}/comm")).unwrap_or_default();
+    let number = process.parse().ok().and_then(Pid::from_raw);
+    if let Some(number) = number.filter(|_| name.trim_end().as_bytes() == NAME.to_bytes()) {
+        let _ = kill_process(number, Signal::KILL);
+    }
+}
+
 fn say_locked() {
     let mut out = std::io::stdout();
-    let _ = out.write_all(LOCKED).and_then(|()| out.write_all(b"\n")).and_then(|()| out.flush());
+    let _ = writeln!(out, "{LOCKED}").and_then(|()| out.flush());
 }
 
 /// Show the lock screen until the password is right.

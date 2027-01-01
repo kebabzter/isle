@@ -335,6 +335,12 @@ fn digest(lines: &str, seen: &mut Seen) -> bool {
     relevant
 }
 
+/// Whether the screen is locked, by whatever program.
+pub fn is_locked() -> Option<bool> {
+    let reply: serde_json::Value = serde_json::from_str(&request("j/locked").ok()?).ok()?;
+    reply.get("locked")?.as_bool()
+}
+
 /// How things are right now.
 pub fn look() -> Result<Hypr> {
     query(&mut Seen::default())

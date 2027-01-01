@@ -193,7 +193,7 @@ Type the password and press `Enter`. `Esc` or `Ctrl+U` clears it, and so do 30 s
 
 Passwords are checked by PAM with the rules in `/etc/pam.d/isle`, or those of `login` if that file is not there.
 
-The lock screen is a process of its own, `isle-lock`, so restarting or updating the island does not touch it. The compositor keeps the screen locked until it hears that the password was right. If the lock screen crashes, it starts again by itself. If even that fails, its shortcut works on the locked screen as well. This needs `allow_session_lock_restore` in Hyprland, which the patch sets. To open the screen by hand, log in on a text console (`Ctrl+Alt+F3`) and run `pkill -USR1 isle-lock`.
+The lock screen is a process of its own, `isle-lock`, so restarting or updating the island does not touch it. The compositor keeps the screen locked until it hears that the password was right. If the lock screen crashes, it starts again by itself. If even that fails, its shortcut works on the locked screen as well. This needs `allow_session_lock_restore` in Hyprland, which the patch sets. To open the screen by hand, log in on a text console (`Ctrl+Alt+F3`) and run `pkill -USR1 isle-lock`. If no lock screen runs any more, run `hyprctl --instance 0 eval 'hl.clear_crashed_lockscreen()'` instead.
 
 Scripts can tell that the screen is locked by `pgrep -x isle-lock`.
 

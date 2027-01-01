@@ -2,7 +2,6 @@
 
 use std::{
     os::fd::{AsFd, OwnedFd},
-    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -56,6 +55,7 @@ use super::{
     auth::{self, Answer, Password},
     backdrop::{self, Small},
     dots::Clock,
+    is_open, within,
 };
 use crate::{
     anim::Spring,
@@ -192,17 +192,6 @@ struct Screen {
     left_at: Instant,
 }
 
-/// The result of this, if it does not take too long.
-fn within<T: Send + 'static>(
-    patience: Duration,
-    what: impl FnOnce() -> T + Send + 'static,
-) -> impl FnOnce() -> Option<T> {
-    let (tx, rx) = mpsc::channel();
-    let until = Instant::now() + patience;
-    thread::spawn(move || tx.send(what()));
-    move || rx.recv_timeout(until.saturating_duration_since(Instant::now())).ok()
-}
-
 fn time_now() -> String {
     ZonedDateTime::now().strftime("%H:%M").to_string()
 }
@@ -226,7 +215,7 @@ fn pictures(config: &Config) -> Vec<(String, Small)> {
 }
 
 /// Lock the screen and hold it until the password was right. `on_locked` runs
-/// when nothing can be seen any more, and `on_open` right before it opens.
+/// when nothing can be seen any more, and `on_open` once it is open.
 pub fn hold(
     config: &Config,
     calm: bool,
@@ -345,9 +334,9 @@ pub fn hold(
         }
         app.tick(Instant::now())?;
         if app.may_open(Instant::now()) {
-            on_open();
             app.open();
             conn.roundtrip()?;
+            on_open();
         }
     }
     app.panes.clear();
@@ -405,6 +394,12 @@ impl Screen {
     }
 
     fn minute(&mut self) {
+        if self.phase == Phase::Locked && is_open() {
+            // Another program took the lock over, and has opened the screen.
+            self.calm = true;
+            self.open();
+            return;
+        }
         self.time = time_now();
         self.panes.iter_mut().for_each(|p| p.dirty = true);
     }
