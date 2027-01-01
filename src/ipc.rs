@@ -171,6 +171,9 @@ mod tests {
     fn reads_steps() {
         assert_eq!(parse("light +5"), Some(Command::Light(5)));
         assert_eq!(parse("clipboard"), Some(Command::Launch(Mode::Clipboard)));
+        for pdfs in ["pdf", "pdfs"] {
+            assert_eq!(parse(pdfs), Some(Command::Launch(Mode::Pdf)));
+        }
         assert_eq!(parse("vol +5"), Some(Command::Volume(5)));
         assert_eq!(parse("vol -1"), Some(Command::Volume(-1)));
         assert_eq!(parse("timer"), Some(Command::Panel(Some(Slide::Timer))));

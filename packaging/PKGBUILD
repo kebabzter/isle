@@ -18,8 +18,8 @@ optdepends=(
     'networkmanager: network'
     'bluez: Bluetooth devices'
     'evolution-data-server: events in the calendar'
-    'pavucontrol: full tool behind the sound slide'
-    'htop: full tool behind the load slide'
+    'pavucontrol: full tool behind the sound tab'
+    'htop: full tool behind the load tab'
     'nvidia-utils: load of an NVIDIA GPU'
 )
 provides=(notification-daemon)
