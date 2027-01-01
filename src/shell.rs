@@ -79,6 +79,9 @@ use crate::{
 const NAMESPACE: &str = "isle";
 /// Assume a frame callback got lost after this long, as on a locked screen.
 const LOST_FRAME: Duration = Duration::from_millis(100);
+/// No picture is replaced sooner than this. A screen that is much faster gets a new
+/// one on every second or third turn: nobody can tell, and it is half the work.
+const SHOWN_FOR: f64 = 0.008;
 /// After a crash, it has to run for this long before notifications are written
 /// down again.
 const PROVEN: Duration = Duration::from_secs(60);
@@ -102,6 +105,22 @@ const SURPRISE: Duration = Duration::from_millis(300);
 /// Room in pixels for the largest view, with this gap above it.
 pub fn size(cell: Cell, top: i32) -> (i32, i32) {
     (cell.w * 96 + cell.px(60), top + cell.h * 13 + cell.px(96))
+}
+
+/// How long to wait on this monitor before the next picture. The last turn that it
+/// skips has to be over, and the one after that must not have begun.
+fn pause(info: &OutputInfo) -> Duration {
+    let rate = info.modes.iter().find(|m| m.current).map_or(0, |m| m.refresh_rate);
+    pause_at(rate as f64 / 1000.0)
+}
+
+fn pause_at(rate: f64) -> Duration {
+    // Rates are seldom exact, such as 119.98.
+    let skipped = (SHOWN_FOR * rate - 0.05).ceil() - 1.0;
+    if skipped < 1.0 {
+        return Duration::ZERO;
+    }
+    Duration::from_secs_f64((skipped + 0.3) / rate)
 }
 
 struct Screen {
@@ -158,6 +177,9 @@ struct Island {
     configured: bool,
     /// When the frame callback we are waiting for was requested.
     waiting: Option<Instant>,
+    /// How long to wait after that callback, and until when this is.
+    pause: Duration,
+    paused: Option<Instant>,
     keyboard: bool,
     input: Rect,
     painted: Rect,
@@ -189,7 +211,9 @@ impl Island {
 
     /// Whether the compositor wants another picture by now.
     fn is_free(&self, now: Instant) -> bool {
-        self.configured && self.waiting.is_none_or(|since| now >= since + LOST_FRAME)
+        self.configured
+            && self.waiting.is_none_or(|since| now >= since + LOST_FRAME)
+            && self.paused.is_none_or(|until| now >= until)
     }
 
     /// Show a new picture, with the box at some place on it.
@@ -231,7 +255,8 @@ impl Island {
     /// When to draw it next, if there is a reason to.
     fn next_frame(&self, now: Instant) -> Instant {
         // The frame callback wakes us before this.
-        self.waiting.map_or(now, |since| since + LOST_FRAME)
+        let ready = self.paused.map_or(now, |until| until.max(now));
+        self.waiting.map_or(ready, |since| since + LOST_FRAME)
     }
 }
 
@@ -1386,6 +1411,8 @@ impl App {
             size: (w, h),
             configured: false,
             waiting: None,
+            pause: self.output_state.info(output).as_ref().map_or(Duration::ZERO, pause),
+            paused: None,
             keyboard: false,
             input: Rect::default(),
             painted: Rect::default(),
@@ -2333,6 +2360,7 @@ impl CompositorHandler for App {
         let islands = self.twins.iter_mut().map(|t| &mut t.island).chain(&mut self.island);
         for island in islands.filter(|i| i.layer.wl_surface() == surface) {
             island.waiting = None;
+            island.paused = Some(Instant::now() + island.pause);
         }
     }
 
@@ -2715,3 +2743,20 @@ impl ProvidesRegistryState for App {
 }
 
 smithay_client_toolkit::delegate_dispatch2!(App);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_screens_skip_pictures() {
+        for rate in [0.0, 59.94, 60.0, 75.0, 119.98, 120.0] {
+            assert_eq!(pause_at(rate), Duration::ZERO, "{rate}");
+        }
+        for (rate, turns) in [(144.0, 2.0), (165.0, 2.0), (240.0, 2.0), (360.0, 3.0)] {
+            // It has to be after one turn and before the next, with some room.
+            let at = pause_at(rate).as_secs_f64() * rate;
+            assert!(at > turns - 0.9 && at < turns - 0.5, "{rate}: {at}");
+        }
+    }
+}
