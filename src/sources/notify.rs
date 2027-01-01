@@ -29,7 +29,7 @@ use zbus::{
     zvariant::{OwnedValue, Type, Value},
 };
 
-use super::{Tx, dnd, hyprland, watch};
+use super::{Tx, bus::SESSION, dnd, hyprland, watch};
 use crate::{
     launch,
     notes::{self, Note, Urgency},
@@ -441,7 +441,7 @@ pub fn start(tx: Tx, file: PathBuf, open: HashSet<u32>) -> Result<Handle> {
 }
 
 fn serve(shared: &Arc<Shared>) -> Result<()> {
-    let ask = Connection::session()?.into_inner();
+    let ask = SESSION.calls()?.into_inner();
     let bus = Builder::session()?
         .serve_at(PATH, Service { shared: shared.clone(), ask })?
         .serve_at(dnd::PATH, Swaync(shared.clone()))?

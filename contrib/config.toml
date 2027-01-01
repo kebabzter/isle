@@ -46,6 +46,8 @@
 #players = []
 # Behind the lock screen, PNG or JPEG. Empty for the wallpaper of hyprpaper.
 #lock_picture = ""
+# true lets a finger open the lock screen too. Enroll it with fprintd-enroll.
+#fingerprint = false
 # For icons that programs put into titles. Those of isle are built in.
 #icon_font = "CaskaydiaCove Nerd Font"
 # none, hairline, edge or frame. Without this, none if round and frame if square.

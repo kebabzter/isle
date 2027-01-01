@@ -2,6 +2,7 @@
 
 use std::{
     os::fd::{AsFd, OwnedFd},
+    sync::{Arc, atomic::AtomicU32},
     thread,
     time::{Duration, Instant},
 };
@@ -60,6 +61,7 @@ use super::{
     auth::{self, Answer, Password},
     backdrop::{self, Small},
     dots::Clock,
+    finger::{self, Finger, Verdict},
     is_open, within,
 };
 use crate::{
@@ -94,6 +96,7 @@ const NUDGE: f32 = -14.0;
 enum Happening {
     Minute,
     Answer(Answer),
+    Finger(Verdict),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -233,6 +236,8 @@ struct Screen {
     /// Typed while the last one was still being checked.
     next: Option<Password>,
     told: Option<(String, Instant)>,
+    /// Waits for a finger while the screen is locked.
+    finger: Option<Finger>,
     tell: Sender<Happening>,
     time: String,
     left_at: Instant,
@@ -260,12 +265,14 @@ fn pictures(config: &Config) -> Vec<(String, Small)> {
     all.into_iter().map(|(name, _, small)| (name, small)).collect()
 }
 
-/// Lock the screen and hold it until the password was right. `on_locked` runs
-/// when nothing can be seen any more, and `on_open` once it is open.
+/// Lock the screen and hold it until the password or the finger was right.
+/// `on_locked` runs when nothing can be seen any more, and `on_open` once it is
+/// open.
 pub fn hold(
     config: &Config,
     calm: bool,
     open: &OwnedFd,
+    wrong_fingers: &Arc<AtomicU32>,
     on_locked: &dyn Fn(),
     on_open: &dyn Fn(),
 ) -> Result<()> {
@@ -315,6 +322,7 @@ pub fn hold(
         busy: false,
         next: None,
         told: None,
+        finger: None,
         tell: tell.clone(),
         time: time_now(config),
         left_at: now,
@@ -340,6 +348,7 @@ pub fn hold(
         .insert_source(happenings, |event, _, app: &mut Screen| match event {
             channel::Event::Msg(Happening::Minute) => app.minute(),
             channel::Event::Msg(Happening::Answer(answer)) => app.answer(answer),
+            channel::Event::Msg(Happening::Finger(verdict)) => app.finger(verdict),
             channel::Event::Closed => {}
         })
         .map_err(cannot)?;
@@ -378,6 +387,12 @@ pub fn hold(
         if app.phase == Phase::Locked && !said {
             said = true;
             on_locked();
+            if config.fingerprint {
+                let tell = app.tell.clone();
+                app.finger = Some(finger::watch(wrong_fingers.clone(), move |verdict| {
+                    let _ = tell.send(Happening::Finger(verdict));
+                }));
+            }
         }
         app.tick(Instant::now())?;
         if app.may_open(Instant::now()) {
@@ -577,11 +592,7 @@ impl Screen {
                 self.checking = None;
                 self.told.get_or_insert(("wrong password".into(), now));
                 self.refresh();
-                if !self.calm {
-                    for pane in &mut self.panes {
-                        pane.motion.push(NUDGE * pane.scale.share(), now);
-                    }
-                }
+                self.nudge(now);
                 return;
             }
             Answer::Done(true) => {
@@ -599,12 +610,40 @@ impl Screen {
         self.refresh();
     }
 
+    fn finger(&mut self, verdict: Verdict) {
+        let text = match verdict {
+            Verdict::Right => return self.leave(),
+            Verdict::Failed => return,
+            Verdict::Wrong => "wrong finger",
+            Verdict::Enough => "wrong finger, use the password",
+            Verdict::Unclear(why) => why,
+        };
+        if !self.password.is_empty() || self.checking.is_some() {
+            // It would look as if the password was wrong.
+            return;
+        }
+        let now = Instant::now();
+        self.told = Some((text.into(), now));
+        self.refresh();
+        if matches!(verdict, Verdict::Wrong | Verdict::Enough) {
+            self.nudge(now);
+        }
+    }
+
+    /// Let the island jump to the side.
+    fn nudge(&mut self, now: Instant) {
+        for pane in self.panes.iter_mut().filter(|_| !self.calm) {
+            pane.motion.push(NUDGE * pane.scale.share(), now);
+        }
+    }
+
     /// Get ready to open the screen.
     fn leave(&mut self) {
         if self.phase != Phase::Locked {
             return;
         }
         self.phase = Phase::Leaving;
+        self.finger = None;
         self.left_at = Instant::now();
         self.password.clear();
         self.next = None;
@@ -638,6 +677,7 @@ impl Screen {
 
     fn open(&mut self) {
         self.phase = Phase::Open;
+        self.finger = None;
         if let Some(lock) = self.lock.take() {
             lock.unlock();
         }

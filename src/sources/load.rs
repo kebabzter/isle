@@ -7,7 +7,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::mpsc::{self, RecvTimeoutError, Sender},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use rustix::fs::{OFlags, fcntl_setfl};
@@ -17,6 +17,7 @@ use crate::state::{Chip, Event, Load};
 
 const SENSORS: &str = "/sys/class/hwmon";
 const NVIDIA: &str = "/sys/bus/pci/drivers/nvidia";
+const CARDS: &str = "/sys/class/drm";
 const EVERY: Duration = Duration::from_secs(1);
 /// The load is an average over time, so the first one takes a moment.
 const FIRST: Duration = Duration::from_millis(250);
@@ -31,11 +32,13 @@ pub fn start(tx: Tx) -> Meter {
     let body = move || {
         let sensor = cpu_sensor(Path::new(SENSORS));
         let mut gpu = Gpu::default();
+        let mut card = Card::find(Path::new(CARDS));
         let (mut before, mut busy) = (cpu_time(), None);
         let mut wait = FIRST;
         loop {
             let heat = sensor.as_deref().and_then(degrees);
-            let gpu = gpu.read(Path::new(NVIDIA));
+            let other = || card.as_mut().map(|card| card.read(Instant::now()));
+            let gpu = gpu.read(Path::new(NVIDIA)).or_else(other);
             let load = Load { cpu: Chip { busy, heat, asleep: false }, gpu };
             if tx.send(Event::Load(load)).is_err() {
                 return;
@@ -56,7 +59,8 @@ pub fn start(tx: Tx) -> Meter {
 
 /// What there is to read, without any readings yet.
 pub fn chips() -> Load {
-    let gpu = gpu_awake(Path::new(NVIDIA));
+    let other = || Card::find(Path::new(CARDS)).map(|card| card.awake());
+    let gpu = gpu_awake(Path::new(NVIDIA)).or_else(other);
     Load { cpu: Chip::default(), gpu: gpu.map(|awake| Chip { asleep: !awake, ..Chip::default() }) }
 }
 
@@ -117,6 +121,95 @@ fn gpu_awake(dir: &Path) -> Option<bool> {
         .map(|e| text(e.path().join("power/runtime_status")));
     let first = states.next()?;
     Some(first.is_none_or(|s| s != "suspended"))
+}
+
+/// A GPU of AMD or Intel, which the kernel itself tells about.
+struct Card {
+    device: PathBuf,
+    busy: Busy,
+}
+
+/// Where the load comes from.
+enum Busy {
+    /// In percent.
+    Told(PathBuf),
+    /// Milliseconds that it has been idle, and what that was the last time.
+    Idle(PathBuf, Option<(Instant, u64)>),
+}
+
+/// For i915, for older versions of it, and for xe.
+const IDLE: [&str; 3] = [
+    "gt/gt0/rc6_residency_ms",
+    "power/rc6_residency_ms",
+    "device/tile0/gt0/gtidle/idle_residency_ms",
+];
+
+impl Card {
+    /// The one to show. One of its own goes before the one in the processor.
+    fn find(dir: &Path) -> Option<Card> {
+        let number = |name: &str| name.strip_prefix("card")?.parse::<u32>().ok();
+        let mut cards: Vec<(u32, PathBuf)> = fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .filter_map(|e| Some((number(e.file_name().to_str()?)?, e.path())))
+            .collect();
+        cards.sort();
+        let found = cards.iter().filter_map(|(_, card)| {
+            let (device, percent) = (card.join("device"), card.join("device/gpu_busy_percent"));
+            if percent.exists() {
+                // Only a processor with a GPU in it has this voltage.
+                let inside = sensor(&device, "in1_input").is_some();
+                return Some((if inside { 2 } else { 0 }, device, Busy::Told(percent)));
+            }
+            let idle = IDLE.iter().map(|file| card.join(file)).find(|file| file.exists())?;
+            // All processors of Intel have theirs in the same place.
+            let inside = device.canonicalize().is_ok_and(|d| d.ends_with("0000:00:02.0"));
+            Some((if inside { 2 } else { 1 }, device, Busy::Idle(idle, None)))
+        });
+        let (_, device, busy) = found.min_by_key(|(rank, ..)| *rank)?;
+        Some(Card { device, busy })
+    }
+
+    fn awake(&self) -> bool {
+        text(self.device.join("power/runtime_status")).is_none_or(|s| s != "suspended")
+    }
+
+    fn read(&mut self, now: Instant) -> Chip {
+        if !self.awake() {
+            // To look any closer would wake it up.
+            if let Busy::Idle(_, before) = &mut self.busy {
+                *before = None;
+            }
+            return Chip { asleep: true, ..Chip::default() };
+        }
+        let busy = match &mut self.busy {
+            Busy::Told(file) => {
+                text(file.clone()).and_then(|t| t.parse().ok()).map(|p: f32| p / 100.0)
+            }
+            Busy::Idle(file, before) => {
+                let after = text(file.clone()).and_then(|t| t.parse().ok()).map(|idle| (now, idle));
+                let (a, b) = (std::mem::replace(before, after), after);
+                a.zip(b).and_then(|(a, b)| rest(a, b))
+            }
+        };
+        // Of the whole chip, or else the closest to it.
+        let heat = (1..=3).find_map(|n| degrees(&sensor(&self.device, &format!("temp{n}_input"))?));
+        Chip { busy: busy.map(|b| b.clamp(0.0, 1.0)), heat, asleep: false }
+    }
+}
+
+/// A file of the sensors that belong to a device, if it is there.
+fn sensor(device: &Path, file: &str) -> Option<PathBuf> {
+    let dirs = fs::read_dir(device.join("hwmon")).ok()?.flatten();
+    dirs.map(|e| e.path().join(file)).find(|file| file.exists())
+}
+
+/// The share of the time that was not spent idle.
+fn rest(before: (Instant, u64), after: (Instant, u64)) -> Option<f32> {
+    let time = after.0.checked_duration_since(before.0).filter(|t| !t.is_zero())?;
+    // It starts again from zero when the driver does.
+    let idle = after.1.checked_sub(before.1)?;
+    Some(1.0 - idle as f32 / (time.as_secs_f32() * 1000.0))
 }
 
 /// The GPU, as `nvidia-smi` sees it. That runs along and says it once a second.
@@ -290,6 +383,92 @@ mod tests {
         assert!(gpu.read(&dir).is_some_and(|c| c.asleep) && gpu.tool.is_none());
         write(&dir, "0000:01:00.0/power/runtime_status", "active");
         assert_eq!(gpu_awake(&dir), Some(true));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("isle-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn reads_a_gpu_of_amd() {
+        let dir = folder("amd");
+        assert!(Card::find(&dir).is_none());
+        // Its outputs have folders too.
+        write(&dir, "card1-DP-1/status", "connected");
+        write(&dir, "card1/device/vendor", "0x10de");
+        assert!(Card::find(&dir).is_none(), "one that tells nothing");
+        write(&dir, "card1/device/gpu_busy_percent", "37");
+        write(&dir, "card1/device/power/runtime_status", "active");
+        write(&dir, "card1/device/hwmon/hwmon4/temp1_input", "51500");
+        let mut card = Card::find(&dir).unwrap();
+        assert!(card.awake());
+        let chip = card.read(Instant::now());
+        assert_eq!(chip, Chip { busy: Some(0.37), heat: Some(52), asleep: false });
+
+        write(&dir, "card1/device/power/runtime_status", "suspended");
+        let asleep = Chip { asleep: true, ..Chip::default() };
+        assert_eq!((card.awake(), card.read(Instant::now())), (false, asleep));
+        // It may have nothing to say.
+        write(&dir, "card1/device/power/runtime_status", "unsupported");
+        fs::remove_dir_all(dir.join("card1/device/hwmon")).unwrap();
+        write(&dir, "card1/device/gpu_busy_percent", "");
+        assert_eq!(card.read(Instant::now()), Chip::default());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_gpu_of_intel_is_busy_when_it_is_not_idle() {
+        let dir = folder("intel");
+        for file in IDLE {
+            let file = format!("card0/{file}");
+            write(&dir, &file, "5000");
+            let (mut card, start) = (Card::find(&dir).unwrap(), Instant::now());
+            let mut at = |ms: u64, idle: &str| {
+                write(&dir, &file, idle);
+                card.read(start + Duration::from_millis(ms)).busy
+            };
+            assert_eq!(at(0, "5000"), None, "nothing to compare with");
+            assert_eq!(at(1000, "5750"), Some(0.25));
+            assert_eq!(at(3000, "5750"), Some(1.0));
+            assert_eq!(at(4000, "6760"), Some(0.0), "the clocks differ a little");
+            assert_eq!(at(5000, "10"), None, "the driver started again");
+            assert_eq!(at(6000, "510"), Some(0.5));
+            write(&dir, "card0/device/power/runtime_status", "suspended");
+            assert_eq!(at(7000, "510"), None);
+            write(&dir, "card0/device/power/runtime_status", "active");
+            assert_eq!(at(8000, "510"), None, "the time asleep does not count");
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        // Graphics cards of Intel have no sensor for the whole chip.
+        write(&dir, "card0/gt/gt0/rc6_residency_ms", "0");
+        let mut card = Card::find(&dir).unwrap();
+        assert_eq!(card.read(Instant::now()).heat, None);
+        write(&dir, "card0/device/hwmon/hwmon1/temp2_input", "43000");
+        assert_eq!(card.read(Instant::now()).heat, Some(43));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_card_of_its_own_goes_before_the_one_in_the_processor() {
+        let dir = folder("cards");
+        let shown = || {
+            let device = Card::find(&dir).unwrap().device;
+            device.parent().unwrap().file_name().unwrap().to_str().unwrap().to_owned()
+        };
+        let intel = |card: &str, place: &str| {
+            write(&dir, &format!("{place}/vendor"), "0x8086");
+            write(&dir, &format!("{card}/gt/gt0/rc6_residency_ms"), "1");
+            std::os::unix::fs::symlink(dir.join(place), dir.join(card).join("device")).unwrap();
+        };
+        write(&dir, "card0/device/gpu_busy_percent", "1");
+        write(&dir, "card0/device/hwmon/hwmon2/in1_input", "800");
+        intel("card1", "0000:00:02.0");
+        assert_eq!(shown(), "card0", "both are in a processor, so the first one");
+        intel("card2", "0000:03:00.0");
+        assert_eq!(shown(), "card2");
+        write(&dir, "card10/device/gpu_busy_percent", "1");
+        assert_eq!(shown(), "card10");
         fs::remove_dir_all(&dir).unwrap();
     }
 }
