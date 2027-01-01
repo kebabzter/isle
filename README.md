@@ -2,6 +2,9 @@
 
 A dynamic island for Hyprland. It replaces your bar, launcher, notifications and lock screen, and stays out of the way until you need it.
 
+> [!NOTE]
+> This is a personal project that I made for myself. Maintaining it is not a priority for me, so answers and fixes may take a while or never come. It is also vibecoded as shit. Use it at your own risk.
+
 ![The launcher, and the slides for the time, music and sound](docs/isle.png)
 
 ## Install
@@ -114,6 +117,25 @@ XDG_CURRENT_DESKTOP=GNOME gnome-control-center online-accounts
 ## Remove
 
 Delete the `dofile` line, then run `sudo pacman -R isle`, or `rm -r ~/.local/bin/isle ~/.local/share/isle`.
+
+## Contributing
+
+Pull requests are welcome, and so are forks if I am too slow.
+
+- **Bug:** open an issue with your Hyprland version, what you did, and what `isle` prints when you start it in a terminal.
+- **Small fix:** open a pull request.
+- **New feature:** open an issue first. isle should stay minimal, so I may say no.
+
+Before a pull request:
+
+```sh
+cargo fmt
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo run -- render all --out /tmp/isle   # draws every view to a PNG
+```
+
+`src/sources` collects what happens, `src/state.rs` holds it, `src/views` draws it, `src/shell.rs` handles windows and input, and `src/lock` is the lock screen.
 
 ## License
 
