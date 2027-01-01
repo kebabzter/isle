@@ -62,7 +62,11 @@ use crate::{
     config::Config,
     line::{self, Line},
     motion::{GROWN, Motion},
-    render::{Canvas, Fonts, Rect, Scene, canvas::SHADOW, scene::Paint},
+    render::{
+        Canvas, Fonts, Rect, Scene,
+        canvas::SHADOW,
+        scene::{Paint, SHINE, shining},
+    },
     sources::{clock, hyprland},
     state::Hypr,
     views::lock::{self, Field},
@@ -125,6 +129,8 @@ struct Pane {
     scene: Scene,
     stepped: Instant,
     painted: Vec<Rect>,
+    /// How far the light over the password was in the last picture.
+    shone: Option<f32>,
     dirty: bool,
 }
 
@@ -479,6 +485,14 @@ impl Screen {
         auth::wipe(&mut text);
     }
 
+    /// For how many seconds a light has been passing over the password while it
+    /// is being checked.
+    fn shine(&self, now: Instant) -> Option<f32> {
+        let checks = self.checking.is_some() && self.password.is_empty();
+        let moves = self.phase == Phase::Locked && !self.calm;
+        (checks && moves).then(|| shining(now.saturating_duration_since(self.typed_at)))
+    }
+
     fn submit(&mut self) {
         if self.password.is_empty() {
             return;
@@ -598,7 +612,8 @@ impl Screen {
         let forget = (!self.password.is_empty()).then(|| self.typed_at + FORGET);
         let told = self.told.as_ref().map(|(_, at)| *at + TELL);
         let leave = (self.phase == Phase::Leaving).then(|| self.left_at + LOST_FRAME);
-        frames.chain(forget).chain(told).chain(leave).min()
+        let shine = self.shine(now).map(|_| now + SHINE);
+        frames.chain(forget).chain(told).chain(leave).chain(shine).min()
     }
 
     fn tick(&mut self, now: Instant) -> Result<()> {
@@ -610,8 +625,10 @@ impl Screen {
             self.told = None;
             self.refresh();
         }
+        let shone = self.shine(now);
         for at in 0..self.panes.len() {
-            let pane = &self.panes[at];
+            let pane = &mut self.panes[at];
+            pane.dirty |= pane.shone != shone;
             if (pane.dirty || pane.moving()) && pane.is_free(now) {
                 self.draw(at, now)?;
             }
@@ -642,6 +659,7 @@ impl Screen {
     }
 
     fn draw(&mut self, at: usize, now: Instant) -> Result<()> {
+        let shone = self.shine(now);
         let pane = &mut self.panes[at];
         let (w, h) = pane.size;
         let Some(surface) = pane.surface().cloned() else { return Ok(()) };
@@ -654,6 +672,7 @@ impl Screen {
             false => pane.way.step(dt.min(0.03)),
         }
         pane.motion.step(now, !self.calm);
+        pane.shone = shone;
         let way = (pane.way.pos / THERE).clamp(0.0, 1.0);
         let share = (way * 256.0) as u32;
 
@@ -698,6 +717,7 @@ impl Screen {
                 cursor_on: true,
                 gauges: &[],
                 hinted: 1.0,
+                shine: shone,
                 hover: None,
                 radius: self.config.radius,
                 line: &Line::default(),
@@ -813,6 +833,7 @@ impl OutputHandler for Screen {
             scene: Scene::default(),
             stepped: now,
             painted: Vec::new(),
+            shone: None,
             dirty: true,
         });
     }

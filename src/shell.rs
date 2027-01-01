@@ -58,7 +58,7 @@ use crate::{
     notes::Note,
     render::{
         Canvas, Fonts, Frame, Rect, Scene,
-        scene::{Hit, Paint},
+        scene::{Hit, Paint, SHINE, shining},
         text::Cell,
     },
     sources::{self, Controls, Meter, Reason},
@@ -77,6 +77,8 @@ const BLINK: Duration = Duration::from_millis(530);
 const BLINKS_FOR: Duration = Duration::from_secs(10);
 /// One step of the equaliser bars.
 const BEAT: Duration = Duration::from_millis(125);
+/// The light that passes over what isle waits for.
+const SHINES_FOR: Duration = Duration::from_secs(60);
 const LEFT_BUTTON: u32 = 0x110;
 const RIGHT_BUTTON: u32 = 0x111;
 const MIDDLE_BUTTON: u32 = 0x112;
@@ -251,6 +253,10 @@ struct App {
     shown_at: Instant,
     /// Since when it tells its keys.
     told_at: Option<Instant>,
+    /// Since when something shines.
+    shines_at: Option<Instant>,
+    /// How far that was in the last picture.
+    shone: Option<f32>,
     /// How much of the text the last picture had. The one with all of it must
     /// not be missed when nothing else moves.
     typed: f32,
@@ -342,6 +348,8 @@ pub fn run(config: Config, problems: &[Problem], again: bool) -> Result<()> {
         help: Help::Anywhere,
         shown_at: started,
         told_at: None,
+        shines_at: None,
+        shone: None,
         typed: 1.0,
         note: None,
         moved_at: started,
@@ -684,6 +692,13 @@ impl App {
         }
     }
 
+    /// For how many seconds a light has been passing over something. Whoever has
+    /// not looked by the end is not there.
+    fn shine(&self, now: Instant) -> Option<f32> {
+        let since = now.saturating_duration_since(self.shines_at.filter(|_| self.config.motion)?);
+        (since < SHINES_FOR).then(|| shining(since))
+    }
+
     fn moving(&self, now: Instant) -> bool {
         self.typed.min(self.typed_out(now)).min(self.told(now)) < 1.0 || !self.motion.settled()
     }
@@ -726,7 +741,8 @@ impl App {
                 Some(self.model.instant + left + Duration::from_millis(5))
             }
         };
-        [ui, frame, content].into_iter().flatten().min()
+        let shine = self.shine(now).map(|_| now + SHINE);
+        [ui, frame, content, shine].into_iter().flatten().min()
     }
 
     fn tick(&mut self, now: Instant) {
@@ -782,10 +798,15 @@ impl App {
             let mut scene = views::scene(&self.ui, &self.model, &self.config.colors);
             scene.border = self.config.border();
             scene.style = self.config.style;
+            match scene.shines() {
+                true => _ = self.shines_at.get_or_insert(now),
+                false => self.shines_at = None,
+            }
             match scene.hints.is_empty() {
                 true => self.told_at = None,
                 false => _ = self.told_at.get_or_insert(now),
             }
+            self.dirty |= self.shines_at.is_some_and(|_| self.shine(now) != self.shone);
             if scene != self.scene {
                 // The load has nothing to do with the volume, so neither may
                 // start where the other one was.
@@ -898,6 +919,7 @@ impl App {
                 cursor_on: false,
                 gauges: &gauges,
                 hinted: 1.0,
+                shine: None,
                 hover: None,
                 radius: self.config.radius,
                 line,
@@ -1254,6 +1276,7 @@ impl App {
             cursor_on: self.cursor_on(now),
             gauges: &gauges,
             hinted: self.told(now),
+            shine: self.shine(now),
             hover: self.hover.as_ref().filter(|_| !hiding),
             radius: self.config.radius,
             line: &line,
@@ -1270,6 +1293,7 @@ impl App {
 
         island.present(&buffer, paint.extent(), input, (w, h), &self.compositor, &self.qh, now)?;
         self.dirty = false;
+        self.shone = self.shine(now);
         self.typed = self.typed_out(now).min(self.told(now));
         Ok(())
     }

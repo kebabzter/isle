@@ -104,7 +104,8 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
         Flash::TimerDone => {
             title("timer", t.clay);
             s.frame = Some(t.clay);
-            line(&mut s, icons::TIMER, "time's up", t.clay, t);
+            s.text(0.0, 0.0, icons::TIMER, t.clay);
+            s.cols = s.shine(3.0, 0.0, "time's up", t.clay, t.bright) as u16;
             // A click anywhere else puts it away.
             let more = s.cols as f32 + 3.0;
             s.cols = more as u16 + 6;

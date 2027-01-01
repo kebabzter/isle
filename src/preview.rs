@@ -864,6 +864,7 @@ fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) 
         cursor_on: true,
         gauges: &[],
         hinted: 1.0,
+        shine: Some(0.45),
         hover: None,
         radius: config.radius,
         line: &line,

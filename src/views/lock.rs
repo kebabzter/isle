@@ -34,8 +34,11 @@ pub fn scene(field: &Field, t: &Theme) -> Scene {
 
     let start = s.bold(0.0, 0.0, "> ", t.green);
     let shown = field.typed.min(MOST - taken - 3);
-    let color = if field.checking { t.dim } else { t.bright };
-    let end = s.bold(start, 0.0, "•".repeat(shown), color);
+    let dots = "•".repeat(shown);
+    let end = match field.checking {
+        true => s.shine(start, 0.0, dots, t.dim, t.bright),
+        false => s.bold(start, 0.0, dots, t.bright),
+    };
     if !field.checking {
         s.ops.push(Op::Cursor { col: end, row: 0.0 });
     }

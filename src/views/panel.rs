@@ -251,12 +251,15 @@ fn devices(s: &mut Scene, top: f32, focus: Option<PanelItem>, model: &Model, t: 
             focus: Some(item),
             ..Hit::default()
         });
-        label(s, 0.0, row, &fit(&device.name, 22), focus == Some(item), t);
-        match device.busy {
-            true => right(s, WIDTH, row, "..", t.dim),
-            false => switch(s, WIDTH, row, device.connected, t.blue, t),
+        let doing = if device.connected { "disconnecting" } else { "connecting" };
+        let room = if device.busy { WIDTH as usize - cells(doing) - 2 } else { 22 };
+        label(s, 0.0, row, &fit(&device.name, room), focus == Some(item), t);
+        if device.busy {
+            s.shine((WIDTH as usize - cells(doing)) as f32, row, doing, t.blue, t.bright);
+        } else {
+            switch(s, WIDTH, row, device.connected, t.blue, t);
         }
-        if let Some(percent) = device.battery.filter(|_| device.connected) {
+        if let Some(percent) = device.battery.filter(|_| device.connected && !device.busy) {
             right(s, WIDTH - 5, row, &format!("{percent}%"), t.text);
         }
         row += 1.0;

@@ -1,6 +1,8 @@
 //! A scene is what a view wants on screen, in character cells. Painting it
 //! needs no Wayland, so every view can also be rendered to a file.
 
+use std::time::Duration;
+
 use serde::Deserialize;
 
 use super::{
@@ -132,76 +134,30 @@ pub enum Op {
         color: Rgb,
         bold: bool,
         bg: Option<Rgb>,
+        /// A light in this colour passes over it, as something is not done yet.
+        shine: Option<Rgb>,
     },
     /// A row of blocks, `value` of them lit.
-    Gauge {
-        col: f32,
-        row: f32,
-        blocks: u16,
-        over: Over,
-        value: f32,
-        color: Rgb,
-    },
+    Gauge { col: f32, row: f32, blocks: u16, over: Over, value: f32, color: Rgb },
     /// A thin progress line, with a handle if it can be dragged.
-    Track {
-        col: f32,
-        row: f32,
-        cells: u16,
-        value: f32,
-        color: Rgb,
-        handle: bool,
-    },
+    Track { col: f32, row: f32, cells: u16, value: f32, color: Rgb, handle: bool },
     /// Equaliser bars, each level from 0 to 1.
-    Bars {
-        col: f32,
-        row: f32,
-        levels: Vec<f32>,
-        color: Rgb,
-    },
+    Bars { col: f32, row: f32, levels: Vec<f32>, color: Rgb },
     /// The time on a dot matrix, where the dots that are off show faintly.
     /// `span` is the most cells it may take up.
-    Matrix {
-        col: f32,
-        row: f32,
-        text: String,
-        span: u16,
-        color: Rgb,
-    },
+    Matrix { col: f32, row: f32, text: String, span: u16, color: Rgb },
     /// Horizontal rule across `cells`, or joined to both frame edges if `None`.
-    Rule {
-        col: f32,
-        row: f32,
-        cells: Option<u16>,
-    },
+    Rule { col: f32, row: f32, cells: Option<u16> },
     /// The text cursor, drawn only in the lit half of its blink.
-    Cursor {
-        col: f32,
-        row: f32,
-    },
+    Cursor { col: f32, row: f32 },
     /// A small mark below the text in a row, centred on a column.
-    Dot {
-        col: f32,
-        row: f32,
-        color: Rgb,
-    },
+    Dot { col: f32, row: f32, color: Rgb },
     /// An outline with the size of a filled background, around so many cells.
-    Outline {
-        col: f32,
-        row: f32,
-        cells: u16,
-        color: Rgb,
-    },
+    Outline { col: f32, row: f32, cells: u16, color: Rgb },
     /// Highlight behind a row.
-    Select {
-        col: f32,
-        row: f32,
-        cells: u16,
-    },
+    Select { col: f32, row: f32, cells: u16 },
     /// Marks the focused item, to the left of it.
-    Mark {
-        col: f32,
-        row: f32,
-    },
+    Mark { col: f32, row: f32 },
 }
 
 impl Op {
@@ -282,8 +238,28 @@ impl Scene {
     /// Adds text and returns the column after it.
     fn push_text(&mut self, col: f32, row: f32, text: String, color: Rgb, bold: bool) -> f32 {
         let end = col + cells(&text) as f32;
-        self.ops.push(Op::Text { col, row, text, color, bold, bg: None });
+        self.ops.push(Op::Text { col, row, text, color, bold, bg: None, shine: None });
         end
+    }
+
+    /// Bold text that a light passes over, for as long as isle waits for
+    /// something. Nothing else may shine, or it would mean nothing.
+    pub fn shine(
+        &mut self,
+        col: f32,
+        row: f32,
+        text: impl Into<String>,
+        color: Rgb,
+        light: Rgb,
+    ) -> f32 {
+        let text = text.into();
+        let end = col + cells(&text) as f32;
+        self.ops.push(Op::Text { col, row, text, color, bold: true, bg: None, shine: Some(light) });
+        end
+    }
+
+    pub fn shines(&self) -> bool {
+        self.ops.iter().any(|op| matches!(op, Op::Text { shine: Some(_), .. }))
     }
 
     /// Bold text on a filled background.
@@ -297,7 +273,8 @@ impl Scene {
     ) -> f32 {
         let text = text.into();
         let end = col + cells(&text) as f32;
-        self.ops.push(Op::Text { col, row, text, color: fg, bold: true, bg: Some(bg) });
+        let (color, bg) = (fg, Some(bg));
+        self.ops.push(Op::Text { col, row, text, color, bold: true, bg, shine: None });
         end
     }
 
@@ -471,6 +448,8 @@ pub struct Paint<'a> {
     pub cursor_on: bool,
     /// How much of the hints has been typed out, from 0 to 1.
     pub hinted: f32,
+    /// How many seconds a light has been passing over what shines, if it does.
+    pub shine: Option<f32>,
     /// Values of the gauges while they glide to new ones. Those that are not
     /// here show their own.
     pub gauges: &'a [f32],
@@ -482,6 +461,28 @@ pub struct Paint<'a> {
     /// it got, from 0 to 1.
     pub line: &'a Line,
     pub grown: f32,
+}
+
+/// One step of the light that passes over text.
+pub const SHINE: Duration = Duration::from_millis(40);
+
+/// For how many seconds it has done that, in whole steps, so that a picture is
+/// only drawn again for the next one.
+pub fn shining(since: Duration) -> f32 {
+    (since.as_millis() / SHINE.as_millis()) as f32 * SHINE.as_secs_f32()
+}
+
+/// How much light falls on a cell of a text of this length. It comes in from the
+/// left, goes out on the right, and takes a break before the next time.
+fn light(at: f32, cells: usize, time: f32) -> f32 {
+    /// Cells from the middle of the light to where it ends.
+    const REACH: f32 = 4.0;
+    const PER_SECOND: f32 = 20.0;
+    const BREAK: f32 = 8.0;
+    let way = cells as f32 + 2.0 * REACH;
+    let middle = (time * PER_SECOND) % (way + BREAK) - REACH;
+    let off = ((at + 0.5 - middle).abs() / REACH).min(1.0);
+    0.5 + 0.5 * (off * std::f32::consts::PI).cos()
 }
 
 /// A segment of the line on its way.
@@ -783,7 +784,7 @@ impl Paint<'_> {
                 canvas.set_clip(part.map_or(inside, |part| part.intersect(&inside)));
             }
             match op {
-                Op::Text { col, row, text, color, bold, bg } => {
+                Op::Text { col, row, text, color, bold, bg, shine } => {
                     // Text that brings no space of its own gets some.
                     let spaced = text.starts_with(' ') && text.ends_with(' ');
                     let tight = if spaced { 0 } else { 4 };
@@ -804,7 +805,13 @@ impl Paint<'_> {
                                 }
                             }
                             Sweep::Done => {
-                                fonts.draw(canvas, x, y, g, *bold, *color);
+                                let lit = match (shine, self.shine) {
+                                    (Some(to), Some(time)) => {
+                                        color.mix(*to, light(at as f32, cells(text), time))
+                                    }
+                                    _ => *color,
+                                };
+                                fonts.draw(canvas, x, y, g, *bold, lit);
                             }
                         }
                     }
@@ -1092,6 +1099,24 @@ mod tests {
         for (n, rows) in DIGITS.iter().enumerate() {
             assert!(rows.iter().all(|r| *r > 0 && r >> MATRIX.0 == 0), "{n}");
             assert!(!DIGITS[..n].contains(rows), "{n}");
+        }
+    }
+
+    #[test]
+    fn a_light_passes_over_the_whole_text() {
+        let lit =
+            |time: f32| -> Vec<f32> { (0..10).map(|at| light(at as f32, 10, time)).collect() };
+        // It is out of sight when it starts, and during the break.
+        assert!(lit(0.0).iter().chain(&lit(0.95)).all(|l| *l < 0.05), "{:?}", lit(0.95));
+        let brightest = |time| {
+            let all = lit(time);
+            (0..10).max_by(|a, b| all[*a].total_cmp(&all[*b])).unwrap()
+        };
+        assert_eq!([0.23, 0.43, 0.68].map(brightest), [0, 4, 9]);
+        // No steps that anyone could see.
+        for frame in 0..60 {
+            let (a, b) = (lit(frame as f32 * 0.04), lit((frame + 1) as f32 * 0.04));
+            assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 0.35));
         }
     }
 
