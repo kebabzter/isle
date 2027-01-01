@@ -30,7 +30,10 @@ pdf_viewer = "xdg-open"
 pdf_dirs = ["~/Documents", "~/Downloads"]
 # Searched one level deep, and two for folders that only hold other projects.
 project_dirs = ["~/dev", "~/projects", "~/code", "~/src"]
-# Empty for the built-in timer. See the README for what a script has to do.
+# Empty for the built-in timer. A script of your own is started as
+# `<script> --background <end>`, and has to keep one line up to date in
+# $XDG_RUNTIME_DIR/timer-state: `<pid> running <end>`, `<pid> paused <seconds
+# left>` or `<pid> done 0`. isle changes that line too, and deletes it to stop.
 timer = ""
 # Length of a new timer.
 timer_minutes = 60
