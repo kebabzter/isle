@@ -70,6 +70,43 @@ fn grapheme_cells(g: &str) -> usize {
     if is_icon(g) { 2 } else { g.width().min(2) }
 }
 
+/// The block elements, U+2580 to U+259F, as rectangles that fill their part of
+/// the cell to the pixel. Fonts draw them with soft edges, which leaves seams
+/// between neighbours.
+fn blocks(g: &str, cell: Cell) -> Option<Vec<Image>> {
+    /// From the highest bit: top left, top right, bottom left, bottom right.
+    const QUARTERS: [u8; 10] =
+        [0b0010, 0b0001, 0b1000, 0b1011, 0b1001, 0b1110, 0b1101, 0b0100, 0b0110, 0b0111];
+    let mut chars = g.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+    let n = c as i32 - 0x2580;
+    // Left, top, right and bottom, in eighths of the cell.
+    let parts = match n {
+        0 => vec![[0, 0, 8, 4]],
+        1..=8 => vec![[0, 8 - n, 8, 8]],
+        9..=15 => vec![[0, 0, 16 - n, 8]],
+        16 => vec![[4, 0, 8, 8]],
+        17..=19 => vec![[0, 0, 8, 8]],
+        20 => vec![[0, 0, 8, 1]],
+        21 => vec![[7, 0, 8, 8]],
+        22..=31 => {
+            let all = [[0, 0, 4, 4], [4, 0, 8, 4], [0, 4, 4, 8], [4, 4, 8, 8]];
+            let on = |at: &usize| QUARTERS[n as usize - 22] >> (3 - at) & 1 == 1;
+            (0..4).filter(on).map(|at| all[at]).collect()
+        }
+        _ => return None,
+    };
+    // The three shades let some of what is below through.
+    let ink = if (17..=19).contains(&n) { 64 * (n - 16) as u8 } else { 255 };
+    let px = |eighths: i32, all: i32| (eighths * all + 4) / 8;
+    let image = |[left, top, right, bottom]: [i32; 4]| {
+        let (x, y) = (px(left, cell.w), px(top, cell.h));
+        let (w, h) = (px(right, cell.w) - x, px(bottom, cell.h) - y);
+        Image { x, y, w, h, colour: false, data: vec![ink; (w * h) as usize] }
+    };
+    Some(parts.into_iter().map(image).collect())
+}
+
 /// Cells taken by a string.
 pub fn cells(s: &str) -> usize {
     s.graphemes(true).map(grapheme_cells).sum()
@@ -269,6 +306,11 @@ impl Fonts {
         if let Some(hit) = self.cache.get(&key) {
             return hit.clone();
         }
+        if let Some(images) = blocks(g, self.cell) {
+            let images = Rc::new(images);
+            self.cache.insert(key, images.clone());
+            return images;
+        }
         let buf = self.shape(g, bold, size);
         let mut images = Vec::new();
         for run in buf.layout_runs() {
@@ -425,6 +467,41 @@ mod tests {
                 assert!(!seen.contains(&i.data), "{c:?} at {size} is there twice");
                 seen.push(i.data.clone());
             }
+        }
+    }
+
+    #[test]
+    fn blocks_join_without_a_seam() {
+        let mut fonts = Fonts::new("no such font", "no such font", 15.0);
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            fonts.scale_to(scale);
+            let Cell { w, h, .. } = fonts.cell();
+            let mut drawn = |all: &str| {
+                let mut data = vec![0; (w * h * 4) as usize];
+                let mut canvas = Canvas::new(&mut data, w, h);
+                for g in all.graphemes(true) {
+                    fonts.draw(&mut canvas, 0, 0, g, false, Rgb(255, 255, 255));
+                }
+                data.chunks_exact(4).map(|p| p[0]).collect::<Vec<_>>()
+            };
+            let full = |ink: &[u8]| ink.iter().all(|v| *v == 255);
+            // These fill the cell together, and no one of them does it alone.
+            for pair in ["▀▄", "▌▐", "▖▜", "▗▛", "▘▟", "▝▙", "▚▞"] {
+                assert!(full(&drawn(pair)), "{pair} at {scale}");
+                assert!(pair.graphemes(true).all(|g| !full(&drawn(g))), "{pair} at {scale}");
+            }
+            assert!(full(&drawn("█")));
+            // Each step is a little more.
+            for steps in ["▁▂▃▄▅▆▇█", "▏▎▍▌▋▊▉█", "▔▀█", "▕▐█", "░▒▓█"]
+            {
+                let ink = steps
+                    .graphemes(true)
+                    .map(|g| drawn(g).iter().map(|v| u32::from(*v)).sum::<u32>());
+                assert!(ink.collect::<Vec<_>>().is_sorted_by(|a, b| a < b), "{steps} at {scale}");
+            }
+            // A bar is as wide as its cell, and stands on the next row.
+            let low = drawn("▁");
+            assert!(full(&low[low.len() - w as usize..]), "at {scale}");
         }
     }
 
