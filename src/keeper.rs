@@ -65,8 +65,11 @@ pub fn keep() -> Result<()> {
             Fate::Failed => process::exit(1),
             Fate::Crashed => {}
         }
-        if let Some(signal) = status.signal() {
-            report(&format!("ended by signal {signal}"));
+        match (status.signal(), status.code()) {
+            (Some(signal), _) => report(&format!("ended by signal {signal}")),
+            // A panic has said so itself.
+            (_, Some(101)) => {}
+            _ => report("ended with an error"),
         }
         crashes.retain(|at| at.elapsed() < MINUTE);
         crashes.push(Instant::now());

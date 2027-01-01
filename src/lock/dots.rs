@@ -138,11 +138,16 @@ mod tests {
     fn the_clock_ends_in_the_middle_and_stays_in_its_box() {
         let mut fonts = Fonts::new("no such font", "no such font", 15.0);
         let (model, _) = crate::preview::sample("ws").unwrap();
-        let line = Line::new(&model.hypr, "eDP-1").at(model.clock(), &fonts);
-        for (w, h) in [(1920, 1200), (2560, 1440), (1080, 1920)] {
+        for (time, scale, (w, h)) in [
+            ("18:42", 1.0, (1920, 1200)),
+            ("9:41", 1.5, (2560, 1440)),
+            ("18:42", 2.0, (1080, 1920)),
+        ] {
+            fonts.scale_to(scale);
+            let line = Line::new(&model.hypr, "eDP-1").at(time.into(), &fonts);
             for way in [0.0, 0.04, 0.06, 0.3, 0.7, 1.0] {
                 let mut data = vec![0; (w * h * 4) as usize];
-                let clock = Clock { time: "18:42", line: &line, lined: true, way, screen: (w, h) };
+                let clock = Clock { time, line: &line, lined: true, way, screen: (w, h) };
                 let said =
                     clock.draw(&mut Canvas::new(&mut data, w, h), &mut fonts, &Theme::default());
                 let ink = ink(&data, w);
