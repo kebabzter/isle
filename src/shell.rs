@@ -934,7 +934,7 @@ impl App {
             paint.draw(&mut canvas, &mut self.fonts);
             twin.island.present(
                 &buffer,
-                paint.rect(),
+                paint.extent(),
                 input,
                 size,
                 &self.compositor,
@@ -1286,7 +1286,7 @@ impl App {
         canvas.clear();
         paint.draw(&mut canvas, &mut self.fonts);
 
-        island.present(&buffer, paint.rect(), input, (w, h), &self.compositor, &self.qh, now)?;
+        island.present(&buffer, paint.extent(), input, (w, h), &self.compositor, &self.qh, now)?;
         self.dirty = false;
         Ok(())
     }

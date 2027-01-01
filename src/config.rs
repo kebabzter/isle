@@ -128,9 +128,9 @@ impl Config {
     }
 
     /// A frame suits a square box, as in a terminal. Round corners look better
-    /// without a second curve inside them.
+    /// without a line.
     pub fn border(&self) -> Border {
-        let fitting = if self.radius < 6.0 { Border::Frame } else { Border::Hairline };
+        let fitting = if self.radius < 6.0 { Border::Frame } else { Border::None };
         self.border.unwrap_or(fitting)
     }
 
@@ -168,7 +168,7 @@ mod tests {
         assert_eq!(c.terminal, "kitty");
         assert_eq!((c.open.sound.as_str(), c.open.music.as_str()), ("pulsemixer", "spotifast"));
         assert_eq!(c.timer, c.home.join(".local/bin/scripts/timer"));
-        assert_eq!(c.border(), Border::Hairline);
+        assert_eq!(c.border(), Border::None);
         assert_eq!(Config::parse("radius = 0").unwrap().border(), Border::Frame);
         assert_eq!(Config::parse("border = 'edge'").unwrap().border(), Border::Edge);
     }

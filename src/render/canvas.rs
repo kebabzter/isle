@@ -108,6 +108,10 @@ impl Rounded {
     }
 }
 
+/// How far the shadow of a box reaches, and how far it falls down.
+pub const SHADOW: i32 = 28;
+const DROP: f32 = 4.0;
+
 /// A view on a premultiplied BGRA buffer, the byte order of `wl_shm` ARGB8888.
 pub struct Canvas<'a> {
     data: &'a mut [u8],
@@ -173,6 +177,39 @@ impl<'a> Canvas<'a> {
     pub fn cut(&mut self, shape: &Rounded) {
         for c in shape.corners() {
             self.scale(c, |x, y| shape.cover(x, y, 0.0));
+        }
+    }
+
+    /// Darken what is around a box, as if it floated above it. `depth` is how
+    /// dark it is right at the edge, from 0 to 1.
+    pub fn shadow(&mut self, shape: &Rounded, depth: f32) {
+        let r = shape.rect;
+        let area = r.inset(-SHADOW).intersect(&self.clip);
+        let (cx, cy) = (r.x as f32 + r.w as f32 / 2.0, r.y as f32 + r.h as f32 / 2.0);
+        // It falls down a little, as the light comes from above.
+        let cy = cy + DROP;
+        let reach = SHADOW as f32 - DROP;
+        for y in area.y..area.y + area.h {
+            let inside = y >= r.y + shape.top as i32 && y < r.y + r.h - shape.bottom as i32;
+            let mut x = area.x;
+            while x < area.x + area.w {
+                if inside && x == r.x {
+                    x += r.w;
+                    continue;
+                }
+                let px = &mut self.data[((y * self.w + x) * 4) as usize + 3];
+                x += 1;
+                if *px == 255 {
+                    continue;
+                }
+                let radius = shape.bottom / REACH;
+                let past = |at: f32, half: f32| (at.abs() - half + radius).max(0.0);
+                let dx = past(x as f32 - 0.5 - cx, r.w as f32 / 2.0);
+                let dy = past(y as f32 + 0.5 - cy, r.h as f32 / 2.0);
+                let away = ((dx.hypot(dy) - radius) / reach).clamp(0.0, 1.0);
+                let dark = depth * (1.0 - away) * (1.0 - away);
+                *px += ((255 - *px) as f32 * dark) as u8;
+            }
         }
     }
 

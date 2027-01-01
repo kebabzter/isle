@@ -205,7 +205,7 @@ font = "CaskaydiaCove Nerd Font Mono"
 icon_font = "CaskaydiaCove Nerd Font"  # for icons in titles of windows and projects
 font_size = 15.0
 radius = 14.0          # 0 is square
-# border = "hairline"  # or edge, frame, none. By default hairline if round, frame if square
+# border = "none"      # or hairline, edge, frame. By default none if round, frame if square
 motion = true          # false switches views at once
 edge_width = 480       # width of the strip that reveals the bar, in pixels
 top = 10               # gap above the island, in pixels
@@ -230,12 +230,12 @@ load = "kitty --class htop htop"
 # restart = ""         # nothing takes it away
 
 [colors]
-base = "#181712"
+base = "#2B281F"       # a shade lighter than the windows, so that the island stands out
 bright = "#E8DDB5"
 # also: text, dim, faint, green, aqua, blue, yellow, plum, clay, red
 ```
 
-`isle radius 0` and `isle border edge` try another look until the next start. The corners are superellipses, so the curvature is continuous (G2).
+`isle radius 0` and `isle border edge` try another look until the next start. The corners are superellipses, so the curvature is continuous (G2). Without an outline, a soft shadow sets the island apart from what is below.
 
 ## Limits
 

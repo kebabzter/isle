@@ -4,7 +4,7 @@
 use serde::Deserialize;
 
 use super::{
-    Canvas, Fonts, Rect, Rgb, Rounded, Theme,
+    Canvas, Fonts, Rect, Rgb, Rounded, Theme, canvas,
     text::{Cell, cells, grid},
 };
 use crate::{
@@ -35,6 +35,7 @@ pub enum Border {
     Edge,
     /// The same, but thin and quiet.
     Hairline,
+    /// No line. A soft shadow sets it apart.
     None,
 }
 
@@ -505,6 +506,12 @@ impl Paint<'_> {
         Rect::new(self.centre - self.frame.w / 2, self.top, self.frame.w, self.frame.h)
     }
 
+    /// All that it draws on, with the shadow.
+    pub fn extent(&self) -> Rect {
+        let shadow = if self.scene.border == Border::None { canvas::SHADOW } else { 0 };
+        self.rect().inset(-shadow)
+    }
+
     /// The outline of the box. The line has square corners at the top.
     fn shape(&self, outer: Rect) -> Rounded {
         // Parallel to the frame inside, or just as square.
@@ -912,6 +919,10 @@ impl Paint<'_> {
             (Border::None, _) => {}
         }
         canvas.cut(&shape);
+        if self.scene.border == Border::None {
+            canvas.set_clip(outer.inset(-canvas::SHADOW));
+            canvas.shadow(&shape, 0.5 * self.grown);
+        }
     }
 
     /// Page dots, two cells apart. `Scene::page_dots` places their hits.
