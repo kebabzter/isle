@@ -49,13 +49,13 @@ fn last_day(coin: &str) -> Vec<f64> {
     prices
 }
 
-/// One bar for every other hour.
+/// One bar for every other hour. A full one would touch the line above.
 fn chart(prices: &[f64]) -> String {
     let low = prices.iter().copied().fold(f64::MAX, f64::min);
     let high = prices.iter().copied().fold(f64::MIN, f64::max);
     let bar = |price: &f64| {
-        let level = (price - low) / (high - low).max(f64::MIN_POSITIVE) * 7.0;
-        ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][level.round() as usize]
+        let level = (price - low) / (high - low).max(f64::MIN_POSITIVE) * 6.0;
+        ['▁', '▂', '▃', '▄', '▅', '▆', '▇'][level.round() as usize]
     };
     prices.iter().rev().step_by(2).take(10).map(bar).collect::<Vec<_>>().iter().rev().collect()
 }
