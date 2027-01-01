@@ -124,6 +124,21 @@ fn word(s: &mut Scene, col: f32, row: f32, text: &str, action: Action, t: &Theme
     s.click(col - 1.0, row, cells(text) as f32 + 2.0, action);
 }
 
+/// The same with the key for it in front, as in the help.
+fn keyed(s: &mut Scene, col: f32, row: f32, key: &str, text: &str, action: Action, t: &Theme) {
+    let cols = hint(s, col, row, key, text, t);
+    s.click(col - 1.0, row, cols + 2.0, action);
+}
+
+/// A key and what it does. Returns how wide that is.
+fn hint(s: &mut Scene, col: f32, row: f32, key: &str, text: &str, t: &Theme) -> f32 {
+    // What a sign does starts right after it, as in `+5`.
+    let gap = if ["-", "+"].contains(&key) { 0 } else { 1 };
+    s.bold(col, row, key, t.bright);
+    s.text(col + (cells(key) + gap) as f32, row, text, t.text);
+    (cells(key) + gap + cells(text)) as f32
+}
+
 fn clock(seconds: i64) -> String {
     let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }

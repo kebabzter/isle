@@ -396,7 +396,7 @@ fn timer(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
     const MIDDLE: f32 = 2.5;
     const LAST: f32 = 3.8;
     /// Both words stay where they are when the first one changes.
-    const SECOND: f32 = 8.0;
+    const SECOND: f32 = 15.0;
     let end = WIDTH as f32;
     s.hits.push(Hit {
         col: -1.0,
@@ -438,14 +438,14 @@ fn timer(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
         let color = if paused { t.dim } else { t.plum };
         s.ops.push(Op::Track { col: 0.0, row: MIDDLE, cells: WIDTH, value, color, handle: false });
         let first = if paused { "resume" } else { "pause" };
-        word(s, 0.0, LAST, first, Action::ToggleTimer, t);
-        word(s, SECOND, LAST, "reset", Action::ResetTimer, t);
-        word(s, end - 7.0, LAST, "-5", Action::TimerStep(-5), t);
-        word(s, end - 2.0, LAST, "+5", Action::TimerStep(5), t);
+        keyed(s, 0.0, LAST, "space", first, Action::ToggleTimer, t);
+        keyed(s, SECOND, LAST, "r", "reset", Action::ResetTimer, t);
+        keyed(s, end - 7.0, LAST, "-", "5", Action::TimerStep(-5), t);
+        keyed(s, end - 2.0, LAST, "+", "5", Action::TimerStep(5), t);
     } else {
         presets(s, ui, MIDDLE, t);
-        word(s, 0.0, LAST, "start", Action::ToggleTimer, t);
-        right(s, WIDTH, LAST, "or type a time", t.dim.mix(t.base, 0.25));
+        keyed(s, 0.0, LAST, "enter", "start", Action::ToggleTimer, t);
+        hint(s, end - 15.0, LAST, "0-9", "type a time", t);
     }
     LAST + 1.0
 }
