@@ -2,6 +2,7 @@ use std::{
     collections::BTreeMap,
     env, fmt, fs,
     io::ErrorKind,
+    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -323,12 +324,14 @@ impl Config {
             };
             let at = error.span().map_or(0, |s| s.start.min(text.len()));
             let at = text.as_bytes()[..at].iter().filter(|b| **b == b'\n').count();
-            let (from, to, what) = match unclosed(&lines, at) {
-                Some((from, to)) => (from, to, "a ] is missing".to_owned()),
-                None => (at, section(&lines, at), plain(error.message())),
+            let what = || plain(error.message(), setting(&lines, at));
+            let (line, costs, what) = match list(&lines, at) {
+                Some((part, true)) => (at, part, what()),
+                Some((part, false)) => (part.start, part, "a ] is missing".to_owned()),
+                None => (at, at..section(&lines, at), what()),
             };
-            problems.push(Problem { line: from + 1, what });
-            lines[from..to].fill("");
+            problems.push(Problem { line: line + 1, what });
+            lines[costs].fill("");
         }
         (Config::default().checked(), problems)
     }
@@ -411,27 +414,29 @@ fn missing_tabs(text: &str, tabs: &[Slide], dir: &Path) -> Vec<Problem> {
     tabs.iter().filter_map(problem).collect()
 }
 
-/// Where a list starts that is still open on a line, and the line after it that
-/// is fine again.
-fn unclosed(lines: &[&str], at: usize) -> Option<(usize, usize)> {
+/// The list over several lines that this one is in, up to where it is fine again,
+/// and whether the list ends there.
+fn list(lines: &[&str], at: usize) -> Option<(Range<usize>, bool)> {
     let last = (0..=at.min(lines.len().checked_sub(1)?)).rev().find(|i| !lines[*i].is_empty())?;
     let depth = |line: &str| {
         let line = line.split('#').next().unwrap_or_default();
         line.matches('[').count() as i32 - line.matches(']').count() as i32
     };
+    let fresh = |line: &str| key(line).is_some() || line.starts_with('[');
     let (mut open, mut from) = (0, 0);
-    for (i, line) in lines[..=last].iter().enumerate() {
-        let fresh = line.split_once('=').is_some_and(|(key, _)| !key.contains(['"', '\'', '[']));
-        if open > 0 && (fresh || line.starts_with('[')) {
-            return Some((from, i));
+    for (i, line) in lines.iter().enumerate() {
+        if open > 0 && fresh(line) {
+            return Some((from..i.min(last + 1), false));
         }
         if open <= 0 {
             (open, from) = (0, i);
         }
         open += depth(line);
+        if i >= last && (open <= 0 || lines[from].trim_start().starts_with('[')) {
+            return (from < i).then_some((from..i + 1, true));
+        }
     }
-    let table = lines[from].trim_start().starts_with('[');
-    (open > 0 && !table).then_some((from, last + 1))
+    Some((from..last + 1, false))
 }
 
 /// Where the part ends that goes with a line. Without its name, the settings of
@@ -442,31 +447,65 @@ fn section(lines: &[&str], at: usize) -> usize {
     if lines.get(at).is_some_and(header) { next() } else { (at + 1).min(lines.len()) }
 }
 
-/// What the parser has to say, for someone who does not know it.
-fn plain(message: &str) -> String {
+/// The name of the setting on a line, with or without quotes.
+fn key(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    let (key, rest) = match line.chars().next()? {
+        quote @ ('"' | '\'') => line[1..].split_once(quote)?,
+        _ => line.split_at(line.find(['=', ' ', '\t'])?),
+    };
+    let is_key = rest.trim_start().starts_with('=') && !key.is_empty() && !key.starts_with('#');
+    is_key.then_some(key)
+}
+
+/// The setting or the section that a line is about. In a list it is further up.
+fn setting<'a>(lines: &[&'a str], at: usize) -> &'a str {
+    let header = |line: &'a str| line.trim_start().strip_prefix('[')?.split(']').next();
+    let above = lines.iter().take(at + 1).rev();
+    above.copied().find_map(|line| key(line).or_else(|| header(line))).unwrap_or("this")
+}
+
+/// What the parser has to say about a setting, for someone who does not know it.
+fn plain(message: &str, setting: &str) -> String {
     let named: Vec<&str> = message.split('`').skip(1).step_by(2).collect();
     if let (Some((name, known)), true) = (named.split_first(), message.starts_with("unknown ")) {
         return match typo::near(name, known.iter().copied()) {
             Some(near) => format!("{name} is unknown, maybe {near}?"),
-            None if known.len() <= 6 => format!("{name} is not {}", known.join(", ")),
-            None => format!("{name} is unknown"),
+            None if known.len() > 6 => format!("{name} is unknown"),
+            None if message.starts_with("unknown variant") => {
+                let (last, others) = known.split_last().unwrap_or((&"", &[]));
+                format!("{setting} needs {} or {last}", others.join(", "))
+            }
+            None => format!("{name} is not {}", known.join(", ")),
         };
     }
     let expected = message.rsplit_once("expected ").map_or("", |(_, what)| what);
-    match expected {
-        "f32" => "needs a number".into(),
-        "u32" | "i32" => "needs a whole number".into(),
-        "a boolean" => "needs true or false".into(),
-        "a sequence" => "needs a list, as in [\"a\", \"b\"]".into(),
-        "a string" | "path string" | "literal string" | "`nan`" => {
-            "text needs quotes, as in \"a\"".into()
+    let needs = match expected {
+        "f32" => "a number",
+        "u32" | "i32" if message.starts_with("invalid value") => {
+            return format!("{setting} is out of range");
         }
-        "newline, `#`" => "there is too much on this line".into(),
-        "`\"`" | "`'`" => "a quote is missing at the end".into(),
-        _ if message.contains("any variant") => "needs keys, as in \"SUPER + R\", or false".into(),
-        _ if message == "duplicate key" => "is there twice".into(),
-        _ => message.lines().next().unwrap_or_default().into(),
-    }
+        "u32" | "i32" | "i64" => "a whole number",
+        "a boolean" | "`true`" | "`false`" => "true or false",
+        "a sequence" => "a list, as in [\"a\", \"b\"]",
+        "a string" | "path string" => "text in quotes, as in \"a\"",
+        "a map" | "struct Open" => return format!("{setting} is a section, as in [{setting}]"),
+        // Nobody knows what it was meant to be.
+        "literal string" | "`nan`" => return "text needs quotes, as in \"a\"".into(),
+        "newline, `#`" => return "there is too much on this line".into(),
+        "`\"`" | "`'`" => return "a quote is missing at the end".into(),
+        "`=`" => return "a = is missing".into(),
+        _ if message.contains("any variant") => "keys, as in \"SUPER + R\", or false",
+        _ if message.contains("string or table") => "text in quotes, as in \"a\"",
+        _ if message == "duplicate key" => return format!("{setting} is there twice"),
+        // These are our own words.
+        _ if message.starts_with("needs ") => return format!("{setting} {message}"),
+        _ => match message.strip_prefix("expected ").and_then(|m| m.split_once(", got ")) {
+            Some((what, got)) => return format!("{setting} needs {what}, not {got}"),
+            None => return message.lines().next().unwrap_or_default().into(),
+        },
+    };
+    format!("{setting} needs {needs}")
 }
 
 /// The example with everything in it turned on.
@@ -522,7 +561,7 @@ mod tests {
         assert_eq!(tabs(text), [Slide::Inbox, own, Slide::Time]);
         for (text, what) in [
             ("tabs = [\"../x\"]", "a tab needs a name"),
-            ("tabs = \"time\"", "needs a list, as in [\"a\", \"b\"]"),
+            ("tabs = \"time\"", "tabs needs a list, as in [\"a\", \"b\"]"),
         ] {
             let (config, problems) = Config::parse(text);
             assert_eq!((config.tabs, problems.len()), (Slide::ALL.into(), 1), "{text}");
@@ -613,16 +652,44 @@ mod tests {
             said,
             [
                 "1: fnot is unknown, maybe font?",
-                "3: needs a number",
+                "3: font_size needs a number",
                 "5: there is too much on this line",
                 "6: text needs quotes, as in \"a\"",
                 "7: a quote is missing at the end",
-                "9: round is not frame, edge, hairline, none",
-                "10: is there twice",
+                "9: border needs frame, edge, hairline or none",
+                "10: radius is there twice",
                 "11: colours is unknown, maybe colors?",
-                "16: expected #rrggbb, got \"black\"",
+                "16: base needs #rrggbb, not \"black\"",
             ]
         );
+    }
+
+    #[test]
+    fn a_mistake_names_the_setting() {
+        for (text, what) in [
+            ("top = 1.5", "top needs a whole number"),
+            ("edge_width = -1", "edge_width is out of range"),
+            ("motion = 1", "motion needs true or false"),
+            ("motion = True", "motion needs true or false"),
+            ("hours = 13", "hours needs 12 or 24"),
+            ("font = 3", "font needs text in quotes, as in \"a\""),
+            ("theme = 3", "theme needs text in quotes, as in \"a\""),
+            ("open = 3", "open is a section, as in [open]"),
+            ("[tabs]", "tabs needs a list, as in [\"a\", \"b\"]"),
+            ("[open]\n[open]", "open is there twice"),
+            ("[commands]\n'my = backup' = 3", "my = backup needs text in quotes, as in \"a\""),
+            ("radius 3", "a = is missing"),
+            // It is above the line with the mistake.
+            (
+                "timer_presets = [\n5, # one = 1\n#two = 2\n'x',\n]",
+                "timer_presets needs a whole number",
+            ),
+            ("pdf_dirs = [\n'a', 'b=c',\n3]", "pdf_dirs needs text in quotes, as in \"a\""),
+        ] {
+            let (_, problems) = Config::parse(text);
+            assert_eq!(problems.len(), 1, "{text}");
+            assert_eq!(problems[0].what, what);
+        }
     }
 
     #[test]
@@ -660,7 +727,7 @@ mod tests {
         assert_eq!(bindings(&c.keys), "apps\tSUPER + R\ntime\tF9\tSUPER + T\nload\n");
         let (c, problems) = Config::parse("[keys]\nlauncher = 'x'\napps = 3\npdf = false");
         assert_eq!(bindings(&c.keys), "pdf\n");
-        assert_eq!(problems[1].what, "needs keys, as in \"SUPER + R\", or false");
+        assert_eq!(problems[1].what, "apps needs keys, as in \"SUPER + R\", or false");
         // All of them are there for the keys as well.
         let lua = include_str!("../contrib/hyprland.lua");
         for name in ["Apps", "Inbox", "Clear", "Mute", "Mic", "Urgent", "Hold", "Media"] {

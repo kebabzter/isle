@@ -24,7 +24,7 @@ use crate::{
     views,
 };
 
-pub const SAMPLES: [&str; 133] = [
+pub const SAMPLES: [&str; 134] = [
     "bar",
     "ws",
     "ws-many",
@@ -57,6 +57,7 @@ pub const SAMPLES: [&str; 133] = [
     "power",
     "low",
     "net",
+    "wrong",
     "track",
     "timer",
     "music",
@@ -512,6 +513,10 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
         "power" => flash(&m, Flash::Power { plugged: true, percent: 73 }),
         "low" => flash(&m, Flash::BatteryLow(10)),
         "net" => flash(&m, Flash::Net),
+        "wrong" => {
+            let why = "config.toml, line 47: clipboard needs keys, as in \"SUPER + R\", or false";
+            flash(&m, Flash::Failed(why.into()));
+        }
         "track" => flash(&m, Flash::Track),
         "timer" => flash(&m, Flash::TimerDone),
         "timer-on" => {
