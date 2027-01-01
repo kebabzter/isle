@@ -24,7 +24,7 @@ use smithay_client_toolkit::{
     registry_handlers,
     seat::{
         Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
+        keyboard::{KeyEvent, KeyboardHandler, Keymap, Keysym, Modifiers, RawModifiers},
         pointer::{
             AxisScroll, CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec,
             ThemedPointer,
@@ -292,6 +292,10 @@ struct App {
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<ThemedPointer>,
     modifiers: Modifiers,
+    /// Number of the keyboard layout.
+    layout: usize,
+    /// Whether each layout has the letters from a to z.
+    latin: Vec<bool>,
     mouse: Option<Mouse>,
     /// The slider being dragged.
     drag: Option<(Drag, Action)>,
@@ -379,6 +383,8 @@ pub fn run(config: Config, problems: &[Problem], again: bool) -> Result<()> {
         keyboard: None,
         pointer: None,
         modifiers: Modifiers::default(),
+        layout: 0,
+        latin: Vec::new(),
         mouse: None,
         drag: None,
         gesture: None,
@@ -1863,12 +1869,21 @@ impl App {
         }
     }
 
+    fn is_latin(&self) -> bool {
+        self.latin.get(self.layout).copied().unwrap_or(true)
+    }
+
+    fn shortcut(&self, event: &KeyEvent) -> Option<char> {
+        keys::shortcut(event.keysym.key_char(), event.raw_code, self.is_latin())
+    }
+
     fn launcher_key(&mut self, event: KeyEvent, repeated: bool) {
-        let us = keys::us(event.raw_code);
+        let shortcut = self.shortcut(&event);
+        let latin = self.is_latin();
         let now = self.typed_at;
         let l = &mut self.ui.launcher;
         if self.modifiers.ctrl {
-            match us {
+            match shortcut {
                 Some('n' | 'j') => return l.step(1),
                 Some('p' | 'k') => return l.step(-1),
                 Some('d' | 'f') => return l.step_page(1),
@@ -1905,14 +1920,14 @@ impl App {
             _ => {
                 if let Some(text) = event.utf8.filter(|t| !t.is_empty()) {
                     // Shift does not matter: matching ignores case.
-                    l.insert(&text, us);
+                    l.insert(&text, keys::us(event.raw_code).filter(|_| !latin));
                 }
             }
         }
     }
 
     fn panel_key(&mut self, event: KeyEvent, repeated: bool) {
-        let mut us = keys::us(event.raw_code);
+        let mut typed = self.shortcut(&event);
         let key = event.keysym;
         if key == Keysym::Escape {
             return self.ui.close(self.typed_at);
@@ -1923,7 +1938,7 @@ impl App {
         }
         if self.modifiers.ctrl {
             // The same as in the launcher.
-            us = match us {
+            typed = match typed {
                 Some('n') => Some('j'),
                 Some('p') => Some('k'),
                 Some('c' | '[') => Some('q'),
@@ -1937,19 +1952,14 @@ impl App {
 
         // There, numbers are for the minutes.
         let on_timer = self.ui.slide() == Slide::Timer;
-        let typed = key.key_char().filter(|_| us.is_none()).or(us);
         // Holding these keys down repeats them.
-        match (us, key) {
+        match (typed, key) {
             (Some('j'), _) | (_, Keysym::Down) => return self.go(0, 1, repeated),
             (Some('k'), _) | (_, Keysym::Up) => return self.go(0, -1, repeated),
             (Some('h'), _) | (_, Keysym::Left) => return self.go(-1, 0, repeated),
             (Some('l'), _) | (_, Keysym::Right) => return self.go(1, 0, repeated),
             (Some(c @ ('-' | '=')), _) if on_timer => {
                 return self.act(Action::TimerStep(if c == '-' { -5 } else { 5 }));
-            }
-            (_, Keysym::KP_Add | Keysym::KP_Subtract) if on_timer => {
-                let by = if key == Keysym::KP_Add { 5 } else { -5 };
-                return self.act(Action::TimerStep(by));
             }
             (_, Keysym::BackSpace) if on_timer => return self.ui.untype(false),
             (Some(c @ ('-' | '=')), _) => {
@@ -1960,14 +1970,14 @@ impl App {
             _ => {}
         }
         // These would flip back and forth.
-        let action = match (us, key) {
+        let action = match (typed, key) {
             (_, Keysym::Tab) => return self.ui.turn(1, &self.model),
             (_, Keysym::ISO_Left_Tab) => return self.ui.turn(-1, &self.model),
             (Some('q'), _) => return self.ui.close(self.typed_at),
             _ if on_timer && typed.is_some_and(|c| c.is_ascii_digit()) => {
                 return self.ui.type_time(typed.unwrap_or_default());
             }
-            (Some(';' | '.'), _) if on_timer => return self.ui.type_time(':'),
+            (Some(';' | ':' | '.'), _) if on_timer => return self.ui.type_time(':'),
             (Some(n @ '1'..='7'), _) => Action::Show(Slide::ALL[n as usize - '1' as usize]),
             (Some(' '), _) | (_, Keysym::Return | Keysym::KP_Enter) => return self.toggle(),
             (Some('n'), _) => Action::Next,
@@ -2000,19 +2010,19 @@ impl App {
     }
 
     fn help_key(&mut self, event: KeyEvent, repeated: bool) {
-        let us = keys::us(event.raw_code);
+        let typed = self.shortcut(&event);
         let now = self.typed_at;
         if event.keysym == Keysym::Escape {
             return self.ui.close(now);
         }
-        if self.modifiers.ctrl && matches!(us, Some('c' | '[')) {
+        if self.modifiers.ctrl && matches!(typed, Some('c' | '[')) {
             return self.ui.close(now);
         }
         let Modifiers { ctrl, alt, logo, .. } = self.modifiers;
         if repeated || ctrl || alt || logo {
             return;
         }
-        match (us, event.keysym) {
+        match (typed, event.keysym) {
             (Some('l'), _) | (_, Keysym::Tab | Keysym::Right) => self.ui.turn_help(1),
             (Some('h'), _) | (_, Keysym::ISO_Left_Tab | Keysym::Left) => self.ui.turn_help(-1),
             (Some(n @ '1'..='3'), _) => self.ui.show_help(Help::ALL[n as usize - '1' as usize]),
@@ -2350,9 +2360,20 @@ impl KeyboardHandler for App {
         _: u32,
         modifiers: Modifiers,
         _: RawModifiers,
-        _: u32,
+        layout: u32,
     ) {
         self.modifiers = modifiers;
+        self.layout = layout as usize;
+    }
+
+    fn update_keymap(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        keymap: Keymap<'_>,
+    ) {
+        self.latin = keys::latin(&keymap.as_string());
     }
 }
 

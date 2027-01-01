@@ -638,6 +638,7 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width",
  "wayland-client",
+ "xkbcommon",
  "zbus",
  "zune-jpeg",
 ]

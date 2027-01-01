@@ -25,6 +25,7 @@ toml = "1.2.3"
 unicode-segmentation = "1.14.0"
 unicode-width = "0.2.3"
 wayland-client = "0.31.15"
+xkbcommon = { version = "0.8.0", default-features = false }
 zbus = "5.16"
 zune-jpeg = "0.5.19"
 

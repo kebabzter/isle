@@ -30,6 +30,9 @@ pub fn scaled(length: i32, scale: f32) -> i32 {
     if length > 0 { px.max(1) } else { px }
 }
 
+/// Text, weight, size, and height of the cell.
+type Key = (Box<str>, bool, u32, i32);
+
 struct Image {
     x: i32,
     y: i32,
@@ -52,8 +55,7 @@ pub struct Fonts {
     cell: Cell,
     /// The cells of all scales so far.
     cells: Vec<Cell>,
-    /// By text, weight, size, and height of the cell.
-    cache: HashMap<(Box<str>, bool, u32, i32), Rc<Vec<Image>>>,
+    cache: HashMap<Key, Rc<Vec<Image>>>,
 }
 
 /// Icons live in the private use areas: those of Nerd Fonts, which programs put
