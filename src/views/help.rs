@@ -218,7 +218,7 @@ mod tests {
             // Restarting is up to the shell, locking to another process, and the
             // inbox needs no key.
             let elsewhere = ["restart", "lock"].contains(command);
-            assert!(elsewhere || ipc::parse(command).is_some(), "{command}");
+            assert!(elsewhere || ipc::parse(command).is_ok(), "{command}");
             let described = [format!("{{ \"{command}\", "), format!("\"isle {command}\"")]
                 .iter()
                 .any(|shown| keys.contains(shown));

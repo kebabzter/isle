@@ -314,7 +314,7 @@ fn described(binds: &str) -> Vec<Shortcut> {
 /// Commands sent through Hyprland itself with `hl.dsp.event("isle hold")`. This
 /// saves starting a process each time the main key is pressed.
 fn commands(lines: &str) -> impl Iterator<Item = Command> {
-    lines.lines().filter_map(|l| ipc::parse(l.strip_prefix("custom>>isle ")?.trim()))
+    lines.lines().filter_map(|l| ipc::parse(l.strip_prefix("custom>>isle ")?.trim()).ok())
 }
 
 /// What only the events tell.
