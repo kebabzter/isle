@@ -123,7 +123,9 @@ fn music(s: &mut Scene, model: &Model, t: &Theme) -> f32 {
         right(s, WIDTH, row, &total, t.dim);
         let start = cells(&total) as u16 + 2;
         let cells = WIDTH - 2 * start;
-        let value = at.as_secs_f32() / p.length.as_secs_f32();
+        // In whole seconds, as the time next to it. Any finer, and each picture
+        // would ask for the next one.
+        let value = at.as_secs() as f32 / p.length.as_secs_f32();
         let handle = !p.id.is_empty();
         s.ops.push(Op::Track { col: start as f32, row, cells, value, color: t.green, handle });
         if handle {
