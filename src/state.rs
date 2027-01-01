@@ -1070,6 +1070,8 @@ const PEEK: Duration = Duration::from_millis(3000);
 /// Long enough that ordinary shortcuts do not make the island appear.
 const HOLD: Duration = Duration::from_millis(220);
 const LINGER: Duration = Duration::from_millis(500);
+/// The workspaces stay at least this long after going to another one.
+const ARRIVAL: Duration = Duration::from_millis(1200);
 /// A notification stays this long after the pointer left it.
 const READ: Duration = Duration::from_millis(1500);
 /// Notifications listed at a time.
@@ -1125,6 +1127,8 @@ pub struct Ui {
     held: Option<Instant>,
     /// Show the workspaces at this time, if the key is still held.
     workspaces_at: Option<Instant>,
+    /// They stay until then, even if the key is let go.
+    arrived: Option<Instant>,
     /// Workspaces are visible until then.
     workspaces: Option<Instant>,
 }
@@ -1157,6 +1161,7 @@ impl Ui {
             hide_at: None,
             held: None,
             workspaces_at: None,
+            arrived: None,
             workspaces: None,
         }
     }
@@ -1543,7 +1548,7 @@ impl Ui {
                 self.held = None;
                 self.workspaces_at = None;
                 if self.workspaces.is_some() {
-                    self.workspaces = Some(now + LINGER);
+                    self.workspaces = Some(self.linger(now));
                 }
             }
             // This is a shortcut and no wish to see the workspaces. If it goes
@@ -1551,6 +1556,7 @@ impl Ui {
             Command::Combo => {
                 self.held = Some(now + HOLD_LIMIT);
                 self.workspaces_at = None;
+                self.arrived = None;
                 if self.workspaces.is_some() {
                     self.workspaces = Some(now + LINGER);
                 }
@@ -1560,13 +1566,22 @@ impl Ui {
         }
     }
 
-    /// The focus went to another workspace or monitor.
-    pub fn workspace_changed(&mut self, model: &Model, now: Instant) {
+    fn linger(&self, now: Instant) -> Instant {
+        (now + LINGER).max(self.arrived.unwrap_or(now))
+    }
+
+    /// The focus went to another workspace, or only to one that was on screen
+    /// already, on another monitor.
+    pub fn workspace_changed(&mut self, model: &Model, switched: bool, now: Instant) {
         // Typing now is meant for the windows there.
         if self.is_modal() {
             self.close(now);
         }
-        if self.is_held(now) || self.workspaces.is_some() {
+        if switched {
+            self.arrived = Some(now + ARRIVAL);
+        }
+        let covered = model.hypr.focused().is_some_and(|m| m.fullscreen);
+        if self.is_held(now) || self.workspaces.is_some() || (switched && !covered) {
             self.show_workspaces(model, now);
         }
     }
@@ -1586,7 +1601,7 @@ impl Ui {
         self.aside = self.note();
         self.drop_flash();
         let held = self.is_held(now);
-        self.workspaces = Some(now + if held { HOLD_LIMIT } else { LINGER });
+        self.workspaces = Some(if held { now + HOLD_LIMIT } else { self.linger(now) });
         self.held = self.workspaces.filter(|_| held);
     }
 
@@ -1983,7 +1998,7 @@ mod tests {
 
         // Without the release it still goes away.
         ui.command(Command::Hold, &m, t);
-        ui.workspace_changed(&m, t);
+        ui.workspace_changed(&m, true, t);
         assert_eq!(ui.view(), View::Workspaces);
         ui.tick(&m, t + MS(6000));
         assert_eq!(ui.view(), View::Hidden);
@@ -2000,7 +2015,7 @@ mod tests {
         assert_eq!((ui.view(), ui.next_deadline()), (View::Hidden, None));
         // The next one goes to another workspace.
         ui.command(Command::Combo, &m, t + MS(1000));
-        ui.workspace_changed(&m, t + MS(1010));
+        ui.workspace_changed(&m, true, t + MS(1010));
         ui.tick(&m, t + MS(3000));
         assert_eq!(ui.view(), View::Workspaces, "they stay while the key is down");
         // And one after that does something else, so they make way.
@@ -2008,13 +2023,13 @@ mod tests {
         ui.tick(&m, t + MS(3600));
         assert_eq!(ui.view(), View::Hidden);
         ui.command(Command::Release, &m, t + MS(4000));
-        ui.workspace_changed(&m, t + MS(4100));
+        ui.workspace_changed(&m, false, t + MS(4100));
         assert_eq!(ui.view(), View::Hidden);
 
         // Locking the screen swallows the release.
         ui.command(Command::Hold, &m, t + MS(5000));
         ui.command(Command::Combo, &m, t + MS(5080));
-        ui.workspace_changed(&m, t + MS(60_000));
+        ui.workspace_changed(&m, false, t + MS(60_000));
         assert_eq!(ui.view(), View::Hidden);
     }
 
@@ -2336,7 +2351,7 @@ mod tests {
         let (mut ui, t) = ui();
         let mut m = model(false);
         ui.show_slide(Slide::Time);
-        ui.workspace_changed(&m, t);
+        ui.workspace_changed(&m, false, t);
         assert_eq!(ui.view(), View::Hidden);
         // The bar does not follow the focus to another monitor.
         ui.edge_enter("a", true, t);
@@ -2344,7 +2359,7 @@ mod tests {
         ui.command(Command::Hold, &m, t + MS(200));
         m.hypr.monitors[0].focused = false;
         m.hypr.monitors[1].focused = true;
-        ui.workspace_changed(&m, t + MS(300));
+        ui.workspace_changed(&m, false, t + MS(300));
         assert_eq!((ui.view(), ui.monitor.as_str()), (View::Workspaces, "b"));
         ui.command(Command::Release, &m, t + MS(400));
         ui.tick(&m, t + MS(1000));
@@ -2559,9 +2574,33 @@ mod tests {
     }
 
     #[test]
-    fn a_workspace_change_without_the_key_is_silent() {
+    fn going_to_another_workspace_shows_where_one_is() {
         let (mut ui, t) = ui();
-        ui.workspace_changed(&model(false), t);
+        let m = model(false);
+        // Without the key, as by a swipe.
+        ui.workspace_changed(&m, true, t);
+        ui.tick(&m, t + MS(1100));
+        assert_eq!(ui.view(), View::Workspaces);
+        ui.tick(&m, t + MS(1300));
+        assert_eq!(ui.view(), View::Hidden);
+
+        // With a quick shortcut it takes as long.
+        let t = t + MS(5000);
+        ui.command(Command::Hold, &m, t);
+        ui.command(Command::Combo, &m, t + MS(50));
+        ui.workspace_changed(&m, true, t + MS(60));
+        ui.command(Command::Release, &m, t + MS(100));
+        ui.tick(&m, t + MS(1200));
+        assert_eq!(ui.view(), View::Workspaces);
+        ui.tick(&m, t + MS(1300));
+        assert_eq!(ui.view(), View::Hidden);
+
+        // The pointer went to another monitor, which one sees anyway.
+        let t = t + MS(5000);
+        ui.workspace_changed(&m, false, t);
+        assert_eq!(ui.view(), View::Hidden);
+        // Nothing covers a film or a game without being asked.
+        ui.workspace_changed(&model(true), true, t);
         assert_eq!(ui.view(), View::Hidden);
     }
 

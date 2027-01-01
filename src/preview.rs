@@ -380,7 +380,7 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
                 }));
             }
             ui.command(Command::Hold, &m, now);
-            ui.workspace_changed(&m, now);
+            ui.workspace_changed(&m, true, now);
         }
         "bar-quiet" | "bar-quiet-vol" => {
             m.player = None;

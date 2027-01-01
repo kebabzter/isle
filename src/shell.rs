@@ -518,6 +518,7 @@ impl App {
                 let active = |m: &Model| m.hypr.focused().map(|m| m.workspace.clone());
                 let track = |m: &Model| m.player.as_ref().map(|p| p.id.clone());
                 let (before, played) = (active(&self.model), track(&self.model));
+                let monitors = if hypr { self.model.hypr.monitors.clone() } else { Vec::new() };
                 if let Some(flash) = self.model.apply(event) {
                     self.touch_clock(now);
                     self.ui.show_flash(flash, &self.model, now);
@@ -532,7 +533,11 @@ impl App {
                 }
                 if hypr {
                     if active(&self.model) != before {
-                        self.ui.workspace_changed(&self.model, now);
+                        // The pointer may also just have gone to another monitor.
+                        let switched = self.model.hypr.monitors.iter().any(|m| {
+                            monitors.iter().any(|o| o.name == m.name && o.workspace != m.workspace)
+                        });
+                        self.ui.workspace_changed(&self.model, switched, now);
                     }
                     self.sync_edges();
                 }
