@@ -1,10 +1,10 @@
 # Settings of isle. Take away the # in front of a line to change it. Everything
 # applies as soon as you save. `isle config` prints this file as it was.
 
-# isle, gruvbox, catppuccin, nord or tokyo-night. Single colours are at the end.
-#theme = "isle"
-# default, dark (black) or light.
-#mode = "default"
+# basement (dark brown), grandpa (old paper), dark (black) or light (white).
+# There are also gruvbox, catppuccin, nord and tokyo-night, and each of them with
+# -light at the end. Single colours are further down.
+#theme = "basement"
 # If it is not installed, isle takes the font that fc-match finds for monospace.
 #font = "CaskaydiaCove Nerd Font Mono"
 #font_size = 15.0

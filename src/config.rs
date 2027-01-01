@@ -15,7 +15,7 @@ use crate::{
     habits::{Habits, Hours, WeekStart},
     launch::in_path,
     render::{
-        Mode, Palette, Rgb, Shade, Theme,
+        Palette, Rgb, Shade, Theme,
         scene::{Border, Style},
     },
     state::Slide,
@@ -39,8 +39,6 @@ const TERMINALS: [&str; 7] =
 pub struct Config {
     /// Ready-made colours.
     pub theme: Palette,
-    /// Dark or light ones.
-    pub mode: Mode,
     pub font: String,
     /// Font for icons that programs put into titles. Those of isle itself are
     /// built in. The non-Mono variant draws them at a readable size.
@@ -241,7 +239,6 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             theme: Palette::default(),
-            mode: Mode::default(),
             font: "CaskaydiaCove Nerd Font Mono".into(),
             icon_font: "CaskaydiaCove Nerd Font".into(),
             font_size: 15.0,
@@ -472,7 +469,7 @@ impl Config {
 
     /// With paths written out and numbers in a range that can work.
     pub fn checked(mut self) -> Config {
-        self.colors = self.theme.colors(self.mode);
+        self.colors = self.theme.colors();
         for (shade, color) in &self.own_colors {
             self.colors.set(*shade, *color);
         }
@@ -833,10 +830,12 @@ mod tests {
     fn colours_come_from_the_theme_and_one_by_one() {
         let c = parse("theme = 'tokyo-night'\n[colors]\nplum = '#010203'");
         assert_eq!(c.colors.plum, Rgb(1, 2, 3));
-        assert_eq!(c.colors.base, Palette::TokyoNight.colors(Mode::Default).base);
+        assert_eq!(c.colors.base, Palette::TokyoNight.colors().base);
         assert_ne!(c.colors.base, Theme::default().base);
-        let light = parse("theme = 'nord'\nmode = 'light'").colors;
-        assert_eq!(light.base, Palette::Nord.colors(Mode::Light).base);
+        let light = parse("theme = 'nord-light'").colors;
+        assert_eq!(light.base, Palette::NordLight.colors().base);
+        // Its name in the first versions.
+        assert_eq!(parse("theme = 'isle'").colors, Theme::default());
         let (c, problems) = Config::parse("theme = 'catpuccin'");
         assert_eq!(c.colors.base, Theme::default().base);
         assert_eq!(problems[0].what, "catpuccin is unknown, maybe catppuccin?");
@@ -849,7 +848,7 @@ mod tests {
         let settings = parse("theme = 'nord'\nradius = 3\n[colors]\nplum = '#010203'");
         let (c, problems) = settings.with_colors(text);
         assert_eq!((c.radius, c.colors.base, c.colors.plum), (3.0, Rgb(17, 17, 17), Rgb(1, 2, 3)));
-        assert_eq!(c.colors.red, Palette::Nord.colors(Mode::Default).red);
+        assert_eq!(c.colors.red, Palette::Nord.colors().red);
         assert_eq!(c.colors.faint, Rgb(51, 51, 51), "a little of the text");
         let said: Vec<String> = problems.iter().map(Problem::to_string).collect();
         assert_eq!(

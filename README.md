@@ -5,7 +5,7 @@ A dynamic island for Hyprland. It replaces your bar, launcher, notifications and
 > [!NOTE]
 > This is a personal project that I made for myself. Maintaining it is not a priority for me, so answers and fixes may take a few minutes, a while or never come. Really depends on how much free time I have. It is also vibecoded as shit, so things may or may not break, idk. So far they have worked nicely lol
 
-![A tour: the launcher, workspaces, music, sound, the calendar, brightness, a timer, a notification, and the black and the light look](docs/isle.gif)
+![A tour: the launcher, workspaces, music, sound, the calendar, brightness, a timer, a notification, and the themes](docs/isle.gif)
 
 ## Install
 
@@ -41,8 +41,7 @@ The mouse works too: point at the top edge, click, drag and scroll.
 Run `isle settings`, or type "settings" in the launcher. Every setting is in that file with a short explanation. It applies as soon as you save, and isle tells you if a line is wrong.
 
 ```toml
-theme = "gruvbox"    # or isle, catppuccin, nord, tokyo-night
-mode = "light"       # or dark, which is black
+theme = "grandpa"    # or basement, dark, light, gruvbox, nord...
 style = "notch"      # attached to the top edge, instead of floating
 line = false         # nothing on screen until you need it
 
