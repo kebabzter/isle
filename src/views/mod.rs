@@ -21,7 +21,7 @@ pub fn scene(ui: &Ui, model: &Model, theme: &Theme) -> Scene {
     match (ui.view(), ui.flash()) {
         (View::Hidden, _) => Scene::default(),
         (View::Flash, Some(Flash::Note { id, .. })) => match model.note(*id) {
-            Some(note) => note::scene(note, ui, theme),
+            Some(note) => note::scene(note, ui, model, theme),
             None => Scene::default(),
         },
         (View::Flash, Some(f)) => flash::scene(f, model, theme),

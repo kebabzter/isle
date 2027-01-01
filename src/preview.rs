@@ -24,7 +24,7 @@ use crate::{
     views,
 };
 
-pub const SAMPLES: [&str; 134] = [
+pub const SAMPLES: [&str; 135] = [
     "bar",
     "ws",
     "ws-many",
@@ -122,6 +122,7 @@ pub const SAMPLES: [&str; 134] = [
     "empty",
     "note",
     "note-short",
+    "note-short-read",
     "note-read",
     "note-many",
     "note-critical",
@@ -705,10 +706,11 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
             ui.command(Command::Panel(Some(Slide::Time)), &m, now);
             ui.show_flash(Flash::Volume, &m, now);
         }
-        "note" | "note-short" | "note-read" | "note-many" | "note-critical" | "note-bare"
-        | "note-long" | "note-cut" | "echo-note" => {
+        "note" | "note-short" | "note-short-read" | "note-read" | "note-many" | "note-critical"
+        | "note-bare" | "note-long" | "note-cut" | "echo-note" => {
             let mut all = notes(m.unix);
-            if name == "note-short" {
+            m.shortcuts = SHORTCUTS.map(shortcut).to_vec();
+            if name.starts_with("note-short") {
                 let note = Note {
                     title: "Time's up!".into(),
                     body: "Take a break.".into(),
@@ -745,7 +747,7 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
                 ui.show_note(5, &m, now);
             }
             ui.show_note(last, &m, now);
-            if name == "note-read" || name == "note-long" {
+            if name.ends_with("-read") || name == "note-long" {
                 ui.island_hover();
             }
         }
@@ -764,6 +766,7 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
             });
             m.notes = all;
             if name == "note-most" {
+                m.shortcuts = SHORTCUTS.map(shortcut).to_vec();
                 ui.show_note(7, &m, now);
                 ui.island_hover();
             } else {
