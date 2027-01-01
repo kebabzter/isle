@@ -1,0 +1,67 @@
+# Settings of isle, with their defaults. Keep what you want to change in
+# ~/.config/isle/config.toml, and restart isle to apply it.
+
+# If it is not installed, isle takes the font that fc-match finds for monospace.
+font = "CaskaydiaCove Nerd Font Mono"
+# For icons that programs put into titles. Those of isle are built in.
+icon_font = "CaskaydiaCove Nerd Font"
+font_size = 15.0
+# Corners, in pixels. 0 is square, as in a terminal.
+radius = 14.0
+# none, hairline, edge or frame. Without this, none if round and frame if square.
+# border = "none"
+# false switches views at once.
+motion = true
+# Width of the strip at the top edge that shows the bar below the pointer.
+edge_width = 480
+# Gap above the island, in pixels.
+top = 10
+# Seconds without a key or the pointer until the island closes. 0 is never.
+idle = 5
+
+# Media players by MPRIS name, such as ["spotify", "mpv"]. The first one that
+# plays wins. Empty for all there are.
+players = []
+# Behind the lock screen, PNG or JPEG. Empty for the wallpaper of hyprpaper.
+lock_picture = ""
+# Empty for $TERMINAL, or else the first one that is installed.
+terminal = ""
+pdf_viewer = "xdg-open"
+pdf_dirs = ["~/Documents", "~/Downloads"]
+# Searched one level deep, and two for folders that only hold other projects.
+project_dirs = ["~/dev", "~/projects", "~/code", "~/src"]
+# Empty for the built-in timer. See the README for what a script has to do.
+timer = ""
+# Length of a new timer.
+timer_minutes = 60
+
+# What the key `e` starts on each slide, or goes to if it is open already. A line
+# that begins with `terminal` runs in the one from above. Empty for nothing.
+[open]
+# Empty for the player on show.
+music = ""
+sound = "pavucontrol"
+time = "gnome-calendar"
+system = "terminal nmtui"
+load = "terminal htop"
+
+# More commands for the launcher, or other lines for its own.
+[commands]
+# backup = "~/.local/bin/backup"
+# sleep = "systemctl suspend"
+# restart = ""         # nothing takes it away
+
+[colors]
+# A shade lighter than the windows, so that the island stands out.
+base = "#2B281F"
+bright = "#E8DDB5"
+text = "#C8BC9A"
+dim = "#9A937B"
+faint = "#4C4839"
+green = "#A8A62F"
+aqua = "#7AAF7C"
+blue = "#5B9FA2"
+yellow = "#D79921"
+plum = "#C07898"
+clay = "#C96A5E"
+red = "#E04B3C"

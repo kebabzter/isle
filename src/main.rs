@@ -58,6 +58,7 @@ Without a command, isle runs the island. Commands talk to the running one:
            try another outline until the next start
   quit     stop the island
 
+  config   print all settings with their defaults, as a file to start from
   lock [--now]
            lock the screen, and return when nothing can be seen any more. With
            --now it does not move, as right before the computer sleeps
@@ -104,6 +105,11 @@ fn run(args: &[&str]) -> Result<()> {
             };
             shell::run(config, problem)
         }
+        ["config"] => {
+            print!("{}", config::EXAMPLE);
+            Ok(())
+        }
+        [sources::timer::BUILT_IN, end] => sources::timer::run(end.parse()?),
         ["lock"] => lock::lock(false),
         ["lock", "--now"] => lock::lock(true),
         ["lock", "--stay"] => lock::stay(false),

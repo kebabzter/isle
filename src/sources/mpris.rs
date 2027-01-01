@@ -67,17 +67,29 @@ fn follow(tx: &Tx, players: &[String]) -> Result<()> {
 /// The configured player to show, and its name on the bus.
 fn current(bus: &Connection, players: &[String]) -> Result<Option<(String, Player)>> {
     let names = DBusProxy::new(bus)?.list_names()?;
+    let names: Vec<&str> = names.iter().map(|n| n.as_str()).collect();
+    let all = if players.is_empty() { every(&names) } else { Vec::new() };
     let mut running: Vec<(String, Player)> = players
         .iter()
+        .chain(&all)
         .flat_map(|p| {
-            let names = names.iter().map(|n| n.as_str()).filter(move |n| is_player(n, p));
-            names.filter_map(|n| {
-                Some((n.to_owned(), Player { app: p.clone(), ..read(bus, n).ok()? }))
+            names.iter().filter(move |n| is_player(n, p)).filter_map(|n| {
+                Some((n.to_string(), Player { app: p.clone(), ..read(bus, n).ok()? }))
             })
         })
         .collect();
     let at = pick(running.iter().map(|(_, player)| player));
     Ok((!running.is_empty()).then(|| running.swap_remove(at)))
+}
+
+/// All players that run, by name. `playerctld` only repeats what others say.
+fn every(names: &[&str]) -> Vec<String> {
+    let name = |n: &&str| Some(n.strip_prefix(PREFIX)?.split('.').next()?.to_owned());
+    let mut all: Vec<String> = names.iter().filter_map(name).collect();
+    all.sort_unstable();
+    all.dedup();
+    all.retain(|n| n != "playerctld");
+    all
 }
 
 /// Which of them to show: one that is playing, or else the first.
@@ -175,6 +187,19 @@ fn with_player(players: &[String], run: impl FnOnce(&Proxy) -> Result<()>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_every_player_once() {
+        let names = [
+            ":1.5",
+            "org.mpris.MediaPlayer2.vlc",
+            "org.mpris.MediaPlayer2.playerctld",
+            "org.mpris.MediaPlayer2.firefox.instance_1_87",
+            "org.mpris.MediaPlayer2.firefox.instance_1_99",
+            "org.freedesktop.DBus",
+        ];
+        assert_eq!(every(&names), ["firefox", "vlc"]);
+    }
 
     #[test]
     fn recognises_player_names() {

@@ -21,48 +21,93 @@ It looks like a terminal: one font, few colours, no gradients. One box grows and
 | Help | The keys that open and control all this | `isle keys` |
 | Lock screen | The clock on the blurred wallpaper. The island comes once you type | `isle lock` |
 
+![The launcher, and the slides for the time, music and sound](docs/isle.png)
+
 Parts without a source are left out: no battery means no battery glyph.
 
 ## Install
 
-You need Rust, `libpulse`, `libxkbcommon`, PAM and a monospace font (CaskaydiaCove by default). The icons are built in.
+isle is for [Hyprland](https://hypr.land) with its settings in Lua, and tested with version 0.57.
+
+### Arch Linux
 
 ```sh
+yay -S isle
+```
+
+### Other distributions
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/kebabzter/isle/main/install.sh | sh
+```
+
+This puts a ready-made build for x86_64 into `~/.local`, after checking its checksum. It needs `libpulse`, `libxkbcommon` and PAM, which most systems have. The same line updates it. `PREFIX=/usr/local` in front of `sh` chooses another place.
+
+### From source
+
+You need Rust, and the development files of `libpulse`, `libxkbcommon` and PAM.
+
+```sh
+git clone https://github.com/kebabzter/isle
+cd isle
 cargo build --release
 install -Dm755 target/release/isle ~/.local/bin/isle
+install -Dm644 -t ~/.local/share/isle contrib/hyprland.lua contrib/config.toml
 ```
 
-Try it next to your current bar with `~/.local/bin/isle`, and stop it with `~/.local/bin/isle quit`.
+## Set up Hyprland
 
-## Switch over
+1. Put this at the end of `~/.config/hypr/hyprland.lua`. It starts isle and adds the shortcuts below.
 
-`contrib/dotfiles.patch` changes `hyprland.lua` and `hypridle.conf` in `.config/hypr`. It starts isle instead of waybar and swaync, points the launcher, volume and brightness keys at isle, adds the shortcuts below, and locks the screen with isle. hypridle only reads its settings when it starts.
+   ```lua
+   dofile("/usr/share/isle/hyprland.lua")
+   -- or, if it did not come from a package:
+   dofile(os.getenv("HOME") .. "/.local/share/isle/hyprland.lua")
+   ```
 
-```sh
-cd ~/dotfiles
-git apply ~/dev/temporary-name/contrib/dotfiles.patch
-pkill -x waybar
-pkill -x swaync
-hyprctl reload
-setsid -f ~/.local/bin/isle
+2. Take out what starts your bar and your notification daemon, such as waybar, swaync, mako or dunst. Only one program can show notifications.
+3. Log in again.
+
+To see it before you change anything, run `isle` in a terminal. `isle quit` stops it.
+
+The file takes its keys even if you use them for something else. To choose others, say so **before** the `dofile` line:
+
+```lua
+isle = {
+    keys = {
+        apps = "SUPER + SPACE",        -- another key
+        time = { "SUPER + T", "F9" },  -- several
+        load = false,                  -- none
+    },
+    media = false,                     -- leave the volume and brightness keys alone
+    start = false,                     -- you start isle yourself
+}
 ```
 
-To go back:
+The names are the commands of `isle --help`.
 
-```sh
-cd ~/dotfiles
-git apply -R ~/dev/temporary-name/contrib/dotfiles.patch
-~/.local/bin/isle quit
-hyprctl reload
-setsid -f waybar
-setsid -f swaync
+To lock the screen when nobody is there and before the computer sleeps, use this in `~/.config/hypr/hypridle.conf`, and start hypridle again:
+
+```ini
+general {
+  lock_cmd = isle lock
+  before_sleep_cmd = isle lock --now
+  inhibit_sleep = 3   # do not sleep before the screen is locked
+}
+
+listener {
+  timeout = 300
+  on-timeout = loginctl lock-session
+}
 ```
 
-Waybar, wofi, swaync and gtklock stay installed.
+With `isle` in `~/.local/bin`, write `~/.local/bin/isle`. Try `isle lock` once while you sit there, and read [what to do if it gets stuck](#lock-screen).
+
+To remove isle, take out the line with `dofile`, and run `yay -R isle`, or delete `~/.local/bin/isle` and `~/.local/share/isle`.
 
 ## Keys
 
-Anywhere, after the switch-over:
+Anywhere, if you have not chosen others:
 
 | Key | Does |
 |---|---|
@@ -107,7 +152,7 @@ In the panel:
 | `h` `l` in the inbox | Choose among what the app offers, such as a reply |
 | `Enter` in the inbox | Open the notification, or do what you chose |
 | `x` in the inbox | Dismiss it. With `Shift`: all of them |
-| `e` | Open the full tool: the player, pavucontrol, the calendar, nmtui or htop |
+| `e` | Open the full tool: the player, pavucontrol, the calendar, nmtui or htop, unless the settings name others |
 | `n` `p` | Next, previous track |
 | `-` `=` | Volume down, up by 5%, with `Shift` 1% |
 | `m` `i` `o` `d` `t` | Mute, mute microphone, next output, Do Not Disturb, timer |
@@ -179,7 +224,9 @@ A scroll keeps acting on what it started on, even if the box changes below the p
 
 ## Timer
 
-isle has no timer of its own. It runs the `timer` script in the background and shares its state file, `$XDG_RUNTIME_DIR/timer-state`. So a timer started in a terminal shows up on the island, both can pause it, and it survives a restart of isle.
+The timer is a process of its own, so it survives a restart of isle. Its state is one line in `$XDG_RUNTIME_DIR/timer-state`: `<pid> running <end>`, `<pid> paused <seconds left>` or `<pid> done <anything>`, where the end is a Unix time. Scripts can read it, and change it by renaming a new file into its place. Without the file, the timer stops.
+
+With `timer` in the settings, isle starts your own script instead, as `<script> --background <end>`. It has to write that line with its own process id, and to follow what others write there.
 
 ## Attention
 
@@ -193,7 +240,7 @@ Type the password and press `Enter`. `Esc` or `Ctrl+U` clears it, and so do 30 s
 
 Passwords are checked by PAM with the rules in `/etc/pam.d/isle`, or those of `login` if that file is not there.
 
-The lock screen is a process of its own, `isle-lock`, so restarting or updating the island does not touch it. The compositor keeps the screen locked until it hears that the password was right. If the lock screen crashes, it starts again by itself. If even that fails, its shortcut works on the locked screen as well. This needs `allow_session_lock_restore` in Hyprland, which the patch sets. To open the screen by hand, log in on a text console (`Ctrl+Alt+F3`) and run `pkill -USR1 isle-lock`. If no lock screen runs any more, run `hyprctl --instance 0 eval 'hl.clear_crashed_lockscreen()'` instead.
+The lock screen is a process of its own, `isle-lock`, so restarting or updating the island does not touch it. The compositor keeps the screen locked until it hears that the password was right. If the lock screen crashes, it starts again by itself. If even that fails, its shortcut works on the locked screen as well. This needs `allow_session_lock_restore` in Hyprland, which the file from above sets. To open the screen by hand, log in on a text console (`Ctrl+Alt+F3`) and run `pkill -USR1 isle-lock`. If no lock screen runs any more, run `hyprctl --instance 0 eval 'hl.clear_crashed_lockscreen()'` instead.
 
 Scripts can tell that the screen is locked by `pgrep -x isle-lock`.
 
@@ -211,43 +258,29 @@ With Do Not Disturb, notifications go to the inbox without appearing, apart from
 
 ## Settings
 
-`~/.config/isle/config.toml` is optional. These are the defaults:
+`~/.config/isle/config.toml` is optional, and so is every line in it. This writes one with all settings, their defaults and what they do ([the same file here](contrib/config.toml)):
+
+```sh
+mkdir -p ~/.config/isle
+isle config > ~/.config/isle/config.toml
+```
+
+Restart isle to apply a change, with `SUPER+SHIFT+W`. For example:
 
 ```toml
-font = "CaskaydiaCove Nerd Font Mono"
-icon_font = "CaskaydiaCove Nerd Font"  # for icons in titles of windows and projects
-font_size = 15.0
-radius = 14.0          # 0 is square
-# border = "none"      # or hairline, edge, frame. By default none if round, frame if square
-motion = true          # false switches views at once
-edge_width = 480       # width of the strip that reveals the bar, in pixels
-top = 10               # gap above the island, in pixels
-idle = 5               # seconds without a key or the pointer until the island closes. 0 is never
-players = ["spotifast", "spotify"]  # MPRIS names. The first one that plays wins
-lock_picture = ""      # behind the lock screen, PNG or JPEG. Empty for the wallpaper of hyprpaper
-terminal = "kitty"     # for terminal apps
-pdf_viewer = "zathura"
-pdf_dirs = ["~/Documents", "~/books", "~/Downloads", "~/Zotero"]
-project_dirs = ["~/dev", "~/dev/uni/year-1", "~/dev/uni/year-2", "~/dev/work"]
-timer = "~/.local/bin/scripts/timer"
-timer_minutes = 60     # length of a new timer
+font = "JetBrainsMono Nerd Font Mono"
+idle = 0                       # never close by itself
+players = ["spotify"]          # leave out browsers and others
+project_dirs = ["~/work"]
 
-[open]                 # what `e` starts, or goes to if it is open already
-music = "spotifast"    # if it is one of the players, the one on show goes first
-sound = "pavucontrol"
-time = "gnome-calendar"
-system = "kitty --class nmtui nmtui"  # a class tells it apart from other terminals
-load = "kitty --class htop htop"
+[open]
+load = "terminal btop"         # what `e` starts on the load slide
 
-[commands]             # more of them for the launcher, or other lines for its own
-# backup = "~/.local/bin/backup"
-# sleep = "systemctl suspend"
-# restart = ""         # nothing takes it away
+[commands]
+backup = "~/.local/bin/backup" # one more for the launcher
 
 [colors]
-base = "#2B281F"       # a shade lighter than the windows, so that the island stands out
-bright = "#E8DDB5"
-# also: text, dim, faint, green, aqua, blue, yellow, plum, clay, red
+base = "#1E1E2E"
 ```
 
 `isle radius 0` and `isle border edge` try another look until the next start. The corners are superellipses, so the curvature is continuous (G2). Without an outline, a soft shadow sets the island apart from what is below.
@@ -256,7 +289,6 @@ bright = "#E8DDB5"
 
 - Notifications show no pictures. Very long ones end in `…`.
 - A mistake in `config.toml` is shown on the island, which then runs with the defaults.
-- `project_dirs` are searched one level deep, and two for folders that only hold other projects.
 - Bluetooth is for devices that are paired already, four at most. New ones need a tool such as blueman.
 - What you copy from isle is on the clipboard for as long as isle runs.
 - isle reads every copy at once, so `wl-copy --paste-once` is used up before you paste. `wl-copy --sensitive` is left alone.

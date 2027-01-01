@@ -2,7 +2,7 @@ use std::{
     env, fs,
     mem::MaybeUninit,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{self, Command, Stdio},
     thread,
     time::Duration,
 };
@@ -12,12 +12,18 @@ use rustix::{
     event::{PollFd, PollFlags, poll},
     fs::inotify::{self, CreateFlags, WatchFlags},
     process::{Pid, PidfdFlags, pidfd_open},
+    thread::set_name,
 };
 
 use super::{Tx, watch};
 use crate::state::{Event, Timer};
 
 const FILE: &str = "timer-state";
+
+/// Makes isle itself run the timer, for those without a script.
+pub const BUILT_IN: &str = "countdown";
+/// How long a timer that is over stays around.
+const OVER: Duration = Duration::from_secs(10);
 
 /// The timer is a script in the background. What it does is in this file, which
 /// the script, its views in terminals and the island all read and write.
@@ -58,19 +64,56 @@ pub fn current() -> Option<Timer> {
     read(&dir().ok()?.join(FILE)).map(|(_, timer)| timer)
 }
 
-/// Let the script run a timer that ends at this Unix time.
-pub fn begin(script: &Path, end: i64) -> Result<()> {
-    begin_in(&dir()?, script, end)
+/// Be the timer, until it is over or someone stops it.
+pub fn run(end: i64) -> Result<()> {
+    // Not by the name of the island, which a restart stops.
+    let _ = set_name(c"isle-timer");
+    run_in(&dir()?, process::id(), end, OVER)
 }
 
-fn begin_in(dir: &Path, script: &Path, end: i64) -> Result<()> {
+fn run_in(dir: &Path, pid: u32, end: i64, over: Duration) -> Result<()> {
+    let file = dir.join(FILE);
+    let write = |timer: &Timer| -> Result<()> {
+        let tmp = dir.join(format!("{FILE}.{pid}"));
+        fs::write(&tmp, format(pid, timer))?;
+        Ok(fs::rename(tmp, &file)?)
+    };
+    write(&Timer::Running(end))?;
+    loop {
+        match read(&file) {
+            Some((of, Timer::Running(end))) if of == pid => {
+                if jiff::Timestamp::now().as_second() >= end {
+                    break;
+                }
+            }
+            Some((of, Timer::Paused(_))) if of == pid => {}
+            // Stopped, or another one took its place.
+            _ => return Ok(()),
+        }
+        thread::sleep(Duration::from_secs(1).min(over));
+    }
+    write(&Timer::Done)?;
+    thread::sleep(over);
+    if read(&file).is_some_and(|(of, _)| of == pid) {
+        fs::remove_file(file)?;
+    }
+    Ok(())
+}
+
+/// Let a program run a timer that ends at this Unix time. It gets that after
+/// this argument.
+pub fn begin(program: &Path, argument: &str, end: i64) -> Result<()> {
+    begin_in(&dir()?, program, argument, end)
+}
+
+fn begin_in(dir: &Path, program: &Path, argument: &str, end: i64) -> Result<()> {
     let pid = || read(&dir.join(FILE)).map(|(pid, _)| pid);
     // One that is over stays around for a moment.
     let before = pid();
     let status = Command::new("setsid")
         .arg("--fork")
-        .arg(script)
-        .args(["--background", &end.to_string()])
+        .arg(program)
+        .args([argument, &end.to_string()])
         .env("XDG_RUNTIME_DIR", dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -87,7 +130,7 @@ fn begin_in(dir: &Path, script: &Path, end: i64) -> Result<()> {
         }
         thread::sleep(Duration::from_millis(10));
     }
-    bail!("{} does not start a timer", script.display());
+    bail!("{} does not start a timer", program.display());
 }
 
 /// Watch the state file of the `timer` script.
@@ -191,6 +234,40 @@ mod tests {
     }
 
     #[test]
+    fn the_built_in_one_runs_until_it_is_over_or_stopped() {
+        let dir = env::temp_dir().join(format!("isle-countdown-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (file, pid) = (dir.join(FILE), std::process::id());
+        let now = jiff::Timestamp::now().as_second();
+        let quick = Duration::from_millis(40);
+        let state = || read(&file).map(|(_, timer)| timer);
+        let run = |end| {
+            let dir = dir.clone();
+            thread::spawn(move || run_in(&dir, pid, end, quick).unwrap())
+        };
+        let until = |wanted: Option<Timer>| {
+            let hit = |_: &i32| {
+                thread::sleep(Duration::from_millis(5));
+                state() == wanted
+            };
+            assert!((0..400).any(|i| hit(&i)), "{wanted:?}, not {:?}", state());
+        };
+        let over = run(now - 1);
+        until(Some(Timer::Done));
+        over.join().unwrap();
+        assert_eq!(state(), None);
+        let stopped = run(now + 900);
+        until(Some(Timer::Running(now + 900)));
+        change_in(&dir, |_| Some(Timer::Paused(5))).unwrap();
+        thread::sleep(3 * quick);
+        assert_eq!(state(), Some(Timer::Paused(5)));
+        change_in(&dir, |_| None).unwrap();
+        stopped.join().unwrap();
+        assert_eq!(state(), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn starts_the_script_and_notices_if_it_does_nothing() {
         use std::os::unix::fs::PermissionsExt;
         let dir = env::temp_dir().join(format!("isle-begin-{}", std::process::id()));
@@ -204,10 +281,10 @@ mod tests {
         // Someone made it longer in the moment it started.
         let write = "echo \"$$ running $(($2 + 300))\" > \"$XDG_RUNTIME_DIR/timer-state\"";
         let good = script("good", &format!("[ \"$1\" = --background ] && {write}; sleep 1"));
-        begin_in(&dir, &good, 1600).unwrap();
+        begin_in(&dir, &good, "--background", 1600).unwrap();
         assert_eq!(read(&dir.join(FILE)).unwrap().1, Timer::Running(1900));
         // The old one is still there, which does not count.
-        let error = begin_in(&dir, &script("bad", "exit 1"), 1600).unwrap_err();
+        let error = begin_in(&dir, &script("bad", "exit 1"), "--background", 1600).unwrap_err();
         assert!(error.to_string().ends_with("bad does not start a timer"));
         fs::remove_dir_all(dir).unwrap();
     }

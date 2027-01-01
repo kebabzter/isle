@@ -25,7 +25,7 @@ pub use commands::{commands, modes};
 pub use history::History;
 pub use pdfs::scan as scan_pdfs;
 pub use projects::{enter as enter_project, enter_pane, pane_of, scan as scan_projects};
-pub use run::{in_path, run, tool};
+pub use run::{in_path, run, this, tool};
 pub use search::Launcher;
 pub use windows::{Window, add as add_windows, belongs};
 

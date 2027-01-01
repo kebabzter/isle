@@ -797,7 +797,7 @@ impl Model {
     /// Whether the island shows the same thing itself: the end of the timer
     /// that it runs, or the track that a player it follows went on to.
     pub fn is_told(&self, note: &Note, timer: &str, players: &[String]) -> bool {
-        let from = |name: &str| note.app.eq_ignore_ascii_case(name);
+        let from = |name: &str| !name.is_empty() && note.app.eq_ignore_ascii_case(name);
         // The script may be a moment ahead of the news about it.
         let over = match self.timer {
             Some(Timer::Running(end)) => end <= self.unix + 2,
@@ -808,7 +808,10 @@ impl Model {
             !p.title.is_empty() && (note.title.contains(&p.title) || note.body.contains(&p.title))
         };
         (from(timer) && over)
-            || (players.iter().any(|p| from(p)) && self.player.as_ref().is_some_and(track))
+            || self.player.as_ref().is_some_and(|p| {
+                let followed = || players.iter().any(|name| from(name));
+                track(p) && if players.is_empty() { from(&p.app) } else { followed() }
+            })
     }
 
     /// Playback position to show.

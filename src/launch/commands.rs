@@ -1,17 +1,17 @@
 //! Things to do that are no apps: lock, sleep, restart, another monitor mode.
 
-use std::{collections::BTreeMap, env};
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use super::{Entry, Target, run::in_path};
+use super::{Entry, Target, run::this};
 
 /// These take a second key press, also with a line from the settings.
 const ASK: [&str; 3] = ["restart", "shut down", "log out"];
 
 /// The built-in ones, and those from the settings, which win.
 pub fn commands(own: &BTreeMap<String, String>) -> Vec<Entry> {
-    let isle = this();
+    let isle = format!("'{}'", this());
     // The launcher should be gone from the screen by then.
     let lock = &format!("sleep 0.15; {isle} lock");
     let sleep = &format!("{isle} lock --now && systemctl suspend");
@@ -45,12 +45,6 @@ pub fn commands(own: &BTreeMap<String, String>) -> Vec<Entry> {
     let own = own.iter().filter(|(_, line)| !line.trim().is_empty());
     all.extend(own.map(|(title, line)| entry(title, "", line, shell(title, line))));
     all
-}
-
-/// How to start isle from a shell.
-fn this() -> String {
-    let path = env::current_exe().ok().filter(|_| !in_path("isle"));
-    path.map_or("isle".into(), |p| format!("'{}'", p.display()))
 }
 
 #[derive(Deserialize)]

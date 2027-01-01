@@ -1,0 +1,47 @@
+# Maintainer: kebabzter
+pkgname=isle
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='A dynamic island for Hyprland: status bar, launcher, notifications and lock screen in one'
+arch=(x86_64 aarch64)
+url='https://github.com/kebabzter/isle'
+license=(MIT)
+depends=(gcc-libs glibc hyprland libpulse libxkbcommon pam util-linux)
+makedepends=(cargo)
+optdepends=(
+    'ttf-cascadia-code-nerd: the default font'
+    'hyprpaper: the wallpaper behind the lock screen'
+    'hypridle: lock the screen by itself'
+    'tmux: projects in the launcher'
+    'xdg-utils: open PDFs'
+    'networkmanager: network'
+    'bluez: Bluetooth devices'
+    'evolution-data-server: events in the calendar'
+    'pavucontrol: full tool behind the sound slide'
+    'htop: full tool behind the load slide'
+    'nvidia-utils: load of an NVIDIA GPU'
+)
+provides=(notification-daemon)
+options=(!debug)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+    cargo build --frozen --release
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    install -Dm755 target/release/isle "$pkgdir/usr/bin/isle"
+    install -Dm644 -t "$pkgdir/usr/share/isle" contrib/hyprland.lua contrib/config.toml
+    install -Dm644 README.md "$pkgdir/usr/share/doc/isle/README.md"
+    install -Dm644 -t "$pkgdir/usr/share/licenses/isle" LICENSE assets/LICENSE-phosphor
+}

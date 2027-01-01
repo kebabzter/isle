@@ -1291,7 +1291,9 @@ impl App {
         let line = match self.ui.slide() {
             // With several players, the one that it shows.
             Slide::Music => match &self.model.player {
-                Some(player) if players.contains(&open.music) => &player.app,
+                Some(player) if open.music.is_empty() || players.contains(&open.music) => {
+                    &player.app
+                }
                 _ => &open.music,
             },
             Slide::Sound => &open.sound,

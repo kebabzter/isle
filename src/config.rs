@@ -3,7 +3,17 @@ use std::{collections::BTreeMap, env, fs, path::PathBuf};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-use crate::render::{Theme, scene::Border};
+use crate::{
+    launch::in_path,
+    render::{Theme, scene::Border},
+};
+
+/// Every setting with its default, to start from.
+pub const EXAMPLE: &str = include_str!("../contrib/config.toml");
+
+/// Terminals to look for if the settings name none.
+const TERMINALS: [&str; 7] =
+    ["kitty", "ghostty", "alacritty", "foot", "wezterm", "konsole", "xterm"];
 
 /// Settings from `~/.config/isle/config.toml`. Every key is optional.
 #[derive(Clone, Debug, Deserialize)]
@@ -28,16 +38,19 @@ pub struct Config {
     /// leaves it open.
     pub idle: f32,
     /// Media players to show, by MPRIS name. The first one that plays wins.
+    /// Empty for all there are.
     pub players: Vec<String>,
     /// Picture behind the lock screen, which blurs it. Empty for the wallpaper
     /// that hyprpaper shows.
     pub lock_picture: PathBuf,
+    /// Empty for `$TERMINAL`, or else the first one that is installed.
     pub terminal: String,
     pub pdf_viewer: String,
     pub pdf_dirs: Vec<PathBuf>,
     /// Folders with projects, or with folders of projects.
     pub project_dirs: Vec<PathBuf>,
-    /// The script that runs the timer in the background.
+    /// A script that runs the timer in the background. Empty for the built-in
+    /// one.
     pub timer: PathBuf,
     /// How long a new timer runs, unless changed on the slide.
     pub timer_minutes: u32,
@@ -49,11 +62,12 @@ pub struct Config {
     pub home: PathBuf,
 }
 
-/// Command lines of the full tools behind the slides. Empty for none.
+/// Command lines of the full tools behind the slides. Empty for none. Those that
+/// begin with `terminal` run in the one from the settings.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Open {
-    /// If it is one of the players, the one on show goes first.
+    /// The player on show goes first if this is one of them, or empty.
     pub music: String,
     pub sound: String,
     pub time: String,
@@ -64,12 +78,11 @@ pub struct Open {
 impl Default for Open {
     fn default() -> Self {
         Open {
-            music: "spotifast".into(),
+            music: String::new(),
             sound: "pavucontrol".into(),
             time: "gnome-calendar".into(),
-            // The class gives the window a name, so it can be found again.
-            system: "kitty --class nmtui nmtui".into(),
-            load: "kitty --class htop htop".into(),
+            system: "terminal nmtui".into(),
+            load: "terminal htop".into(),
         }
     }
 }
@@ -86,15 +99,13 @@ impl Default for Config {
             edge_width: 480,
             top: 10,
             idle: 5.0,
-            players: ["spotifast", "spotify"].map(Into::into).into(),
+            players: Vec::new(),
             lock_picture: PathBuf::new(),
-            terminal: "kitty".into(),
-            pdf_viewer: "zathura".into(),
-            pdf_dirs: ["~/Documents", "~/books", "~/Downloads", "~/Zotero"].map(Into::into).into(),
-            project_dirs: ["~/dev", "~/dev/uni/year-1", "~/dev/uni/year-2", "~/dev/work"]
-                .map(Into::into)
-                .into(),
-            timer: "~/.local/bin/scripts/timer".into(),
+            terminal: String::new(),
+            pdf_viewer: "xdg-open".into(),
+            pdf_dirs: ["~/Documents", "~/Downloads"].map(Into::into).into(),
+            project_dirs: ["~/dev", "~/projects", "~/code", "~/src"].map(Into::into).into(),
+            timer: PathBuf::new(),
             timer_minutes: 60,
             open: Open::default(),
             commands: BTreeMap::new(),
@@ -155,6 +166,11 @@ impl Config {
         // Nobody can do anything with it in less than a second.
         self.idle = if self.idle > 0.0 { self.idle.clamp(1.0, 3600.0) } else { 0.0 };
         self.timer_minutes = self.timer_minutes.clamp(1, 24 * 60);
+        if self.terminal.trim().is_empty() {
+            let wanted = env::var("TERMINAL").ok().filter(|t| !t.is_empty() && in_path(t));
+            let found = || TERMINALS.into_iter().find(|t| in_path(t)).unwrap_or("xterm").into();
+            self.terminal = wanted.unwrap_or_else(found);
+        }
         let paths = self.pdf_dirs.iter_mut().chain(&mut self.project_dirs);
         for path in paths.chain([&mut self.timer, &mut self.lock_picture]) {
             if let Ok(rest) = path.strip_prefix("~") {
@@ -179,12 +195,30 @@ mod tests {
         assert_eq!(c.pdf_dirs, [c.home.join("x"), PathBuf::from("/y")]);
         assert_eq!(c.colors.base, Rgb(0, 0, 0));
         assert_eq!(c.colors.bright, Theme::default().bright);
-        assert_eq!(c.terminal, "kitty");
-        assert_eq!((c.open.sound.as_str(), c.open.music.as_str()), ("pulsemixer", "spotifast"));
-        assert_eq!(c.timer, c.home.join(".local/bin/scripts/timer"));
+        assert!(!c.terminal.is_empty());
+        assert_eq!((c.open.sound.as_str(), c.open.load.as_str()), ("pulsemixer", "terminal htop"));
+        assert_eq!(c.timer, PathBuf::new());
+        assert_eq!(Config::parse("timer = '~/t'").unwrap().timer, c.home.join("t"));
         assert_eq!(c.border(), Border::None);
         assert_eq!(Config::parse("radius = 0").unwrap().border(), Border::Frame);
         assert_eq!(Config::parse("border = 'edge'").unwrap().border(), Border::Edge);
+    }
+
+    #[test]
+    fn the_example_shows_every_default() {
+        let example: Config = toml::from_str(EXAMPLE).unwrap();
+        assert_eq!(format!("{example:?}"), format!("{:?}", Config::default()));
+        // Nothing may be missing from it either.
+        let code = include_str!("config.rs");
+        let fields = code.split("#[cfg(test)]").next().unwrap().lines();
+        let fields = fields.filter_map(|l| l.strip_prefix("    pub ")?.split_once(": "));
+        for (name, _) in fields.filter(|(name, _)| !name.contains(' ') && *name != "home") {
+            let shown = |l: &str| {
+                let l = l.trim_start_matches("# ");
+                l.starts_with(&format!("{name} = ")) || l.starts_with(&format!("[{name}]"))
+            };
+            assert!(EXAMPLE.lines().any(shown), "{name}");
+        }
     }
 
     #[test]

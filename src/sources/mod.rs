@@ -12,7 +12,7 @@ mod mpris;
 mod network;
 mod notify;
 mod power;
-mod timer;
+pub mod timer;
 
 use std::{
     path::PathBuf,
@@ -208,7 +208,7 @@ impl Controls {
 
     /// Go to a tool, or start it if it has no window yet.
     pub fn open_tool(&self, line: String) {
-        self.attempt(move |config| match launch::tool(&line) {
+        self.attempt(move |config| match launch::tool(&line, &config.terminal) {
             Some((entry, class)) if !hyprland::focus_class(&class) => launch::run(&entry, config),
             _ => Ok(()),
         });
@@ -218,12 +218,15 @@ impl Controls {
     pub fn start_timer(&self, end: i64) {
         let tx = self.tx.clone();
         self.attempt(move |config| {
-            let script = &config.timer;
+            let (own, script) = (launch::this(), &config.timer);
             let start = || {
+                if script.as_os_str().is_empty() {
+                    return timer::begin(own.as_ref(), timer::BUILT_IN, end);
+                }
                 if !script.to_str().is_some_and(launch::in_path) {
                     bail!("{} is not installed", script.display());
                 }
-                timer::begin(script, end)
+                timer::begin(script, "--background", end)
             };
             start().inspect_err(|_| {
                 // Back to what is really there. One that is over is old news.

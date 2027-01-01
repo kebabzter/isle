@@ -120,7 +120,7 @@ pub const SAMPLES: [&str; 95] = [
     "bar-unread-vol",
 ];
 
-/// The keys from `contrib/dotfiles.patch`.
+/// The keys from `contrib/hyprland.lua`.
 const SHORTCUTS: [(&str, u32, &str); 21] = [
     ("apps", 64, "SPACE"),
     ("apps", 64, "R"),

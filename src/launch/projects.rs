@@ -185,7 +185,9 @@ pub fn enter(
     if visit(&id, &id, focus)? {
         return Ok(());
     }
-    super::run::detach(&[terminal, "-e", "tmux", "attach-session", "-t", &id], dir)
+    let attach = ["tmux", "attach-session", "-t", &id].map(Into::into);
+    let line = super::run::in_terminal(terminal, None, &attach);
+    super::run::detach(&line.iter().map(String::as_str).collect::<Vec<_>>(), dir)
 }
 
 /// Show a session, window or pane in a terminal that has tmux open. Returns

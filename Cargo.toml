@@ -2,6 +2,9 @@
 name = "isle"
 version = "0.1.0"
 edition = "2024"
+description = "A dynamic island for Hyprland: status bar, launcher, notifications and lock screen in one"
+license = "MIT"
+repository = "https://github.com/kebabzter/isle"
 
 [dependencies]
 anyhow = "1.0.105"

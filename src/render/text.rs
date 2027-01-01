@@ -1,7 +1,7 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, process::Command, rc::Rc};
 
 use cosmic_text::{
-    Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent, Weight,
+    Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent, Weight, fontdb,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -142,12 +142,29 @@ pub fn fit_left(s: &str, max: usize) -> String {
     out
 }
 
+/// This font, or else the one for terminals if it is not installed. In a font
+/// that is not monospaced, nothing would fit its place.
+fn installed(family: &str, fonts: &fontdb::Database) -> String {
+    let has = |name: &str| fonts.faces().any(|f| f.families.iter().any(|(n, _)| n == name));
+    if has(family) {
+        return family.into();
+    }
+    let asked = Command::new("fc-match").args(["-f", "%{family[0]}", "monospace"]).output();
+    let asked = asked.ok().and_then(|o| String::from_utf8(o.stdout).ok()).filter(|n| has(n));
+    let any = || fonts.faces().find(|f| f.monospaced).map(|f| f.families[0].0.clone());
+    let other = asked.or_else(any).unwrap_or_else(|| family.into());
+    eprintln!("isle: the font {family} is not installed, so this is {other}");
+    other
+}
+
 impl Fonts {
     pub fn new(family: &str, icons: &str, size: f32) -> Self {
+        let system = FontSystem::new();
+        let family = installed(family, system.db());
         let mut fonts = Fonts {
-            system: FontSystem::new(),
+            system,
             swash: SwashCache::new(),
-            family: family.to_owned(),
+            family,
             icons: icons.to_owned(),
             size,
             cell: Cell { w: 1, h: (size * 1.5).round() as i32 },
