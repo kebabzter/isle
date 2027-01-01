@@ -98,7 +98,7 @@ impl Palette {
             match self {
                 Palette::Isle => return Theme::default(),
                 Palette::Gruvbox => [
-                    0x32302F, 0xFBF1C7, 0xD5C4A1, 0xA89984, 0x504945, 0xFB4934, 0xFE8019, 0xFABD2F,
+                    0x32302F, 0xFBF1C7, 0xD5C4A1, 0xA89984, 0x504945, 0xFE6752, 0xFE8019, 0xFABD2F,
                     0xB8BB26, 0x8EC07C, 0x83A598, 0xD3869B,
                 ],
                 Palette::Catppuccin => [
@@ -106,8 +106,8 @@ impl Palette {
                     0xA6E3A1, 0x94E2D5, 0x89B4FA, 0xCBA6F7,
                 ],
                 Palette::Nord => [
-                    0x3B4252, 0xECEFF4, 0xD8DEE9, 0xAAB3C5, 0x5A657C, 0xE8858F, 0xD08770, 0xEBCB8B,
-                    0xA3BE8C, 0x8FBCBB, 0x88B0D8, 0xCCA4C4,
+                    0x3B4252, 0xECEFF4, 0xD8DEE9, 0xAAB3C5, 0x5A657C, 0xF6919B, 0xE79C84, 0xEBCB8B,
+                    0xA3BE8C, 0x8FBCBB, 0x8AB2DA, 0xCCA4C4,
                 ],
                 Palette::TokyoNight => [
                     0x24283B, 0xC0CAF5, 0xA9B1D6, 0x828BB8, 0x3B4261, 0xF7768E, 0xFF9E64, 0xE0AF68,
@@ -178,13 +178,13 @@ impl Default for Theme {
             text: Rgb(0xC8, 0xBC, 0x9A),
             dim: Rgb(0x9A, 0x93, 0x7B),
             faint: Rgb(0x4C, 0x48, 0x39),
-            red: Rgb(0xE0, 0x4B, 0x3C),
-            clay: Rgb(0xC9, 0x6A, 0x5E),
+            red: Rgb(0xF3, 0x5D, 0x4C),
+            clay: Rgb(0xD2, 0x7A, 0x65),
             yellow: Rgb(0xD7, 0x99, 0x21),
             green: Rgb(0xA8, 0xA6, 0x2F),
             aqua: Rgb(0x7A, 0xAF, 0x7C),
             blue: Rgb(0x5B, 0x9F, 0xA2),
-            plum: Rgb(0xC0, 0x78, 0x98),
+            plum: Rgb(0xC1, 0x79, 0x99),
         }
     }
 }
@@ -224,11 +224,13 @@ mod tests {
                 ("bright", t.bright, 8.5),
                 ("text", t.text, 6.5),
                 ("dim", t.dim, 4.3),
-                ("red", t.red, 3.5),
-                ("clay", t.clay, 3.5),
-                ("blue", t.blue, 4.3),
-                ("plum", t.plum, 4.3),
-                ("aqua", t.aqua, 4.3),
+                ("red", t.red, 4.5),
+                ("clay", t.clay, 4.5),
+                ("yellow", t.yellow, 4.5),
+                ("green", t.green, 4.5),
+                ("aqua", t.aqua, 4.5),
+                ("blue", t.blue, 4.5),
+                ("plum", t.plum, 4.5),
             ] {
                 let found = contrast(color);
                 assert!(found >= least, "{palette:?} {name}: {found:.1}");
