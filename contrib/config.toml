@@ -3,8 +3,8 @@
 
 # isle, gruvbox, catppuccin, nord or tokyo-night. Single colours are at the end.
 #theme = "isle"
-# dark or light.
-#mode = "dark"
+# default, dark (black) or light.
+#mode = "default"
 # If it is not installed, isle takes the font that fc-match finds for monospace.
 #font = "CaskaydiaCove Nerd Font Mono"
 #font_size = 15.0

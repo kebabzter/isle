@@ -833,7 +833,7 @@ mod tests {
     fn colours_come_from_the_theme_and_one_by_one() {
         let c = parse("theme = 'tokyo-night'\n[colors]\nplum = '#010203'");
         assert_eq!(c.colors.plum, Rgb(1, 2, 3));
-        assert_eq!(c.colors.base, Palette::TokyoNight.colors(Mode::Dark).base);
+        assert_eq!(c.colors.base, Palette::TokyoNight.colors(Mode::Default).base);
         assert_ne!(c.colors.base, Theme::default().base);
         let light = parse("theme = 'nord'\nmode = 'light'").colors;
         assert_eq!(light.base, Palette::Nord.colors(Mode::Light).base);
@@ -849,7 +849,7 @@ mod tests {
         let settings = parse("theme = 'nord'\nradius = 3\n[colors]\nplum = '#010203'");
         let (c, problems) = settings.with_colors(text);
         assert_eq!((c.radius, c.colors.base, c.colors.plum), (3.0, Rgb(17, 17, 17), Rgb(1, 2, 3)));
-        assert_eq!(c.colors.red, Palette::Nord.colors(Mode::Dark).red);
+        assert_eq!(c.colors.red, Palette::Nord.colors(Mode::Default).red);
         assert_eq!(c.colors.faint, Rgb(51, 51, 51), "a little of the text");
         let said: Vec<String> = problems.iter().map(Problem::to_string).collect();
         assert_eq!(
