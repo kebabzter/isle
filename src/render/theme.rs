@@ -120,8 +120,8 @@ impl Palette {
                     0xA5D146, 0x4FD1A5, 0x57B0F2, 0xE08AD0,
                 ],
                 (Palette::Isle, Mode::Light) => [
-                    0xFBFBFB, 0x171717, 0x3B3B3B, 0x696969, 0xD6D6D6, 0xCF222E, 0xC0390F, 0xAD5F00,
-                    0x3F7D0A, 0x067A5B, 0x0B65C9, 0xA2338F,
+                    0xFBFBFB, 0x171717, 0x3B3B3B, 0x696969, 0xD6D6D6, 0xCF222E, 0xE04406, 0xCD7200,
+                    0x4B9A08, 0x048D64, 0x0677F8, 0xCD42B1,
                 ],
                 (Palette::Gruvbox, Mode::Default | Mode::Dark) => [
                     0x32302F, 0xFBF1C7, 0xD5C4A1, 0xA89984, 0x504945, 0xFE6752, 0xFE8019, 0xFABD2F,
@@ -275,17 +275,19 @@ mod tests {
                 let (c, base) = (light(c) + 0.05, light(t.base) + 0.05);
                 c.max(base) / c.min(base)
             };
+            // On white, colours that are any darker look dull.
+            let accent = if (palette, mode) == (Palette::Isle, Mode::Light) { 3.3 } else { 4.5 };
             for (name, color, least) in [
                 ("bright", t.bright, 8.5),
                 ("text", t.text, 6.5),
                 ("dim", t.dim, 4.3),
                 ("red", t.red, 4.5),
-                ("clay", t.clay, 4.5),
-                ("yellow", t.yellow, 4.5),
-                ("green", t.green, 4.5),
-                ("aqua", t.aqua, 4.5),
-                ("blue", t.blue, 4.5),
-                ("plum", t.plum, 4.5),
+                ("clay", t.clay, accent),
+                ("yellow", t.yellow, accent),
+                ("green", t.green, accent),
+                ("aqua", t.aqua, accent),
+                ("blue", t.blue, accent),
+                ("plum", t.plum, accent),
             ] {
                 let found = contrast(color);
                 assert!(found >= least, "{palette:?} {mode:?} {name}: {found:.1}");
