@@ -33,11 +33,12 @@ use rustix::net::{
 };
 
 use crate::{
-    config::{Config, dnd_path},
+    config::{Config, dnd_path, update_path},
     launch::{self, Entry, Mode, Target},
     notes::Note,
     state::{Action, Device, Event, Timer},
     tabs::Script,
+    update,
 };
 pub use load::{Meter, chips};
 pub use notify::Reason;
@@ -311,6 +312,17 @@ impl Controls {
         timer::change(to)
     }
 
+    /// See whether there is a newer version, if it is time for that. Without a
+    /// network there will be another time.
+    pub fn look_for_update(&self, unix: i64) {
+        let notes = self.notes.clone();
+        thread::spawn(move || {
+            if let Ok(Some(note)) = update::news(&update_path(), unix) {
+                notes.add(note);
+            }
+        });
+    }
+
     /// Tell an app that its notification is over.
     pub fn close_note(&self, id: u32, reason: Reason) {
         self.notes.close(id, reason);
@@ -318,6 +330,10 @@ impl Controls {
 
     /// Tell an app what was chosen, and go to its window.
     pub fn open_note(&self, note: Note, key: Option<String>) {
+        if update::is_news(&note) {
+            self.notes.close(note.id, Reason::Dismissed);
+            return self.attempt(update::in_window);
+        }
         self.notes.open(note, key);
     }
 

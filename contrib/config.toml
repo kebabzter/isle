@@ -17,6 +17,9 @@
 # false hides the line with the workspaces and the time at the top edge, so that
 # nothing shows until you call isle. The pointer at the top edge still opens it.
 #line = true
+# isle asks GitHub once a day whether there is a newer version, and tells you.
+# It never installs one by itself. false turns that off.
+#updates = true
 # Seconds without a key or the pointer until the island closes. 0 is never.
 #idle = 5
 # false switches views at once.

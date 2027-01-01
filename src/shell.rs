@@ -72,7 +72,7 @@ use crate::{
         Timer, Ui, View,
     },
     tabs::{self, Plan, Run},
-    views,
+    update, views,
 };
 
 /// Layer namespace, for compositor rules.
@@ -369,6 +369,8 @@ struct App {
     cursor: CursorIcon,
     /// Nobody has used isle here before.
     new: bool,
+    /// When it last looked for a newer version.
+    looked: i64,
     exit: bool,
 }
 
@@ -405,6 +407,7 @@ pub fn run(config: Config, problems: &[Problem], again: bool) -> Result<()> {
     let mut model = Model::new(now.datetime(), now.timestamp().as_second());
     let inbox = ipc::path()?.with_extension("inbox");
     model.notes = notes::load(&inbox);
+    model.notes.retain(|note| !update::is_old_news(note));
     if again {
         // In case one of them was the reason.
         let _ = std::fs::remove_file(&inbox);
@@ -468,6 +471,7 @@ pub fn run(config: Config, problems: &[Problem], again: bool) -> Result<()> {
         hover: None,
         cursor: CursorIcon::Default,
         new: !history_path().exists() && !welcomed_path().exists(),
+        looked: 0,
         exit: false,
     };
 
@@ -537,6 +541,16 @@ impl App {
         }
     }
 
+    /// Every hour, as most of them are too early or may be without a network.
+    fn look_for_update(&mut self, now: Instant) {
+        self.touch_clock(now);
+        let unix = self.model.unix;
+        if self.config.updates && !(self.looked..self.looked + 3600).contains(&unix) {
+            self.looked = unix;
+            self.controls.look_for_update(unix);
+        }
+    }
+
     /// Once is enough.
     fn welcomed(&self) -> Result<()> {
         let path = welcomed_path();
@@ -546,6 +560,9 @@ impl App {
 
     fn event(&mut self, event: Event) {
         let now = Instant::now();
+        if matches!(event, Event::Minute) {
+            self.look_for_update(now);
+        }
         match event {
             Event::Command(Command::Quit) => self.exit = true,
             Event::Command(Command::Radius(px)) => {

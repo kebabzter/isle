@@ -3,6 +3,7 @@ use crate::{
     notes::Note,
     render::{cells, fit, scene::Hit, wrap},
     state::Action,
+    update,
 };
 
 /// Widest a line may get.
@@ -62,7 +63,20 @@ pub fn scene(note: &Note, ui: &Ui, model: &Model, t: &Theme) -> Scene {
         s.bold(0.0, y, line, t.bright);
         y += 1.0;
     }
-    for line in if reading { body(rows) } else { wrap(&note.body, cols, BRIEF) } {
+    // What to press matters more here than what it says.
+    let update = keys(&Action::OpenNote(note.id), model)
+        .filter(|(mods, key)| update::is_news(note) && cells(mods) + cells(key) + 10 <= cols);
+    let text = match (&update, reading) {
+        (Some((mods, key)), false) => {
+            let at = s.text(0.0, y, mods.as_str(), t.dim);
+            hint(&mut s, at, y, key, "to update", t);
+            y += 1.0;
+            Vec::new()
+        }
+        (_, true) => body(rows),
+        (None, false) => wrap(&note.body, cols, BRIEF),
+    };
+    for line in text {
         s.text(0.0, y, line, t.text);
         y += 1.0;
     }

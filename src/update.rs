@@ -1,8 +1,8 @@
-//! Looks for a newer version, and installs it the way `install.sh` does. Nothing
-//! here runs by itself.
+//! Looks for a newer version, and installs it the way `install.sh` does. The island
+//! looks once a day, and only tells about it.
 
 use std::{
-    fmt,
+    fmt, fs,
     io::{BufRead, IsTerminal, stdin},
     path::Path,
     process::{Command, Stdio},
@@ -13,9 +13,14 @@ use anyhow::{Context, Result, bail};
 use crate::{
     config::Config,
     launch::{detach, in_path, in_terminal, this},
+    notes::Note,
 };
 
 const REPO: &str = env!("CARGO_PKG_REPOSITORY");
+/// Marks the notification about a newer version, in place of a desktop entry.
+const ENTRY: &str = "isle-update";
+/// Seconds between two looks.
+const DAY: i64 = 24 * 3600;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Version([u32; 3]);
@@ -38,10 +43,7 @@ impl fmt::Display for Version {
 /// Update isle. In a terminal of its own, what it says should stay for a while.
 pub fn run(wait: bool) -> Result<()> {
     if !wait && !stdin().is_terminal() {
-        let (config, _) = Config::load();
-        let line = [this(), "update".into(), "--wait".into()];
-        let line = in_terminal(&config.terminal, Some("isle-update"), &line);
-        return detach(&line.iter().map(String::as_str).collect::<Vec<_>>(), &config.home);
+        return in_window(&Config::load().0);
     }
     let done = update();
     if wait {
@@ -55,8 +57,80 @@ pub fn run(wait: bool) -> Result<()> {
     done
 }
 
+/// Update isle in a new terminal.
+pub fn in_window(config: &Config) -> Result<()> {
+    let line = [this(), "update".into(), "--wait".into()];
+    let line = in_terminal(&config.terminal, Some("isle-update"), &line);
+    detach(&line.iter().map(String::as_str).collect::<Vec<_>>(), &config.home)
+}
+
+/// The notification about a newer version, if there is one that nobody was told
+/// about. `file` keeps when this looked last, and the version it told about.
+pub fn news(file: &Path, unix: i64) -> Result<Option<Note>> {
+    let known = Known::parse(&fs::read_to_string(file).unwrap_or_default());
+    // Whoever builds it knows better where the next one comes from.
+    if !known.is_due(unix) || prefix(&this()).is_err() {
+        return Ok(None);
+    }
+    let newest = newest()?;
+    fs::create_dir_all(file.parent().unwrap_or(file))?;
+    fs::write(file, format!("{unix} {newest}\n"))?;
+    let is_news = newest > current()? && known.told.is_none_or(|told| newest > told);
+    Ok(is_news.then(|| note(newest)))
+}
+
+/// The notification for a view with sample data.
+pub fn sample() -> Note {
+    note(Version([9, 0, 0]))
+}
+
+fn note(newest: Version) -> Note {
+    Note {
+        app: "isle".into(),
+        title: format!("isle {newest} is out"),
+        body: "Open this to update.".into(),
+        default: true,
+        entry: ENTRY.into(),
+        ..Note::default()
+    }
+}
+
+/// Whether this is the notification from here.
+pub fn is_news(note: &Note) -> bool {
+    note.entry == ENTRY
+}
+
+/// Whether it is about a version that is installed by now.
+pub fn is_old_news(note: &Note) -> bool {
+    let version = note.title.split(' ').nth(1).and_then(Version::parse);
+    is_news(note) && version <= current().ok()
+}
+
+/// What is known from the last look.
+struct Known {
+    at: i64,
+    told: Option<Version>,
+}
+
+impl Known {
+    fn parse(text: &str) -> Known {
+        let mut words = text.split_whitespace();
+        let at = words.next().and_then(|at| at.parse().ok()).unwrap_or(0);
+        Known { at, told: words.next().and_then(Version::parse) }
+    }
+
+    /// Also if somebody set the clock back.
+    fn is_due(&self, unix: i64) -> bool {
+        !(self.at..self.at.saturating_add(DAY)).contains(&unix)
+    }
+}
+
+fn current() -> Result<Version> {
+    Version::parse(env!("CARGO_PKG_VERSION")).context("isle has an odd version")
+}
+
 fn update() -> Result<()> {
-    let now = Version::parse(env!("CARGO_PKG_VERSION")).context("isle has an odd version")?;
+    let now = current()?;
     let newest = newest()?;
     if newest <= now {
         println!("isle {now} is the newest version.");
@@ -127,6 +201,28 @@ mod tests {
         for end in ["", "/tag/v1.2", "/tag/v1.2.3.4", "/tag/v1.2.3/../x", "/tag/v1.2.x"] {
             assert_eq!(at(end), None, "{end}");
         }
+    }
+
+    #[test]
+    fn looks_once_a_day() {
+        let known = Known::parse("1000000 0.7.0\n");
+        assert_eq!(known.told, Some(Version([0, 7, 0])));
+        assert!(!known.is_due(1_000_000) && !known.is_due(1_000_000 + DAY - 1));
+        assert!(known.is_due(1_000_000 + DAY));
+        assert!(known.is_due(999_999), "the clock was wrong before");
+        for nothing in ["", "what is this"] {
+            let known = Known::parse(nothing);
+            assert!(known.is_due(1_798_752_125) && known.told.is_none(), "{nothing}");
+        }
+    }
+
+    #[test]
+    fn forgets_the_news_once_it_is_installed() {
+        let Version([major, minor, patch]) = current().unwrap();
+        assert!(is_old_news(&note(Version([major, minor, patch]))));
+        assert!(!is_old_news(&note(Version([major, minor, patch + 1]))));
+        let other = Note { title: "isle 0.0.1 is out".into(), ..Note::default() };
+        assert!(!is_old_news(&other));
     }
 
     #[test]

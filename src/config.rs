@@ -58,6 +58,8 @@ pub struct Config {
     pub top: i32,
     /// The line at the top edge while the island is away.
     pub line: bool,
+    /// Ask GitHub once a day whether there is a newer version, and tell.
+    pub updates: bool,
     /// Close the island after this many seconds without a key or the pointer. 0
     /// leaves it open.
     pub idle: f32,
@@ -249,6 +251,7 @@ impl Default for Config {
             edge_width: 480,
             top: 10,
             line: true,
+            updates: true,
             idle: 5.0,
             tabs: Slide::ALL.into(),
             hours: Hours::default(),
@@ -298,6 +301,11 @@ pub fn cache_dir() -> PathBuf {
 
 pub fn history_path() -> PathBuf {
     xdg("XDG_STATE_HOME", ".local/state").join("history.json")
+}
+
+/// When isle looked for a newer version, and which one it found.
+pub fn update_path() -> PathBuf {
+    xdg("XDG_STATE_HOME", ".local/state").join("update")
 }
 
 /// This file is there once isle has introduced itself.

@@ -381,9 +381,17 @@ enum Call {
 }
 
 /// For the island to tell apps what became of their notifications.
+#[derive(Clone)]
 pub struct Handle(Arc<Shared>);
 
 impl Handle {
+    /// A notification from isle itself.
+    pub fn add(&self, mut note: Note) {
+        note.id = self.0.ids().take(0, &note.app, None);
+        let _ = self.0.calls.send(Call::Count);
+        let _ = self.0.tx.send(Event::Note(note));
+    }
+
     /// The number is free at once, so a later answer cannot close a newer one.
     pub fn close(&self, id: u32, reason: Reason) {
         if self.0.close(id) {

@@ -21,10 +21,10 @@ use crate::{
     render::{Canvas, Fonts, Rgb, scene::Paint},
     state::*,
     tabs::{self, Trouble},
-    views,
+    update, views,
 };
 
-pub const SAMPLES: [&str; 140] = [
+pub const SAMPLES: [&str; 142] = [
     "bar",
     "ws",
     "ws-many",
@@ -133,6 +133,8 @@ pub const SAMPLES: [&str; 140] = [
     "note-bare",
     "note-long",
     "note-cut",
+    "note-update",
+    "note-update-read",
     "note-most",
     "inbox-most",
     "echo-note",
@@ -725,7 +727,8 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
             ui.show_flash(Flash::Volume, &m, now);
         }
         "note" | "note-short" | "note-short-read" | "note-read" | "note-many" | "note-critical"
-        | "note-bare" | "note-long" | "note-cut" | "echo-note" => {
+        | "note-bare" | "note-long" | "note-cut" | "note-update" | "note-update-read"
+        | "echo-note" => {
             let mut all = notes(m.unix);
             m.shortcuts = SHORTCUTS.map(shortcut).to_vec();
             if name.starts_with("note-short") {
@@ -745,6 +748,9 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
             if name == "note-bare" {
                 let title = "ok".into();
                 all.push(Note { id: 7, app: "x".into(), title, ..Note::default() });
+            }
+            if name.starts_with("note-update") {
+                all.push(Note { id: 7, ..update::sample() });
             }
             if name == "note-cut" {
                 let body = "Are you free around one? There is a new place next to the station, \

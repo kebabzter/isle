@@ -17,7 +17,7 @@ curl -fsSL https://raw.githubusercontent.com/kebabzter/isle/main/install.sh | sh
 
 On Arch Linux this installs a package with pacman, elsewhere it goes into `~/.local`. Then `isle setup` connects it with Hyprland: the keys, your old bar and notification daemon, and the lock screen. It shows what it will do and asks once.
 
-- **Update:** `isle update`, or the same command again.
+- **Update:** isle tells you when there is a new version. `isle update` installs it, or the same command again.
 - **Something missing?** Run `isle setup` again.
 - **Remove:** `isle setup --undo` puts your configs back and says how to delete the program.
 
