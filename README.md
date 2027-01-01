@@ -3,7 +3,7 @@
 A dynamic island for Hyprland. It replaces your bar, launcher, notifications and lock screen, and stays out of the way until you need it.
 
 > [!NOTE]
-> This is a personal project that I made for myself. Maintaining it is not a priority for me, so answers and fixes may take a while or never come. It is also vibecoded as shit. Use it at your own risk.
+> This is a personal project that I made for myself. Maintaining it is not a priority for me, so answers and fixes may take a while or never come. It is also vibecoded as shit, so things may or may not break, idk. So far they have worked nicely lol
 
 ![The launcher, and the slides for the time, music and sound](docs/isle.png)
 
