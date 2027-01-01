@@ -127,7 +127,15 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
 
     let groups: Vec<Vec<Row>> = match page {
         Help::Anywhere => COMMANDS.map(|g| anywhere(g, &model.shortcuts, bare)).into(),
-        Help::Panel => PANEL.map(fixed).into(),
+        Help::Panel => {
+            let mut groups: Vec<Vec<Row>> = PANEL.map(fixed).into();
+            // One key for each tab, as far as there are any.
+            let last = ui.tabs.len().min(9);
+            for row in groups.iter_mut().flatten().filter(|r| r.key == "1-7") {
+                row.key = if last > 1 { format!("1-{last}") } else { "1".into() };
+            }
+            groups
+        }
         Help::Launcher => LAUNCHER.map(fixed).into(),
     };
     s.rows = columns(&mut s, groups, t);

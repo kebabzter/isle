@@ -53,6 +53,33 @@ apps = "SUPER + D"   # another key
 dnd = false          # no key
 ```
 
+## Tabs
+
+Pick the tabs of the panel and their order in the settings:
+
+```toml
+tabs = ["time", "music", "weather"]
+```
+
+`weather` is not built in. It is a program in `~/.config/isle/tabs`, in any language, and isle shows what it prints:
+
+```sh
+#!/bin/sh
+printf 'disk\t%s\n' "$(df --output=pcent / | tail -1)"
+printf 'updates\t\033[33m%s\033[0m\n' "$(checkupdates | wc -l)"
+```
+
+- **Layout:** up to 12 lines of 34 characters. What comes after a tab stop (`\t`) goes to the right edge.
+- **Colours:** those of a terminal, which isle takes from your theme.
+- **When it runs:** each time you open the tab. Put a time in the name to change that: `weather.10m.sh` runs at most every 10 minutes, and `cpu.2s.sh` every 2 seconds while you look.
+- **Not showing up?** It needs `chmod +x`. If it fails, the tab says why.
+
+A tab can do anything that you can do, so read those of others before you use them.
+
+![A weather and a crypto tab](docs/tabs.png)
+
+Both are examples in Rust, one file each: [weather](contrib/tabs/weather.rs) and [crypto](contrib/tabs/crypto.rs).
+
 ## Timer
 
 Press `SUPER + SHIFT + T`, type the minutes and press `Enter`. `1:30` is an hour and a half. While it runs, `Space` pauses it and `R` resets it.
@@ -88,6 +115,7 @@ Pull requests are welcome, and so are forks if I am too slow.
 
 - **Bug:** open an issue with what `isle --version` and `hyprctl version` say, what you did, and what `isle` prints when you start it in a terminal. If it crashed, add `~/.local/state/isle/crashes`, which only says when and where.
 - **Small fix:** open a pull request.
+- **Tab:** add yours to `contrib/tabs`.
 - **New feature:** open an issue first. isle should stay minimal, so I may say no.
 
 Before a pull request:

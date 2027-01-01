@@ -4,7 +4,7 @@ use std::{
     env, fs,
     io::{BufRead, BufReader, Read, Write},
     os::unix::net::{UnixListener, UnixStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     thread,
     time::Duration,
 };
@@ -13,10 +13,12 @@ use anyhow::{Context, Result, bail};
 use rustix::process::Pid;
 
 use crate::{
+    config::tabs_dir,
     launch::Mode,
     render::scene::Border,
     sources::Tx,
     state::{Command, Event, Slide, minutes},
+    tabs,
 };
 
 pub fn parse(line: &str) -> Option<Command> {
@@ -59,8 +61,15 @@ pub fn parse(line: &str) -> Option<Command> {
         "clear" => Command::Clear,
         "welcome" => Command::Welcome,
         "quit" => Command::Quit,
-        _ => return None,
+        name => return own_tab(&tabs_dir(), name),
     })
+}
+
+/// A tab of the user goes by its name as well, once there is a program for it.
+fn own_tab(dir: &Path, name: &str) -> Option<Command> {
+    let name = tabs::name(name).filter(|known| *known == name)?;
+    tabs::find(dir, name).ok()?;
+    Some(Command::Panel(Some(Slide::Own(name))))
 }
 
 pub fn path() -> Result<PathBuf> {
@@ -140,6 +149,23 @@ fn answer(mut stream: UnixStream, tx: &Tx) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_tabs_go_by_their_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = env::temp_dir().join(format!("isle-commands-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("weather.10m.sh"), "").unwrap();
+        let open = Some(Command::Panel(Some(Slide::Own("weather"))));
+        assert_eq!(own_tab(&dir, "weather"), None, "it may not run");
+        let mode = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(dir.join("weather.10m.sh"), mode).unwrap();
+        assert_eq!(own_tab(&dir, "weather"), open);
+        for wrong in ["weather.10m", "crypto", "", "weather now"] {
+            assert_eq!(own_tab(&dir, wrong), None, "{wrong}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn reads_steps() {

@@ -6,8 +6,9 @@
 //! nothing. While the main key is held, the other monitors have one as well.
 
 use std::{
+    collections::BTreeMap,
     path::PathBuf,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, Result};
@@ -52,7 +53,7 @@ use wayland_client::{
 };
 
 use crate::{
-    config::{Config, Problem, history_path, welcomed_path},
+    config::{Config, Problem, history_path, tabs_dir, welcomed_path},
     gesture::{Drag, Gesture, Scroll, Target},
     ipc, keys,
     launch::{self, Clips, History, Launcher, Mode, Target as Launch},
@@ -67,8 +68,10 @@ use crate::{
     scale::Scale,
     sources::{self, Controls, Meter, Reason},
     state::{
-        Action, Clip, Command, Event, Flash, Help, Model, PanelItem, Push, Slide, Timer, Ui, View,
+        Action, Clip, Command, Event, Flash, Help, Model, Page, PanelItem, Push, Slide, Timer, Ui,
+        View,
     },
+    tabs::{self, Plan, Run},
     views,
 };
 
@@ -254,6 +257,11 @@ struct App {
     controls: Controls,
     /// Reads the load while its slide is open.
     meter: Option<Meter>,
+    /// The tab of the user on show, when to run its program again, and what came
+    /// of the last time, for each of them.
+    own: Option<&'static str>,
+    run_at: Option<Instant>,
+    runs: BTreeMap<&'static str, Run>,
     model: Model,
     /// The notifications that are written down in this file, for the next start.
     kept: Vec<Note>,
@@ -370,6 +378,9 @@ pub fn run(config: Config, problems: &[Problem], again: bool) -> Result<()> {
         fonts,
         controls: Controls::start(tx, &config, &model.notes)?,
         meter: None,
+        own: None,
+        run_at: None,
+        runs: BTreeMap::new(),
         kept: if again { Vec::new() } else { model.notes.clone() },
         keeps_from: if again { started + PROVEN } else { started },
         inbox,
@@ -461,7 +472,8 @@ impl App {
     }
 
     fn settle_ui(&mut self) {
-        let Config { timer_minutes, timer_presets, idle, .. } = &self.config;
+        let Config { timer_minutes, timer_presets, idle, tabs, .. } = &self.config;
+        self.ui.tabs = tabs.clone();
         self.ui.minutes = *timer_minutes;
         self.model.habits = self.config.habits();
         self.ui.presets = timer_presets.clone();
@@ -565,6 +577,7 @@ impl App {
                     }
                 }
             }
+            Event::Tab(name, page) => self.tab_news(name, page, now),
             Event::Clip(clip) => {
                 self.touch_clock(now);
                 match clip {
@@ -801,7 +814,7 @@ impl App {
             }
         };
         let shine = self.shine(now).map(|_| now + SHINE);
-        [ui, frame, content, shine].into_iter().flatten().min()
+        [ui, frame, content, shine, self.run_at].into_iter().flatten().min()
     }
 
     fn tick(&mut self, now: Instant) {
@@ -821,13 +834,16 @@ impl App {
             // Holding still is part of dragging.
             self.ui.volume_changed(now);
         }
-        if self.drag.is_some() {
+        let waits = |name| self.model.pages.get(name) == Some(&Page::Waiting);
+        if self.drag.is_some() || self.own.is_some_and(waits) {
+            // Nobody should have to open it again to see what came of it.
             self.ui.touch(now);
         }
         self.ui.tick(&self.model, now);
         self.tidy_notes(now);
         let view = self.ui.view();
         self.watch_load(view == View::Panel && self.ui.slide() == Slide::Load);
+        self.watch_tab(now);
         if self.ui.note() != self.note {
             self.note = self.ui.note();
             if view == View::Flash && self.shown == View::Flash {
@@ -1019,6 +1035,56 @@ impl App {
         }
     }
 
+    /// Run the program of a tab when it opens, and for as long as it stays.
+    fn watch_tab(&mut self, now: Instant) {
+        let open = match (self.ui.view(), self.ui.slide()) {
+            (View::Panel, Slide::Own(name)) => Some(name),
+            _ => None,
+        };
+        let opened = open != self.own;
+        self.own = open;
+        let Some(name) = open else {
+            self.run_at = None;
+            return;
+        };
+        if !opened && self.run_at.is_none_or(|at| now < at) {
+            return;
+        }
+        self.run_at = None;
+        let script = match tabs::find(&tabs_dir(), name) {
+            Ok(script) => script,
+            Err(trouble) => {
+                self.runs.remove(name);
+                self.model.pages.insert(name, Page::Failed(trouble));
+                return;
+            }
+        };
+        match tabs::plan(self.runs.get(name), &script, opened, SystemTime::now()) {
+            Plan::Stay => {}
+            Plan::Wait(left) => self.run_at = Some(now + left),
+            Plan::Run { fresh } => {
+                if fresh {
+                    self.model.pages.remove(name);
+                }
+                self.controls.run_tab(name, script.clone());
+                self.runs.insert(name, Run { script, done: None, worked: false });
+            }
+        }
+    }
+
+    /// The program of a tab said something, or takes a moment.
+    fn tab_news(&mut self, name: &'static str, page: Page, now: Instant) {
+        if page != Page::Waiting
+            && let Some(run) = self.runs.get_mut(name)
+        {
+            (run.done, run.worked) = (Some(SystemTime::now()), matches!(page, Page::Lines(_)));
+            if self.own == Some(name) {
+                self.run_at = run.script.every.map(|every| now + every);
+            }
+        }
+        self.model.apply(Event::Tab(name, page));
+    }
+
     fn change_slide(&mut self, now: Instant) {
         let slide = self.ui.slide();
         if slide == self.slide {
@@ -1028,7 +1094,7 @@ impl App {
             if self.slide == Slide::Inbox {
                 self.model.notes.iter_mut().for_each(|n| n.seen = true);
             }
-            self.push(slide as u8 > self.slide as u8, now);
+            self.push(self.ui.is_after(slide, self.slide), now);
         }
         self.slide = slide;
     }
@@ -1571,6 +1637,7 @@ impl App {
             Slide::Time | Slide::Timer => &open.time,
             Slide::System => &open.system,
             Slide::Load => &open.load,
+            Slide::Own(_) => return,
             Slide::Inbox => {
                 if let Some(id) = self.ui.item(&self.model).and_then(PanelItem::note) {
                     self.open_note(id, None, now);
@@ -2013,7 +2080,10 @@ impl App {
                 return self.ui.type_time(typed.unwrap_or_default());
             }
             (Some(';' | ':' | '.'), _) if on_timer => return self.ui.type_time(':'),
-            (Some(n @ '1'..='7'), _) => Action::Show(Slide::ALL[n as usize - '1' as usize]),
+            (Some(n @ '1'..='9'), _) => match self.ui.tabs.get(n as usize - '1' as usize) {
+                Some(slide) => Action::Show(*slide),
+                None => return,
+            },
             (Some(' '), _) | (_, Keysym::Return | Keysym::KP_Enter) => return self.toggle(),
             (Some('n'), _) => Action::Next,
             (Some('p'), _) => Action::Previous,

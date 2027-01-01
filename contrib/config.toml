@@ -16,6 +16,10 @@
 #idle = 5
 # false switches views at once.
 #motion = true
+# Tabs of the panel in this order, which the number keys follow. Those left out
+# still open with their own shortcut. A program of your own in
+# ~/.config/isle/tabs goes by its name, as in "weather" for weather.10m.sh.
+#tabs = ["music", "sound", "time", "timer", "system", "load", "inbox"]
 # 12 or 24.
 #hours = 24
 # monday, sunday or saturday.

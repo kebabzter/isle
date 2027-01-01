@@ -2,6 +2,7 @@
 //! Neither touches Wayland or the clock directly, so both can be tested.
 
 use std::{
+    collections::BTreeMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -19,6 +20,7 @@ use crate::{
     launch::{Entry, Launcher, Mode},
     notes::{self, Note},
     render::scene::Border,
+    tabs::{Line, Trouble},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -616,6 +618,8 @@ pub enum Event {
     DeviceDone(String),
     Clip(Clip),
     Load(Load),
+    /// News from the program behind this tab.
+    Tab(&'static str, Page),
     /// The settings were saved, with this wrong in them.
     Settings(Box<Config>, Vec<Problem>),
     Timer(Option<Timer>),
@@ -710,6 +714,8 @@ pub struct Model {
     pub dnd: Option<bool>,
     pub devices: Vec<Device>,
     pub load: Load,
+    /// What the tabs of the user show. Nothing for those that only just began.
+    pub pages: BTreeMap<&'static str, Page>,
     pub timer: Option<Timer>,
     /// Seconds that the timer has in all, as far as isle knows.
     pub timer_length: i64,
@@ -746,6 +752,7 @@ impl Model {
             dnd: None,
             devices: Vec::new(),
             load: Load::default(),
+            pages: BTreeMap::new(),
             timer: None,
             timer_length: 0,
             agenda: Agenda::default(),
@@ -1013,11 +1020,28 @@ impl Model {
                 self.load = load;
                 None
             }
+            Event::Tab(name, page) => {
+                match page {
+                    // What it said before is better than that.
+                    Page::Waiting => _ = self.pages.entry(name).or_insert(page),
+                    _ => _ = self.pages.insert(name, page),
+                }
+                None
+            }
             // Up to the shell, which has to answer some of them.
             Event::Note(_) | Event::NoteGone(_) | Event::Clip(_) | Event::Settings(..) => None,
             Event::Entries(..) | Event::Command(_) | Event::Failed(_) | Event::Minute => None,
         }
     }
+}
+
+/// What there is on a tab of the user.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Page {
+    /// Its program takes a moment.
+    Waiting,
+    Lines(Vec<Line>),
+    Failed(Trouble),
 }
 
 /// The panel shows one of these at a time.
@@ -1030,9 +1054,12 @@ pub enum Slide {
     System,
     Load,
     Inbox,
+    /// What a program of the user prints.
+    Own(&'static str),
 }
 
 impl Slide {
+    /// The built-in ones, in the order they have unless the settings say other.
     pub const ALL: [Slide; 7] = [
         Slide::Music,
         Slide::Sound,
@@ -1052,6 +1079,7 @@ impl Slide {
             Slide::System => "system",
             Slide::Load => "load",
             Slide::Inbox => "inbox",
+            Slide::Own(name) => name,
         }
     }
 
@@ -1065,7 +1093,7 @@ impl Slide {
         match self {
             Slide::Music => model.player.is_some(),
             Slide::Sound => model.audio.is_some(),
-            Slide::Time | Slide::Timer | Slide::System | Slide::Load => true,
+            Slide::Time | Slide::Timer | Slide::System | Slide::Load | Slide::Own(_) => true,
             Slide::Inbox => !model.notes.is_empty(),
         }
     }
@@ -1091,7 +1119,7 @@ impl Slide {
                 rows
             }
             // Only to look at.
-            Slide::Load => vec![],
+            Slide::Load | Slide::Own(_) => vec![],
             Slide::Inbox => {
                 let row = |note: &Note| {
                     let actions =
@@ -1184,6 +1212,8 @@ pub struct Ui {
     /// Name of the monitor the island is on.
     pub monitor: String,
     pub launcher: Launcher,
+    /// The slides to page through, in this order.
+    pub tabs: Vec<Slide>,
     /// The last slide shown.
     slide: Slide,
     item: Option<PanelItem>,
@@ -1251,6 +1281,7 @@ impl Ui {
         Ui {
             monitor: String::new(),
             launcher,
+            tabs: Slide::ALL.into(),
             slide: Slide::Time,
             item: None,
             months: 0,
@@ -1314,13 +1345,13 @@ impl Ui {
         self.touched = Some(now);
     }
 
-    /// When nobody will have used what is open for too long.
     /// When to tell the keys of what is open.
     fn hint_at(&self) -> Option<Instant> {
         let waits = matches!(self.page, View::Panel | View::Launcher) && !self.hinted;
         self.came.max(self.touched).filter(|_| waits).map(|at| at + HESITATION)
     }
 
+    /// When nobody will have used what is open for too long.
     fn idle_at(&self) -> Option<Instant> {
         (self.page != View::Hidden).then(|| Some(self.touched? + self.patience?)).flatten()
     }
@@ -1658,9 +1689,10 @@ impl Ui {
                 self.launcher.open(mode);
             }
             Command::Panel(slide) => {
-                let last = if self.slide.is_available(model) { self.slide } else { Slide::Time };
-                let slide =
-                    slide.unwrap_or(if self.page == View::Panel { self.slide } else { last });
+                let slide = slide.unwrap_or_else(|| match self.page {
+                    View::Panel => self.slide,
+                    _ => self.home(model),
+                });
                 if self.page == View::Panel && self.slide == slide {
                     return self.close(now);
                 }
@@ -1843,8 +1875,27 @@ impl Ui {
 
     /// The slides to page through, and the current one in any case.
     pub fn slides(&self, model: &Model) -> Vec<Slide> {
-        let listed = |s: &Slide| *s == self.slide || s.is_available(model);
-        Slide::ALL.into_iter().filter(listed).collect()
+        let listed = |s: &&Slide| **s == self.slide || s.is_available(model);
+        let mut slides: Vec<Slide> = self.tabs.iter().filter(listed).copied().collect();
+        if !slides.contains(&self.slide) {
+            slides.push(self.slide);
+        }
+        slides
+    }
+
+    /// Where the panel opens: at the last slide, unless there is nothing on it,
+    /// or it was only there because someone asked for it.
+    fn home(&self, model: &Model) -> Slide {
+        let fits = |s: &Slide| self.tabs.contains(s) && s.is_available(model);
+        let first = || self.tabs.iter().copied().find(|s| s.is_available(model));
+        let usual = [self.slide, Slide::Time].into_iter().find(fits).or_else(first);
+        usual.or(self.tabs.first().copied()).unwrap_or(Slide::Time)
+    }
+
+    /// Whether a slide comes after another one.
+    pub fn is_after(&self, slide: Slide, other: Slide) -> bool {
+        let place = |s| self.tabs.iter().position(|t| *t == s).unwrap_or(self.tabs.len());
+        place(slide) > place(other)
     }
 
     /// Open the panel at a slide, or go there.
@@ -2467,6 +2518,39 @@ mod tests {
         assert_eq!((ui.slide(), ui.slides(&m).len()), (Slide::Music, 6));
         ui.command(Command::Panel(Some(Slide::Music)), &m, t);
         assert_eq!(ui.view(), View::Hidden, "the same shortcut closes it");
+    }
+
+    #[test]
+    fn pages_through_the_tabs_from_the_settings() {
+        let (mut ui, t) = ui();
+        let m = model(false);
+        let own = Slide::Own("weather");
+        let panel = |slide| Command::Panel(slide);
+        // Music has nothing to show without a player.
+        ui.tabs = vec![Slide::Music, own, Slide::Load];
+        ui.command(panel(None), &m, t);
+        assert_eq!((ui.slide(), ui.slides(&m)), (own, vec![own, Slide::Load]));
+        assert!(ui.is_after(Slide::Load, own) && !ui.is_after(own, Slide::Load));
+        ui.turn(1, &m);
+        ui.turn(1, &m);
+        assert_eq!(ui.slide(), own, "around the end");
+        // One that is not listed comes last, for as long as it is open.
+        ui.command(panel(Some(Slide::System)), &m, t);
+        assert_eq!(ui.slides(&m), [own, Slide::Load, Slide::System]);
+        assert!(ui.is_after(Slide::System, Slide::Load));
+        ui.turn(1, &m);
+        assert_eq!((ui.slide(), ui.slides(&m).len()), (own, 2));
+        ui.command(panel(Some(Slide::System)), &m, t);
+        ui.command(panel(Some(Slide::System)), &m, t);
+        ui.command(panel(None), &m, t);
+        assert_eq!(ui.slide(), own, "it was only there because someone asked");
+        // With nothing else, an empty one is better than none.
+        ui.command(panel(None), &m, t);
+        ui.tabs = vec![Slide::Music];
+        ui.command(panel(None), &m, t);
+        assert_eq!((ui.view(), ui.slide()), (View::Panel, Slide::Music));
+        ui.turn(1, &m);
+        assert_eq!(ui.slide(), Slide::Music);
     }
 
     #[test]

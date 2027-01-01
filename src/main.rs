@@ -20,6 +20,7 @@ mod setup;
 mod shell;
 mod sources;
 mod state;
+mod tabs;
 mod views;
 
 use std::{path::PathBuf, process::ExitCode, time::Duration};
@@ -40,7 +41,8 @@ Without a command, isle runs the island. Commands talk to the running one:
            open or close the list of what was copied lately
   panel    open or close the panel where it was last
   music, sound, time, system, load, inbox
-           open the panel at this slide, or close it
+           open the panel at this slide, or close it. So does the name of a tab
+           of your own
   keys     show the keys of isle, or go back
   peek     show the bar for a moment
   hold     show the workspaces if no release follows shortly

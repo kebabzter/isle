@@ -1,6 +1,11 @@
-use std::{collections::BTreeMap, env, fmt, fs, io::ErrorKind, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    env, fmt, fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error};
 
 use crate::{
     habits::{Habits, Hours, WeekStart},
@@ -9,6 +14,8 @@ use crate::{
         Palette, Rgb, Shade, Theme,
         scene::{Border, Style},
     },
+    state::Slide,
+    tabs,
 };
 
 /// Every setting with its default, to start from. They have a `#` in front, so
@@ -45,6 +52,8 @@ pub struct Config {
     /// Close the island after this many seconds without a key or the pointer. 0
     /// leaves it open.
     pub idle: f32,
+    /// The tabs of the panel, in this order. Empty for all that are built in.
+    pub tabs: Vec<Slide>,
     /// Whether the clock goes up to 12 or to 24.
     pub hours: Hours,
     /// The day that the weeks of the calendar start on.
@@ -198,6 +207,7 @@ impl Default for Config {
             edge_width: 480,
             top: 10,
             idle: 5.0,
+            tabs: Slide::ALL.into(),
             hours: Hours::default(),
             week_start: WeekStart::default(),
             players: Vec::new(),
@@ -226,6 +236,11 @@ fn xdg(var: &str, fallback: &str) -> PathBuf {
         _ => PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(fallback),
     }
     .join("isle")
+}
+
+/// Where people put the programs for tabs of their own.
+pub fn tabs_dir() -> PathBuf {
+    xdg("XDG_CONFIG_HOME", ".config").join("tabs")
 }
 
 /// Do Not Disturb is on while this file is there.
@@ -277,7 +292,12 @@ impl Config {
     /// The settings, and what was wrong with them.
     pub fn load() -> (Config, Vec<Problem>) {
         match fs::read_to_string(path()) {
-            Ok(text) => Config::parse(&text),
+            Ok(text) => {
+                let (config, mut problems) = Config::parse(&text);
+                problems.extend(missing_tabs(&text, &config.tabs, &tabs_dir()));
+                problems.sort_by_key(|p| p.line);
+                (config, problems)
+            }
             Err(e) if e.kind() == ErrorKind::NotFound => Config::parse(""),
             Err(e) => {
                 let problem = Problem { line: 0, what: format!("cannot read it: {e}") };
@@ -334,6 +354,18 @@ impl Config {
         self.font_size = self.font_size.clamp(8.0, 40.0);
         self.edge_width = self.edge_width.clamp(16, 4000);
         self.top = if self.style == Style::Notch { 0 } else { self.top.clamp(0, 200) };
+        let mut known = Vec::new();
+        self.tabs.retain(|tab| {
+            !known.contains(tab) && {
+                known.push(*tab);
+                true
+            }
+        });
+        // There is only room for so many dots.
+        self.tabs.truncate(16);
+        if self.tabs.is_empty() {
+            self.tabs = Slide::ALL.into();
+        }
         // Nobody can do anything with it in less than a second.
         self.idle = if self.idle > 0.0 { self.idle.clamp(1.0, 3600.0) } else { 0.0 };
         self.timer_minutes = self.timer_minutes.clamp(1, 24 * 60 - 1);
@@ -353,6 +385,31 @@ impl Config {
         }
         self
     }
+}
+
+impl<'de> Deserialize<'de> for Slide {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(d)?;
+        let own = || tabs::name(&name).map(Slide::Own);
+        Slide::parse(name.trim()).or_else(own).ok_or_else(|| D::Error::custom("a tab needs a name"))
+    }
+}
+
+/// Tabs without a program. They are there all the same, and say so as well.
+fn missing_tabs(text: &str, tabs: &[Slide], dir: &Path) -> Vec<Problem> {
+    let named = |l: &str| l.split_once('=').is_some_and(|(key, _)| key.trim() == "tabs");
+    let line = text.lines().position(named).map_or(0, |at| at + 1);
+    let problem = |tab: &Slide| {
+        let Slide::Own(name) = tab else { return None };
+        let trouble = tabs::find(dir, name).err()?;
+        let near = Slide::ALL.iter().map(|s| (distance(name, s.name()), s.name())).min();
+        let what = match near {
+            Some((0..=2, near)) => format!("{name} is unknown, maybe {near}?"),
+            _ => trouble.what,
+        };
+        Some(Problem { line, what })
+    };
+    tabs.iter().filter_map(problem).collect()
 }
 
 /// Where a list starts that is still open on a line, and the line after it that
@@ -470,6 +527,38 @@ mod tests {
         let (config, problems) = Config::parse(text);
         assert_eq!(problems, [], "{text}");
         config
+    }
+
+    #[test]
+    fn tabs_are_built_in_or_programs() {
+        let tabs = |text: &str| parse(text).tabs;
+        assert_eq!(tabs(""), Slide::ALL);
+        assert_eq!(tabs("tabs = []"), Slide::ALL);
+        let own = Slide::Own("weather");
+        let text = r#"tabs = ["inbox", "weather.10m.sh", "time", "weather", "inbox"]"#;
+        assert_eq!(tabs(text), [Slide::Inbox, own, Slide::Time]);
+        for (text, what) in [
+            ("tabs = [\"../x\"]", "a tab needs a name"),
+            ("tabs = \"time\"", "needs a list, as in [\"a\", \"b\"]"),
+        ] {
+            let (config, problems) = Config::parse(text);
+            assert_eq!((config.tabs, problems.len()), (Slide::ALL.into(), 1), "{text}");
+            assert_eq!(problems[0].what, what);
+        }
+    }
+
+    #[test]
+    fn says_which_tabs_are_missing() {
+        let text = "top = 4\n tabs = [\"tiem\", \"time\", \"weather\"]";
+        let problems = missing_tabs(text, &parse(text).tabs, Path::new("/no/such/folder"));
+        let said: Vec<String> = problems.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            said,
+            [
+                "config.toml, line 2: tiem is unknown, maybe time?",
+                "config.toml, line 2: there is no weather yet"
+            ]
+        );
     }
 
     #[test]

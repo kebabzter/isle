@@ -6,12 +6,14 @@ use crate::{
     render::{
         cells, fit, fit_left,
         scene::{Hit, Op},
+        wrap,
     },
-    state::{Action, PanelItem, Slide, Timer},
+    state::{Action, Page, PanelItem, Slide, Timer},
+    tabs,
 };
 
 /// All slides are this wide, so turning them only changes the height.
-const WIDTH: u16 = 34;
+const WIDTH: u16 = tabs::WIDTH;
 /// Blocks of the volume gauge: one for each step of the keyboard.
 const BLOCKS: u16 = 20;
 /// Where values start, after the labels.
@@ -25,12 +27,14 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
     let mut s = Scene {
         cols: WIDTH,
         pad_y: 9,
-        title: vec![(slide.name().into(), t.bright)],
+        title: vec![(fit(slide.name(), 24), t.bright)],
         ..Scene::default()
     };
     let focus = ui.item(model);
-    let (cols, click) = (cells(slide.name()) as f32 + 1.0, Some(Action::OpenTool));
-    s.hits.push(Hit { col: -0.5, row: -1.2, cols, rows: 1.1, click, ..Hit::default() });
+    if !matches!(slide, Slide::Own(_)) {
+        let (cols, click) = (cells(slide.name()) as f32 + 1.0, Some(Action::OpenTool));
+        s.hits.push(Hit { col: -0.5, row: -1.2, cols, rows: 1.1, click, ..Hit::default() });
+    }
     s.rows = match slide {
         Slide::Music => music(&mut s, model, t),
         Slide::Sound => sound(&mut s, focus, model, t),
@@ -39,6 +43,7 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
         Slide::System => system(&mut s, focus, model, t),
         Slide::Load => load(&mut s, model, t),
         Slide::Inbox => inbox::slide(&mut s, ui, model, t),
+        Slide::Own(name) => own(&mut s, model.pages.get(name), t),
     };
     if let Some(flash) = ui.echo() {
         s.note = Some(flash::echo(flash, model, t));
@@ -84,7 +89,7 @@ fn hints(
         Slide::System if focus.is_some() => vec![("space", "switch"), TAB],
         Slide::System => vec![TAB],
         Slide::Load => vec![("e", "full app"), TAB],
-        Slide::Inbox => vec![TAB],
+        Slide::Inbox | Slide::Own(_) => vec![TAB],
     }
 }
 
@@ -300,6 +305,37 @@ fn heat_color(heat: i32, hot: i32, t: &Theme) -> Rgb {
         80.. => t.yellow,
         _ => t.text,
     }
+}
+
+/// A tab of the user, with what its program printed.
+fn own(s: &mut Scene, page: Option<&Page>, t: &Theme) -> f32 {
+    let width = WIDTH as usize;
+    match page {
+        // Most are so quick that a word would only flicker.
+        None => {}
+        Some(Page::Waiting) => _ = s.shine(0.0, 0.0, "loading", t.dim, t.bright),
+        Some(Page::Lines(lines)) if lines.is_empty() => {
+            s.text(0.0, 0.0, "nothing to show", t.dim);
+        }
+        Some(Page::Lines(lines)) => {
+            for (row, line) in lines.iter().enumerate() {
+                for tabs::Piece { col, text, color, bold } in line.pieces(width, t) {
+                    let draw = if bold { Scene::bold } else { Scene::text };
+                    draw(s, col as f32, row as f32, text, color);
+                }
+            }
+            return lines.len() as f32;
+        }
+        Some(Page::Failed(trouble)) => {
+            s.text(0.0, 0.0, fit(&trouble.what, width), t.red);
+            let why = wrap(&trouble.why, width, 4);
+            for (row, line) in why.iter().enumerate() {
+                s.text(0.0, row as f32 + 1.0, line, t.text);
+            }
+            return why.len() as f32 + 1.0;
+        }
+    }
+    1.0
 }
 
 /// Time until the battery is empty, or full when plugged in.

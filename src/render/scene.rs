@@ -62,7 +62,6 @@ fn lit_blocks(value: f32, blocks: u16, place: Over) -> (f32, f32) {
     (full, (over / OVER).min(1.0) * room)
 }
 
-/// How the box is outlined.
 /// Where the box is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -74,6 +73,7 @@ pub enum Style {
     Notch,
 }
 
+/// How the box is outlined.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Border {

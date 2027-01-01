@@ -12,6 +12,7 @@ mod mpris;
 mod network;
 mod notify;
 mod power;
+mod script;
 mod settings;
 pub mod timer;
 
@@ -31,6 +32,7 @@ use crate::{
     launch::{self, Entry, Mode, Target},
     notes::Note,
     state::{Action, Device, Event, Timer},
+    tabs::Script,
 };
 pub use load::{Meter, chips};
 pub use notify::Reason;
@@ -187,6 +189,11 @@ impl Controls {
     /// Read how busy and how warm the processors are, for as long as this lives.
     pub fn watch_load(&self) -> Meter {
         load::start(self.tx.clone())
+    }
+
+    /// Run the program behind a tab. Its output comes as an event.
+    pub fn run_tab(&self, name: &'static str, script: Script) {
+        script::start(self.tx.clone(), name, script, &self.config.home);
     }
 
     /// Do something that takes a moment, and report it if it fails.

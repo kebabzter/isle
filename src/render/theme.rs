@@ -138,6 +138,23 @@ impl Theme {
         *field = color;
     }
 
+    pub fn get(&self, shade: Shade) -> Rgb {
+        match shade {
+            Shade::Base => self.base,
+            Shade::Bright => self.bright,
+            Shade::Text => self.text,
+            Shade::Dim => self.dim,
+            Shade::Faint => self.faint,
+            Shade::Red => self.red,
+            Shade::Clay => self.clay,
+            Shade::Yellow => self.yellow,
+            Shade::Green => self.green,
+            Shade::Aqua => self.aqua,
+            Shade::Blue => self.blue,
+            Shade::Plum => self.plum,
+        }
+    }
+
     /// The accent that comes closest to a colour from elsewhere. Red is not one
     /// of them, as it means trouble, nor is green, which is almost yellow.
     pub fn nearest(&self, color: Rgb) -> Rgb {

@@ -29,6 +29,15 @@ xkbcommon = { version = "0.8.0", default-features = false }
 zbus = "5.16"
 zune-jpeg = "0.5.19"
 
+# Tabs to start from, which need nothing but `rustc`. Here they get checked.
+[[example]]
+name = "weather"
+path = "contrib/tabs/weather.rs"
+
+[[example]]
+name = "crypto"
+path = "contrib/tabs/crypto.rs"
+
 [profile.dev]
 opt-level = 1
 

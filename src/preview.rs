@@ -20,10 +20,11 @@ use crate::{
     notes::{Note, Urgency},
     render::{Canvas, Fonts, Rgb, scene::Paint},
     state::*,
+    tabs::{self, Trouble},
     views,
 };
 
-pub const SAMPLES: [&str; 126] = [
+pub const SAMPLES: [&str; 133] = [
     "bar",
     "ws",
     "ws-many",
@@ -66,6 +67,13 @@ pub const SAMPLES: [&str; 126] = [
     "load-hot",
     "load-lone",
     "load-start",
+    "own-plain",
+    "own-weather",
+    "own-crypto",
+    "own-long",
+    "own-wait",
+    "own-failed",
+    "own-missing",
     "system-bt",
     "system-bt-only",
     "sum",
@@ -797,6 +805,13 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
             };
             ui.command(Command::Panel(Some(Slide::Load)), &m, now);
         }
+        "own-plain" | "own-weather" | "own-crypto" | "own-long" | "own-wait" | "own-failed"
+        | "own-missing" => {
+            let (tab, page) = own(name);
+            m.pages.insert(tab, page);
+            ui.tabs = vec![Slide::Time, Slide::Music, Slide::Own(tab), Slide::Inbox];
+            ui.command(Command::Panel(Some(Slide::Own(tab))), &m, now);
+        }
         "music" | "sound" | "system" => ui.command(Command::Panel(Slide::parse(name)), &m, now),
         "apps" => {
             ui.launcher = launcher(Mode::Apps, "");
@@ -836,6 +851,27 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
         _ => bail!("unknown view {name:?}, expected one of: all {}", SAMPLES.join(" ")),
     }
     Ok((m, ui))
+}
+
+/// Tabs of the user.
+fn own(name: &str) -> (&'static str, Page) {
+    let printed = |text: &str| Page::Lines(tabs::read(text));
+    let failed = |what, why| Page::Failed(Trouble::new(what, why));
+    match name {
+        "own-plain" => ("system", printed("updates\t12\ndisk\t42%\nup\t3 days\n")),
+        "own-weather" => ("weather", printed(include_str!("../assets/tabs/weather.txt"))),
+        "own-crypto" => ("crypto", printed(include_str!("../assets/tabs/crypto.txt"))),
+        "own-long" => {
+            let line = "a label that is far too long for a line\t\u{1b}[1mvalue\n";
+            ("a-name-that-goes-on-and-on-forever", printed(&line.repeat(20)))
+        }
+        "own-wait" => ("weather", Page::Waiting),
+        "own-failed" => {
+            let why = "curl: (6) Could not resolve host: api.open-meteo.com";
+            ("weather", failed("weather.10m.sh failed", why))
+        }
+        _ => ("weather", failed("there is no weather yet", "in ~/.config/isle/tabs")),
+    }
 }
 
 fn shortcut((command, mods, name): (&str, u32, &str)) -> Shortcut {
