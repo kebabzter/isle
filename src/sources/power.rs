@@ -8,14 +8,10 @@ use anyhow::{Context, Result};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
-    net::{
-        AddressFamily, RecvFlags, SocketFlags, SocketType, bind,
-        netlink::{KOBJECT_UEVENT, SocketAddrNetlink},
-        recv, socket_with,
-    },
+    net::{RecvFlags, netlink::KOBJECT_UEVENT, recv},
 };
 
-use super::{Tx, bus::SYSTEM, watch};
+use super::{Tx, bus::SYSTEM, kernel_news, watch};
 use crate::state::{Battery, Event};
 
 const POWER: &str = "/sys/class/power_supply";
@@ -31,10 +27,7 @@ pub fn start(tx: Tx) {
 
 fn follow(tx: &Tx) -> Result<()> {
     // Kernel device events, the same ones udev listens to.
-    let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
-    let socket =
-        socket_with(AddressFamily::NETLINK, SocketType::DGRAM, flags, Some(KOBJECT_UEVENT))?;
-    bind(&socket, &SocketAddrNetlink::new(0, 1))?;
+    let socket = kernel_news(Some(KOBJECT_UEVENT), 1)?;
 
     let mut battery = None;
     let mut light = None;

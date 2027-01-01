@@ -18,6 +18,7 @@ mod settings;
 pub mod timer;
 
 use std::{
+    os::fd::OwnedFd,
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
@@ -27,6 +28,9 @@ use std::{
 
 use anyhow::{Result, bail};
 use calloop::channel::Sender;
+use rustix::net::{
+    AddressFamily, Protocol, SocketFlags, SocketType, bind, netlink::SocketAddrNetlink, socket_with,
+};
 
 use crate::{
     config::{Config, dnd_path},
@@ -67,6 +71,14 @@ fn watch(name: &'static str, mut run: impl FnMut() -> Result<()> + Send + 'stati
         }
     };
     thread::Builder::new().name(name.into()).spawn(body).expect("cannot start a thread");
+}
+
+/// A socket on which the kernel tells news, as far as these groups have any.
+fn kernel_news(about: Option<Protocol>, groups: u32) -> Result<OwnedFd> {
+    let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
+    let socket = socket_with(AddressFamily::NETLINK, SocketType::DGRAM, flags, about)?;
+    bind(&socket, &SocketAddrNetlink::new(0, groups))?;
+    Ok(socket)
 }
 
 /// Handles for acting on the system. Nothing here blocks the main loop.
