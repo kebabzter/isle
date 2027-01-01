@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    render::{cells, fit},
+    render::{cells, fit, scene::Op},
     state::{Action, Workspace},
 };
 
@@ -27,21 +27,35 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
         2 => monitor(w).is_some(),
         _ => false,
     };
-    let wide =
-        |tight| list.iter().map(|w| cells(&label(w, named(w, tight), tight)) + 1).sum::<usize>();
+    // Those of one monitor stand together.
+    let splits = list.windows(2).filter(|w| w[0].monitor != w[1].monitor).count();
+    let wide = |tight| {
+        let labels = list.iter().map(|w| cells(&label(w, named(w, tight), tight)) + 1);
+        labels.sum::<usize>() + splits
+    };
     let room = (bar::MAX as usize - 2).saturating_sub(status);
     let tight = (0..4).find(|tight| wide(*tight) <= room).unwrap_or(4);
 
     // The padding of the names reaches into the margin of the box.
     let mut col = -1.0;
+    let mut before = None;
     for w in list {
+        if before.is_some_and(|monitor| monitor != &w.monitor) {
+            s.ops.push(Op::Split { col, row: 0.0 });
+            col += 1.0;
+        }
+        before = Some(&w.monitor);
         let here = monitor(w);
         let text = label(w, named(w, tight), tight);
         s.click(col, 0.0, cells(&text) as f32, Action::Workspace(w.name.clone()));
         col = match here {
             Some(m) if m.name == ui.monitor => s.inverse(col, 0.0, text, t.base, t.bright),
             // Visible on another monitor.
-            Some(_) => s.bold(col, 0.0, text, t.bright),
+            Some(_) => {
+                let cells = cells(&text) as u16;
+                s.ops.push(Op::Outline { col, row: 0.0, cells, color: t.dim });
+                s.bold(col, 0.0, text, t.bright)
+            }
             None if w.urgent.is_some() => s.bold(col, 0.0, text, t.clay),
             None => s.text(col, 0.0, text, t.dim),
         } + 1.0;

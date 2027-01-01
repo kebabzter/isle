@@ -384,6 +384,10 @@ struct Active {
 struct RawMonitor {
     name: String,
     focused: bool,
+    #[serde(default)]
+    x: i32,
+    #[serde(default)]
+    y: i32,
     active_workspace: Active,
     /// The scratchpad on top of it. Its name is empty if there is none.
     #[serde(default)]
@@ -433,7 +437,9 @@ fn parse(
     seen: &mut Seen,
 ) -> Result<Hypr> {
     let raw: Vec<RawWorkspace> = serde_json::from_str(workspaces).context("workspaces")?;
-    let monitors: Vec<RawMonitor> = serde_json::from_str(monitors).context("monitors")?;
+    let mut monitors: Vec<RawMonitor> = serde_json::from_str(monitors).context("monitors")?;
+    // As they stand on the desk.
+    monitors.sort_by_key(|m| (m.x, m.y));
     let clients: Vec<Client> = serde_json::from_str(clients).context("clients")?;
     let covered =
         |name: &str| clients.iter().any(|c| c.workspace.name == name && c.fullscreen >= 2);
@@ -458,7 +464,7 @@ fn parse(
     let urgent =
         |name: &str| callers.iter().rfind(|c| c.workspace.name == name).map(|c| short(&c.class));
 
-    let monitors = monitors
+    let monitors: Vec<Monitor> = monitors
         .into_iter()
         .map(|m| Monitor {
             fullscreen: covered(&m.active_workspace.name),
@@ -477,8 +483,11 @@ fn parse(
             monitor: w.monitor.unwrap_or_default(),
         })
         .collect();
-    // By number, then those with a name.
-    workspaces.sort_by_cached_key(|w| (w.name.parse::<u32>().unwrap_or(u32::MAX), w.name.clone()));
+    // By monitor, then by number, then those with a name.
+    workspaces.sort_by_cached_key(|w| {
+        let monitor = monitors.iter().position(|m| m.name == w.monitor);
+        (monitor, w.name.parse::<u32>().unwrap_or(u32::MAX), w.name.clone())
+    });
 
     let used = keyboards
         .iter()
@@ -506,7 +515,7 @@ mod tests {
     const MONITORS: &str = r#"[
         {"id":1,"name":"eDP-1","focused":true,"activeWorkspace":{"id":3,"name":"3"},
          "specialWorkspace":{"address":"","type":"","name":""}},
-        {"id":0,"name":"HDMI-A-1","focused":false,"activeWorkspace":{"id":1,"name":"1"}}]"#;
+        {"id":0,"name":"HDMI-A-1","x":-2560,"focused":false,"activeWorkspace":{"id":1,"name":"1"}}]"#;
     const CLIENTS: &str = r#"[
         {"workspace":{"id":3,"name":"3"},"class":"org.pwmt.zathura","fullscreen":2},
         {"workspace":{"id":3,"name":"3"},"class":"kitty","fullscreen":0},
@@ -523,6 +532,10 @@ mod tests {
         let h = parse(WORKSPACES, MONITORS, CLIENTS, DEVICES, &mut Seen::default()).unwrap();
         let names: Vec<_> = h.workspaces.iter().map(|w| w.name.as_str()).collect();
         assert_eq!(names, ["1", "3", "4", "10", "mail"]);
+        let right = MONITORS.replace("-2560", "1920");
+        let h2 = parse(WORKSPACES, &right, CLIENTS, DEVICES, &mut Seen::default()).unwrap();
+        let names: Vec<_> = h2.workspaces.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(names, ["3", "4", "10", "mail", "1"], "by monitor, as they stand");
         assert_eq!((target("10"), target("mail")), ("10".into(), "name:mail".into()));
         assert_eq!(h.workspaces[1].apps, ["zathura", "kitty"]);
         assert!(h.workspaces[0].apps.is_empty());
