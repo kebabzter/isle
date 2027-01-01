@@ -74,11 +74,14 @@ fn with_track(ui: &Ui, model: &Model, t: &Theme, track: usize) -> Scene {
             // the width of the bar.
             let mut other = Scene::default();
             let end = status(&mut other, &mut Vec::new(), col, model, t);
-            // With hardly any glyphs there is only room for the number.
             let blocks = ((end - 5.0 - col + 0.2) / BLOCK).floor();
+            let blocks = if blocks >= 3.0 { blocks as u16 } else { 0 };
+            gauge = Some((col, blocks));
             let label = percent(a);
-            gauge = Some((col, if blocks >= 3.0 { blocks as u16 } else { 0 }));
-            s.bold(end - cells(&label) as f32, 0.0, label, t.bright);
+            // With hardly any glyphs there is only room for the number, which
+            // then goes next to the speaker.
+            let at = if blocks > 0 { end - cells(&label) as f32 } else { col - 1.0 };
+            s.bold(at, 0.0, label, t.bright);
             parts.last_mut().unwrap().1 = end;
             col = end + 1.0;
         }
@@ -176,4 +179,32 @@ fn status(
     let end = s.text(col, 0.0, date, t.dim);
     parts.push((col, end, Slide::Time));
     end
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preview::sample;
+
+    #[test]
+    fn changing_the_volume_moves_nothing() {
+        let (_, still) = sample("bar").unwrap();
+        for name in ["bar-vol", "bar-quiet-vol", "bar-bare-vol"] {
+            let (model, ui) = sample(name).unwrap();
+            let audio = model.audio.as_ref().unwrap();
+            let (icon, number) = (volume_icon(audio.volume, audio.muted), percent(audio));
+            let at = |s: &Scene, wanted: &str| {
+                s.ops.iter().find_map(|op| match op {
+                    Op::Text { col, text, .. } if text == wanted => Some(*col),
+                    _ => None,
+                })
+            };
+            let [before, after] =
+                [&still, &ui].map(|ui| with_track(ui, &model, &Theme::default(), 40));
+            assert_eq!((before.cols, at(&before, icon)), (after.cols, at(&after, icon)), "{name}");
+            assert_eq!(at(&before, &number), None, "{name}");
+            let gap = at(&after, &number).unwrap() - at(&after, icon).unwrap();
+            assert_eq!(gap == 3.0, name == "bar-bare-vol", "{name}: {gap}");
+        }
+    }
 }

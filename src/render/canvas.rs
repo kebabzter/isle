@@ -18,6 +18,12 @@ impl Rect {
         self.w <= 0 || self.h <= 0
     }
 
+    pub fn contains(&self, (x, y): (f64, f64)) -> bool {
+        let within =
+            |at: f64, from: i32, size: i32| (0.0..size as f64).contains(&(at - from as f64));
+        within(x, self.x, self.w) && within(y, self.y, self.h)
+    }
+
     pub fn intersect(&self, o: &Rect) -> Rect {
         let x = self.x.max(o.x);
         let y = self.y.max(o.y);

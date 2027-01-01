@@ -32,6 +32,9 @@ pub enum Action {
     VolumeSlider,
     /// By this many percent.
     VolumeStep(i32),
+    /// The same for the light of the screen.
+    LightSlider,
+    LightStep(i32),
     ToggleMute,
     Mute(bool),
     CycleSink(i32),
@@ -209,6 +212,48 @@ impl Audio {
 
     pub fn sink_label(&self) -> &str {
         self.sinks.iter().find(|s| s.name == self.sink).map_or(&self.sink, |s| &s.label)
+    }
+}
+
+/// How much light the screen of a laptop gives, in the steps that it has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Light {
+    pub level: u32,
+    pub max: u32,
+}
+
+impl Light {
+    /// The usual exponent between light and how bright it looks.
+    const CURVE: f64 = 4.0;
+
+    /// How bright it looks, from 0 to 1. Eyes tell dark levels apart better than
+    /// bright ones, so half as bright is far less than half the light.
+    pub fn seen(self) -> f32 {
+        self.look() as f32
+    }
+
+    fn look(self) -> f64 {
+        (self.level as f64 / self.max.max(1) as f64).min(1.0).powf(1.0 / Self::CURVE)
+    }
+
+    /// The level that looks this bright.
+    pub fn at(self, seen: f64) -> Light {
+        let wanted = seen.clamp(0.0, 1.0).powf(Self::CURVE) * self.max as f64;
+        self.to(wanted.round() as u32)
+    }
+
+    /// The level that looks this many percent brighter or darker.
+    pub fn stepped(self, by: i32) -> Light {
+        let wanted = self.at(self.look() + by as f64 / 100.0).level;
+        // Near the dark end a small step is less than one level.
+        let one = self.level.saturating_add_signed(by.signum());
+        self.to(if by > 0 { wanted.max(one) } else { wanted.min(one) })
+    }
+
+    fn to(self, level: u32) -> Light {
+        // Never all the way to black.
+        let darkest = (self.max as f64 * 0.02).ceil() as u32;
+        Light { level: level.clamp(darkest.min(self.level), self.max), ..self }
     }
 }
 
@@ -581,7 +626,7 @@ impl Flash {
     fn on_slide(&self, slide: Slide) -> bool {
         match self {
             Flash::Volume | Flash::Mic(_) | Flash::Output => slide == Slide::Sound,
-            Flash::Layout | Flash::Dnd(_) => slide == Slide::System,
+            Flash::Layout | Flash::Dnd(_) | Flash::Brightness(_) => slide == Slide::System,
             Flash::Net | Flash::Power { .. } => slide == Slide::System,
             Flash::Track => slide == Slide::Music,
             Flash::Timer => slide == Slide::Timer,
@@ -610,7 +655,7 @@ pub enum Event {
     Hypr(Hypr),
     Audio(Option<Audio>),
     Battery(Option<Battery>),
-    Brightness(f32),
+    Brightness(Light),
     Net(Option<Net>),
     Dnd(Option<bool>),
     Devices(Vec<Device>),
@@ -677,25 +722,42 @@ pub enum Command {
     Quit,
 }
 
-/// A volume set here. The sound server confirms it a little later, and may
+/// A volume or a light set here. The system confirms it a little later, and may
 /// report older values until then.
 #[derive(Debug)]
-struct Wanted {
-    volume: f32,
-    sink: String,
+struct Wanted<T> {
+    value: T,
     set: Instant,
-    heard: Option<f32>,
+    heard: Option<T>,
 }
 
-/// Trust the server again this long after the last change made here.
+/// Trust the system again this long after the last change made here.
 const QUIET: Duration = Duration::from_millis(350);
 /// Or after this long, if it never got there.
 const GIVE_UP: Duration = Duration::from_millis(2000);
 
-impl Wanted {
+impl<T: Copy + Into<f32>> Wanted<T> {
+    /// In place of one that was set before.
+    fn new(value: T, before: Option<Wanted<T>>, now: Instant) -> Self {
+        Wanted { value, set: now, heard: before.and_then(|w| w.heard) }
+    }
+
     fn until(&self) -> Instant {
-        let there = self.heard.is_some_and(|v| (v - self.volume).abs() < 0.006);
+        let (wanted, heard) = (self.value.into(), self.heard.map(Into::<f32>::into));
+        let there = heard.is_some_and(|v| (v - wanted).abs() < 0.006);
         self.set + if there { QUIET } else { GIVE_UP }
+    }
+
+    /// Hear a value from the system. Returns the one to show.
+    fn hear(&mut self, value: T) -> T {
+        self.heard = Some(value);
+        self.value
+    }
+}
+
+impl From<Light> for f32 {
+    fn from(light: Light) -> f32 {
+        light.seen()
     }
 }
 
@@ -709,7 +771,7 @@ pub struct Model {
     pub shortcuts: Vec<Shortcut>,
     pub audio: Option<Audio>,
     pub battery: Option<Battery>,
-    pub brightness: Option<f32>,
+    pub brightness: Option<Light>,
     pub net: Option<Net>,
     pub dnd: Option<bool>,
     pub devices: Vec<Device>,
@@ -730,7 +792,9 @@ pub struct Model {
     /// Where the progress line is being dragged to.
     pub seeking: Option<Duration>,
     pub wall: Wall,
-    wanted: Option<Wanted>,
+    /// A volume for the output of this name.
+    wanted: Option<(String, Wanted<f32>)>,
+    wanted_light: Option<Wanted<Light>>,
     warned: u8,
 }
 
@@ -763,6 +827,7 @@ impl Model {
             seeking: None,
             wall: Wall::default(),
             wanted: None,
+            wanted_light: None,
             warned: 100,
         }
     }
@@ -817,34 +882,44 @@ impl Model {
     pub fn set_volume(&mut self, to: f32, now: Instant) {
         if let Some(audio) = &mut self.audio {
             audio.volume = to;
-            let heard = self.wanted.take().and_then(|w| w.heard);
-            self.wanted = Some(Wanted { volume: to, sink: audio.sink.clone(), set: now, heard });
+            let before = self.wanted.take().map(|(_, w)| w);
+            self.wanted = Some((audio.sink.clone(), Wanted::new(to, before, now)));
         }
+    }
+
+    /// The same for the light of the screen.
+    pub fn set_light(&mut self, to: Light, now: Instant) {
+        self.brightness = Some(to);
+        self.wanted_light = Some(Wanted::new(to, self.wanted_light.take(), now));
     }
 
     /// Go back to what the server says once it had time to catch up.
     pub fn settle_volume(&mut self, now: Instant) {
         self.wall.settle(now);
-        if self.wanted.as_ref().is_some_and(|w| now >= w.until()) {
-            let heard = self.wanted.take().and_then(|w| w.heard);
-            if let (Some(audio), Some(heard)) = (&mut self.audio, heard) {
-                audio.volume = heard;
-            }
+        if let Some((_, wanted)) = self.wanted.take_if(|(_, w)| now >= w.until())
+            && let (Some(audio), Some(heard)) = (&mut self.audio, wanted.heard)
+        {
+            audio.volume = heard;
+        }
+    }
+
+    pub fn settle_light(&mut self, now: Instant) {
+        let over = self.wanted_light.take_if(|w| now >= w.until());
+        if let Some(heard) = over.and_then(|w| w.heard) {
+            self.brightness = Some(heard);
         }
     }
 
     pub fn next_deadline(&self) -> Option<Instant> {
-        let wanted = self.wanted.as_ref().map(Wanted::until);
-        wanted.into_iter().chain(self.wall.next_deadline()).min()
+        let volume = self.wanted.as_ref().map(|(_, w)| w.until());
+        let light = self.wanted_light.as_ref().map(Wanted::until);
+        [volume, light, self.wall.next_deadline()].into_iter().flatten().min()
     }
 
     /// Keep a volume set here in place of older ones the server still sends.
     fn reconcile(&mut self, mut new: Audio) -> Audio {
         match &mut self.wanted {
-            Some(w) if w.sink == new.sink => {
-                w.heard = Some(new.volume);
-                new.volume = w.volume;
-            }
+            Some((sink, w)) if *sink == new.sink => new.volume = w.hear(new.volume),
             _ => self.wanted = None,
         }
         new
@@ -968,8 +1043,9 @@ impl Model {
                 None
             }
             Event::Brightness(new) => {
+                let new = self.wanted_light.as_mut().map_or(new, |w| w.hear(new));
                 let old = self.brightness.replace(new)?;
-                ((old - new).abs() > 0.001).then_some(Flash::Brightness(new))
+                (old != new).then_some(Flash::Brightness(new.seen()))
             }
             Event::Net(new) => {
                 let old = std::mem::replace(&mut self.net, new);
@@ -1112,9 +1188,13 @@ impl Slide {
             Slide::Time => vec![vec![PanelItem::Calendar]],
             Slide::Timer => vec![vec![PanelItem::Timer]],
             Slide::System => {
+                let light = model.brightness.map(|_| PanelItem::Light);
                 let layout = (model.hypr.layouts.len() > 1).then_some(PanelItem::Layout);
                 let dnd = model.dnd.map(|_| PanelItem::Dnd);
-                let mut rows = vec![[layout, dnd].into_iter().flatten().collect()];
+                let mut rows: Vec<Vec<PanelItem>> = vec![
+                    light.into_iter().collect(),
+                    [layout, dnd].into_iter().flatten().collect(),
+                ];
                 rows.extend((0..model.devices.len()).map(|at| vec![PanelItem::Device(at)]));
                 rows
             }
@@ -1143,6 +1223,7 @@ pub enum PanelItem {
     Timer,
     /// Something planned, by its place on that day.
     Plan(usize),
+    Light,
     Layout,
     Dnd,
     /// A Bluetooth device, by its place in the list.
@@ -1383,6 +1464,12 @@ impl Ui {
         if self.page == View::Bar && self.hide_at.is_none() {
             self.hide_at = Some(now + GRACE);
         }
+    }
+
+    /// Someone clicked on the time that the line of this monitor shows.
+    pub fn open_time(&mut self, monitor: &str) {
+        self.monitor = monitor.to_owned();
+        self.show_slide(Slide::Time);
     }
 
     pub fn island_enter(&mut self) {
@@ -1670,6 +1757,15 @@ impl Ui {
         }
     }
 
+    /// The slide with the same gauges as what is on show.
+    pub fn gauges(&self) -> Slide {
+        match (self.view(), self.flash()) {
+            (View::Panel, _) => self.slide,
+            (View::Flash, Some(Flash::Brightness(_))) => Slide::System,
+            _ => Slide::Sound,
+        }
+    }
+
     /// Whether the bar shows the volume in full.
     pub fn adjusting(&self) -> bool {
         self.adjusting.is_some()
@@ -1931,8 +2027,10 @@ impl Ui {
     /// The focused item of the slide.
     pub fn item(&self, model: &Model) -> Option<PanelItem> {
         let items = self.items(model);
-        let there = |item: &PanelItem| items.iter().flatten().any(|i| i == item);
-        self.item.filter(there).or(items.first().map(|row| row[0]))
+        let mut all = items.iter().flatten().copied();
+        // The light has keys that work right away, and what is below it does not.
+        let first = all.clone().find(|i| *i != PanelItem::Light).or(all.clone().next());
+        self.item.filter(|item| all.any(|i| i == *item)).or(first)
     }
 
     pub fn focus(&mut self, item: PanelItem) {
@@ -2100,13 +2198,14 @@ impl Ui {
         self.echo.take_if(|(_, until)| over(until));
         self.adjusting.take_if(over);
         if !self.pinned {
-            if let Some((Flash::Note { id, .. }, _)) = self.flash.take_if(|(_, until)| over(until))
-            {
-                self.shown.push(id);
+            let flash = self.flash.take_if(|(_, until)| over(until));
+            if flash.is_some() | self.workspaces.take_if(over).is_some() {
                 // It may go away below a pointer at the edge.
                 self.closed = Some(now);
             }
-            self.workspaces.take_if(over);
+            if let Some((Flash::Note { id, .. }, _)) = flash {
+                self.shown.push(id);
+            }
         }
         let over = self.covered.extract_if(.., |(_, until)| now >= *until);
         self.shown.extend(over.map(|(id, _)| id));
@@ -2699,6 +2798,36 @@ mod tests {
     }
 
     #[test]
+    fn what_goes_by_itself_does_not_bring_the_bar() {
+        let (mut ui, t) = ui();
+        let m = model(false);
+        ui.show_flash(Flash::Volume, &m, t);
+        ui.tick(&m, t + MS(1500));
+        // The pointer was on the line all the time.
+        ui.edge_enter("a", false, t + MS(1510));
+        ui.tick(&m, t + MS(2000));
+        assert_eq!(ui.view(), View::Hidden);
+        ui.workspace_changed(&m, true, t + MS(5000));
+        ui.tick(&m, t + MS(6300));
+        ui.edge_enter("a", false, t + MS(6310));
+        ui.tick(&m, t + MS(7000));
+        assert_eq!(ui.view(), View::Hidden);
+    }
+
+    #[test]
+    fn a_click_on_the_clock_opens_the_time() {
+        let (mut ui, t) = ui();
+        let m = model(false);
+        ui.edge_enter("b", false, t);
+        ui.open_time("b");
+        let time = (View::Panel, Slide::Time, "b");
+        assert_eq!((ui.view(), ui.slide(), ui.monitor.as_str()), time);
+        // The bar that was on its way does not get in between.
+        ui.tick(&m, t + MS(200));
+        assert_eq!((ui.view(), ui.slide(), ui.monitor.as_str()), time);
+    }
+
+    #[test]
     fn warnings_wait_until_they_can_be_seen() {
         let (mut ui, t) = ui();
         let mut m = model(true);
@@ -3123,6 +3252,68 @@ mod tests {
     }
 
     #[test]
+    fn late_echoes_do_not_move_the_light_back() {
+        let t = Instant::now();
+        let mut m = model(false);
+        let light = |level| Light { level, max: 100 };
+        m.apply(Event::Brightness(light(80)));
+        for (i, to) in [70, 60, 50].into_iter().enumerate() {
+            m.set_light(light(to), t + MS(i as u64 * 20));
+        }
+        // The first of them was not replaced in time.
+        assert_eq!(m.apply(Event::Brightness(light(70))), None);
+        assert_eq!(m.brightness, Some(light(50)));
+        assert_eq!(m.apply(Event::Brightness(light(50))), None);
+        m.settle_light(t + MS(3000));
+        assert_eq!((m.brightness, m.next_deadline()), (Some(light(50)), None));
+        let brighter = Flash::Brightness(light(90).seen());
+        assert_eq!(m.apply(Event::Brightness(light(90))), Some(brighter), "by someone else");
+        // What the system never did is not shown for long.
+        m.set_light(light(20), t + MS(4000));
+        m.apply(Event::Brightness(light(90)));
+        assert_eq!(m.brightness, Some(light(20)));
+        m.settle_light(t + MS(4000) + GIVE_UP);
+        assert_eq!(m.brightness, Some(light(90)));
+    }
+
+    #[test]
+    fn light_changes_in_even_steps() {
+        let stepped = |level, max, by| Light { level, max }.stepped(by).level;
+        // The same as `brightnessctl -e4 -n2 set 5%+`.
+        assert_eq!((stepped(30, 100, 5), stepped(30, 100, -5)), (39, 23));
+        assert_eq!((stepped(100, 100, 5), stepped(95, 100, 5)), (100, 100));
+        // It never goes out, and never gets stuck on the way back.
+        assert_eq!((stepped(2, 100, -5), stepped(3, 100, -50)), (2, 2));
+        assert_eq!((stepped(2, 100, 1), stepped(0, 100, 5)), (3, 1));
+        assert_eq!((stepped(0, 100, -5), stepped(1, 255, -5)), (0, 1));
+        let screen = Light { level: 625, max: 10_000 };
+        assert_eq!((screen.seen(), screen.at(0.5)), (0.5, screen));
+        // Nor does dragging turn it off.
+        assert_eq!((screen.at(0.0).level, screen.at(1.0).level), (200, 10_000));
+    }
+
+    #[test]
+    fn the_light_comes_first_but_has_no_focus_yet() {
+        let (mut ui, t) = ui();
+        let mut m = model(false);
+        m.hypr.layouts.clear();
+        ui.command(Command::Panel(Some(Slide::System)), &m, t);
+        assert_eq!(ui.item(&m), None);
+        m.brightness = Some(Light { level: 50, max: 100 });
+        assert_eq!(ui.item(&m), Some(PanelItem::Light), "there is nothing else");
+        m.dnd = Some(false);
+        assert_eq!(ui.item(&m), Some(PanelItem::Dnd));
+        ui.step_item(0, -1, &m);
+        assert_eq!(ui.item(&m), Some(PanelItem::Light));
+        // The gauge itself is the answer there, and nowhere else.
+        ui.show_flash(Flash::Brightness(0.5), &m, t);
+        assert!(ui.echo().is_none());
+        ui.show_slide(Slide::Time);
+        ui.show_flash(Flash::Brightness(0.5), &m, t);
+        assert!(ui.echo().is_some());
+    }
+
+    #[test]
     fn going_to_another_workspace_shows_where_one_is() {
         let (mut ui, t) = ui();
         let m = model(false);
@@ -3164,8 +3355,11 @@ mod tests {
         assert_eq!(m.apply(Event::Audio(Some(other))), Some(Flash::Output));
         assert_eq!(m.apply(Event::Dnd(Some(true))), None);
         assert_eq!(m.apply(Event::Dnd(Some(false))), Some(Flash::Dnd(false)));
-        assert_eq!(m.apply(Event::Brightness(0.5)), None);
-        assert_eq!(m.apply(Event::Brightness(0.6)), Some(Flash::Brightness(0.6)));
+        let light = |level| Light { level, max: 100 };
+        assert_eq!(m.apply(Event::Brightness(light(50))), None);
+        let brighter = Flash::Brightness(light(60).seen());
+        assert_eq!(m.apply(Event::Brightness(light(60))), Some(brighter));
+        assert_eq!(m.apply(Event::Brightness(light(60))), None);
     }
 
     #[test]

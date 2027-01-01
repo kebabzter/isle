@@ -90,7 +90,7 @@
 # The keys for volume and brightness.
 #media = true
 
-# What the key `e` starts on each slide, or goes to if it is open already. A line
+# What the key `e` starts on each tab, or goes to if it is open already. A line
 # that begins with `terminal` runs in the one from above. Empty for nothing.
 [open]
 # Empty for the player on show.

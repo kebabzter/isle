@@ -99,8 +99,27 @@ enum BusCall {
     SetDnd(bool),
     ReadNetwork,
     ReadPlayer,
-    /// By this many percent.
-    Light(i32),
+    /// To this level.
+    Light(u32),
+}
+
+/// The calls as they come. Levels of light replace each other, so of several in
+/// a row only the last counts.
+fn newest(calls: mpsc::Receiver<BusCall>) -> impl Iterator<Item = BusCall> {
+    let mut next = None;
+    std::iter::from_fn(move || {
+        let mut call = next.take().or_else(|| calls.recv().ok())?;
+        while let BusCall::Light(_) = call {
+            match calls.try_recv().ok() {
+                Some(later @ BusCall::Light(_)) => call = later,
+                later => {
+                    next = later;
+                    break;
+                }
+            }
+        }
+        Some(call)
+    })
 }
 
 impl Controls {
@@ -124,17 +143,21 @@ impl Controls {
         let (bus, calls) = mpsc::channel();
         let (all, net) = (players.clone(), tx.clone());
         thread::Builder::new().name("bus calls".into()).spawn(move || {
-            for call in calls {
+            for call in newest(calls) {
                 let result = match call {
                     BusCall::Player(method) => mpris::call(&names(&all), method),
                     BusCall::Seek(id, to) => mpris::seek(&names(&all), &id, to),
                     BusCall::SetDnd(on) => dnd::set(on),
                     BusCall::ReadPlayer => mpris::report(&net, &names(&all)),
                     BusCall::ReadNetwork => network::report(&net),
-                    BusCall::Light(by) => {
-                        let event = power::step_light(by)
-                            .map_or_else(|e| Event::Failed(format!("{e:#}")), Event::Brightness);
-                        net.send(event).map_err(Into::into)
+                    BusCall::Light(level) => {
+                        if let Err(e) = power::set_light(level) {
+                            let _ = net.send(Event::Failed(format!("{e:#}")));
+                        }
+                        // What came of it.
+                        power::light().map_or(Ok(()), |light| {
+                            net.send(Event::Brightness(light)).map_err(Into::into)
+                        })
                     }
                 };
                 if let Err(e) = result {
@@ -223,9 +246,9 @@ impl Controls {
         self.clipboard.copy(text)
     }
 
-    /// Make the screen brighter or darker.
-    pub fn step_light(&self, by: i32) {
-        let _ = self.bus.send(BusCall::Light(by));
+    /// Set the light of the screen to this level.
+    pub fn set_light(&self, level: u32) {
+        let _ = self.bus.send(BusCall::Light(level));
     }
 
     /// Connect to a Bluetooth device, or let go of it.
@@ -323,5 +346,25 @@ impl Controls {
             // The rest is up to the shell.
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_last_of_several_lights_counts() {
+        use BusCall::*;
+        let (tx, calls) = mpsc::channel();
+        for call in [Light(5), Light(4), SetDnd(true), Light(3), Light(2), Light(1)] {
+            tx.send(call).unwrap();
+        }
+        drop(tx);
+        let mut left = newest(calls);
+        assert!(matches!(left.next(), Some(Light(4))));
+        assert!(matches!(left.next(), Some(SetDnd(true))));
+        assert!(matches!(left.next(), Some(Light(1))));
+        assert!(left.next().is_none());
     }
 }

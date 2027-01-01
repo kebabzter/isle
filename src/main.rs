@@ -35,13 +35,13 @@ usage: isle [COMMAND]
 
 Without a command, isle runs the island. Commands talk to the running one:
   apps     open or close the launcher for apps, windows, commands and sums
-  pdf      open or close the PDF launcher
+  pdfs     open or close the list of PDFs
   projects open or close the list of projects, which open in tmux
   clipboard
            open or close the list of what was copied lately
   panel    open or close the panel where it was last
   music, sound, time, system, load, inbox
-           open the panel at this slide, or close it. So does the name of a tab
+           open the panel at this tab, or close it. So does the name of a tab
            of your own
   keys     show the keys of isle, or go back
   peek     show the bar for a moment

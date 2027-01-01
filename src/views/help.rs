@@ -44,14 +44,15 @@ const COMMANDS: [&[(&str, &str)]; 3] = [
 /// Keys in the panel and the launcher, where the shell handles them.
 const PANEL: [&[(&str, &str, &str)]; 3] = [
     &[
-        ("", "tab", "next slide"),
-        ("", "1-7", "go to slide"),
+        ("", "tab", "next tab"),
+        ("", "1-7", "go to tab"),
         ("", "hjkl", "move, adjust"),
         ("", "shift", "small steps"),
         ("", "space", "switch, open"),
     ],
     &[
         ("", "- =", "volume"),
+        ("", "[ ]", "brightness"),
         ("", "m", "mute"),
         ("", "i", "microphone"),
         ("", "o", "output"),

@@ -44,14 +44,15 @@ impl Mode {
     pub fn name(self) -> &'static str {
         match self {
             Mode::Apps => "apps",
-            Mode::Pdf => "pdf",
+            Mode::Pdf => "pdfs",
             Mode::Projects => "projects",
             Mode::Clipboard => "clipboard",
         }
     }
 
+    /// The mode for a command. That of the PDFs has one of them, as its setting.
     pub fn parse(name: &str) -> Option<Mode> {
-        Self::ALL.into_iter().find(|m| m.name() == name)
+        Self::ALL.into_iter().find(|m| m.name() == name || (*m == Mode::Pdf && name == "pdf"))
     }
 
     /// Some tabs further, around the end.

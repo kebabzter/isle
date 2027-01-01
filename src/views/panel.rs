@@ -4,8 +4,8 @@ use super::*;
 use crate::{
     gesture::Target,
     render::{
-        cells, fit, fit_left,
-        scene::{Hit, Op},
+        apart, cells, fit,
+        scene::{BLOCK, Hit, Op},
         wrap,
     },
     state::{Action, Page, PanelItem, Slide, Timer},
@@ -86,8 +86,14 @@ fn hints(
         },
         // Its keys are on it.
         Slide::Timer => vec![TAB],
-        Slide::System if focus.is_some() => vec![("space", "switch"), TAB],
-        Slide::System => vec![TAB],
+        Slide::System => {
+            let light = match focus {
+                Some(PanelItem::Light) => Some(("h l", "light")),
+                _ => model.brightness.map(|_| ("[ ]", "light")),
+            };
+            let switch = focus.filter(|f| *f != PanelItem::Light).map(|_| ("space", "switch"));
+            [switch, light, Some(TAB)].into_iter().flatten().collect()
+        }
         Slide::Load => vec![("e", "full app"), TAB],
         Slide::Inbox | Slide::Own(_) => vec![TAB],
     }
@@ -163,57 +169,79 @@ fn sound(s: &mut Scene, focus: Option<PanelItem>, model: &Model, t: &Theme) -> f
 
     let row = 1.5;
     let more = a.sinks.len() > 1;
-    s.item(edge, OUT as f32 + 1.5, row, PanelItem::Output, more.then_some(Action::CycleSink(1)));
+    // Without a microphone, there is nothing else in this row.
+    let (out, to) = match a.mic_muted {
+        Some(_) => (OUT, OUT as f32 + 1.5),
+        None => (WIDTH, end),
+    };
+    s.item(edge, to, row, PanelItem::Output, more.then_some(Action::CycleSink(1)));
     label(s, 0.0, row, "out", focus == Some(PanelItem::Output), t);
-    let room = OUT as usize - VALUE as usize;
-    // The end of the name says more: `Raptor Lake-P/U/H cAVS Speaker`.
-    let name = fit_left(&a.sink_label().replace('_', " "), room);
-    if let Some(at) = a.sinks.iter().position(|s| s.name == a.sink).filter(|_| more) {
-        let count = format!("{}/{}", at + 1, a.sinks.len());
-        if cells(&name) + cells(&count) + 2 <= room {
-            right(s, OUT, row, &count, t.dim);
+    let room = (out - VALUE as u16) as usize;
+    let name = match a.sinks.iter().position(|s| s.name == a.sink).filter(|_| more) {
+        Some(at) => {
+            let count = format!("{}/{}", at + 1, a.sinks.len());
+            right(s, out, row, &count, t.dim);
+            let names: Vec<&str> = a.sinks.iter().map(|s| &*s.label).collect();
+            apart(&names, room - cells(&count) - 2).swap_remove(at)
         }
-    }
+        None => fit(a.sink_label(), room),
+    };
     s.text(VALUE, row, name, t.text);
 
     if let Some(muted) = a.mic_muted {
-        s.item(OUT as f32 + 1.5, end, row, PanelItem::Mic, Some(Action::ToggleMic));
+        s.item(to, end, row, PanelItem::Mic, Some(Action::ToggleMic));
         label(s, MIC, row, "mic", focus == Some(PanelItem::Mic), t);
         switch(s, WIDTH, row, !muted, t.aqua, t);
     }
     row + 1.0
 }
 
-/// Two switches above, two readings below. The line between them measures
-/// the readings.
+/// The light of the screen and two switches above, two readings below. The line
+/// between them measures the readings.
 fn system(s: &mut Scene, focus: Option<PanelItem>, model: &Model, t: &Theme) -> f32 {
     /// Columns of the left and the right tile.
     const LEFT: (u16, u16) = (0, 17);
     const RIGHT: (u16, u16) = (20, 34);
     let (edge, middle, end) = (-1.0, 18.5, WIDTH as f32 + 1.0);
 
+    // The last row with something to change, and the next one.
+    let (mut settings, mut row) = (None, 0.0);
+    if let Some(light) = model.brightness {
+        s.scroll(edge, -0.5, end - edge, 1.75, Target::Light);
+        s.item(edge, end, row, PanelItem::Light, None);
+        label(s, 0.0, row, "light", focus == Some(PanelItem::Light), t);
+        // The label takes the place of the first block of the volume.
+        let gauge = (light.seen(), t.yellow);
+        s.slider((VALUE + BLOCK, row), BLOCKS - 1, gauge, Some(Action::LightSlider));
+        let percent = format!("{}%", (light.seen() * 100.0).round());
+        right_bold(s, WIDTH, row, &percent, t.bright);
+        (settings, row) = (Some(row), row + 1.5);
+    }
+
     // One layout leaves nothing to choose, so DND takes its place.
     let layouts = Some(&model.hypr.layouts).filter(|l| l.len() > 1);
     if let Some(layouts) = layouts {
-        s.item(edge, middle, 0.0, PanelItem::Layout, Some(Action::CycleLayout));
-        chips(s, LEFT, layouts, model.hypr.layout, focus == Some(PanelItem::Layout), t);
+        s.item(edge, middle, row, PanelItem::Layout, Some(Action::CycleLayout));
+        chips(s, row, LEFT, layouts, model.hypr.layout, focus == Some(PanelItem::Layout), t);
     }
     if let Some(dnd) = model.dnd {
         let (tile, from, to) =
             if layouts.is_some() { (RIGHT, middle, end) } else { (LEFT, edge, middle) };
-        s.item(from, to, 0.0, PanelItem::Dnd, Some(Action::ToggleDnd));
-        label(s, tile.0 as f32, 0.0, "dnd", focus == Some(PanelItem::Dnd), t);
-        switch(s, tile.1, 0.0, dnd, t.clay, t);
+        s.item(from, to, row, PanelItem::Dnd, Some(Action::ToggleDnd));
+        label(s, tile.0 as f32, row, "dnd", focus == Some(PanelItem::Dnd), t);
+        switch(s, tile.1, row, dnd, t.clay, t);
     }
-    let settings = layouts.is_some() || model.dnd.is_some();
+    if layouts.is_some() || model.dnd.is_some() {
+        settings = Some(row);
+    }
     if model.net.is_none() && model.battery.is_none() {
-        let top = if settings { 1.4 } else { 0.0 };
-        return devices(s, top, focus, model, t).max(1.0);
+        let top = settings.map_or(0.0, |row| row + 1.4);
+        return devices(s, top, focus, model, t).max(settings.unwrap_or(0.0) + 1.0);
     }
 
     // A lone reading gets the full width.
     let whole = (LEFT.0, RIGHT.1);
-    let row = if settings { 1.9 } else { 0.4 };
+    let row = settings.map_or(0.4, |row| row + 1.9);
     let meter = |s: &mut Scene, (from, to): (u16, u16), value: f32, color: Rgb| {
         let (col, cells) = (from as f32, to - from);
         s.ops.push(Op::Track { col, row: row - 0.7, cells, value, color, handle: false });
@@ -352,6 +380,7 @@ fn time_left(b: &Battery) -> String {
 /// The keyboard layouts, right aligned, each to be picked by a click.
 fn chips(
     s: &mut Scene,
+    row: f32,
     (from, to): (u16, u16),
     layouts: &[String],
     active: usize,
@@ -362,25 +391,25 @@ fn chips(
     let room = (to - from) as usize;
     if wide > room {
         // Too many to show, so just say which one it is.
-        label(s, from as f32, 0.0, "lang", focus, t);
+        label(s, from as f32, row, "lang", focus, t);
         let count = format!("{}/{}", active + 1, layouts.len());
-        right(s, to, 0.0, &count, t.dim);
+        right(s, to, row, &count, t.dim);
         let name = layouts.get(active).map_or("", String::as_str);
         let end = to - cells(&count) as u16 - 1;
-        right(s, end, 0.0, &fit(name, room.saturating_sub(cells(&count) + 6)), t.bright);
+        right(s, end, row, &fit(name, room.saturating_sub(cells(&count) + 6)), t.bright);
         return;
     }
     if wide + 5 <= room {
-        label(s, from as f32, 0.0, "lang", focus, t);
+        label(s, from as f32, row, "lang", focus, t);
     } else if focus {
-        s.ops.push(Op::Mark { col: from as f32, row: 0.0 });
+        s.ops.push(Op::Mark { col: from as f32, row });
     }
     let mut col = to as f32 - wide as f32;
     for (i, name) in layouts.iter().enumerate() {
         let start = col;
-        col = chip(s, col, 0.0, name, i == active, t);
+        col = chip(s, col, row, name, i == active, t);
         if i != active {
-            s.click(start, 0.0, col - start, Action::Layout(i));
+            s.click(start, row, col - start, Action::Layout(i));
         }
     }
 }
@@ -590,6 +619,28 @@ mod tests {
             [Some(Action::TurnMonth(-1)), Some(Action::TurnMonth(-1))]
         );
         assert_eq!(click(4), None);
+    }
+
+    #[test]
+    fn the_light_can_be_dragged_and_scrolled() {
+        let hits = |name: &str| {
+            let (model, ui) = crate::preview::sample(name).unwrap();
+            scene(&ui, &model, &Theme::default()).hits
+        };
+        let gauge = |hits: &[Hit], what: Action| {
+            let hit = hits.iter().find(|h| h.click.as_ref() == Some(&what));
+            hit.map(|h| (h.row, (h.col + h.cols).round()))
+        };
+        let light = gauge(&hits("system-light"), Action::LightSlider);
+        assert!(light.is_some());
+        assert_eq!(
+            light,
+            gauge(&hits("sound"), Action::VolumeSlider),
+            "both end at the same place"
+        );
+        assert!(hits("system-light").iter().any(|h| h.scroll == Some(Target::Light)));
+        // No screen of its own, as on most desktops.
+        assert_eq!(gauge(&hits("system-few"), Action::LightSlider), None);
     }
 
     #[test]

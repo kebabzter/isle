@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    render::{cells, fit, scene::Op},
+    render::{apart, cells, fit, scene::Op},
     state::{Action, Workspace},
 };
 
@@ -20,22 +20,26 @@ pub fn scene(on: &str, model: &Model, t: &Theme) -> Scene {
     // Without room for all of them, the app names go one group after the other:
     // hidden workspaces, those that call, which keep their colour, and the rest.
     // Long names of the workspaces themselves are cut last.
+    let names: Vec<&str> = list.iter().map(|w| &*w.name).collect();
+    let (long, short) = (apart(&names, 12), apart(&names, 4));
+    let names = |tight| if tight < 4 { &long } else { &short }.iter().zip(&list);
     let named = |w: &Workspace, tight: usize| match tight {
         0 => true,
         1 => monitor(w).is_some() || w.urgent.is_some(),
         2 => monitor(w).is_some(),
         _ => false,
     };
-    let wide =
-        |tight| list.iter().map(|w| cells(&label(w, named(w, tight), tight)) + 1).sum::<usize>();
+    let wide = |tight| {
+        names(tight).map(|(name, w)| cells(&label(name, w, named(w, tight))) + 1).sum::<usize>()
+    };
     let room = (bar::MAX as usize - 2).saturating_sub(status);
     let tight = (0..4).find(|tight| wide(*tight) <= room).unwrap_or(4);
 
     // The padding of the names reaches into the margin of the box.
     let mut col = -1.0;
-    for w in &list {
+    for (name, w) in names(tight) {
         let here = monitor(w);
-        let text = label(w, named(w, tight), tight);
+        let text = label(name, w, named(w, tight));
         s.click(col, 0.0, cells(&text) as f32, Action::Workspace(w.name.clone()));
         col = match here {
             Some(m) if m.focused => s.inverse(col, 0.0, text, t.base, t.bright),
@@ -65,8 +69,7 @@ pub fn scene(on: &str, model: &Model, t: &Theme) -> Scene {
     s
 }
 
-fn label(w: &Workspace, apps: bool, tight: usize) -> String {
-    let name = fit(&w.name, if tight < 4 { 12 } else { 4 });
+fn label(name: &str, w: &Workspace, apps: bool) -> String {
     match (&w.urgent, w.apps.as_slice()) {
         _ if !apps => format!(" {name} "),
         // Name the app that calls, not the first one.

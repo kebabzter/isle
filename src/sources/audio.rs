@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     cell::RefCell,
     io::{Read, Write},
     os::{fd::AsRawFd, unix::net::UnixStream},
@@ -9,7 +10,7 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use libpulse_binding::{
     callbacks::ListResult,
-    context::{Context, FlagSet, State, subscribe::InterestMaskSet},
+    context::{Context, FlagSet, State, introspect::SinkInfo, subscribe::InterestMaskSet},
     mainloop::{
         api::Mainloop as _,
         events::io::FlagSet as IoFlags,
@@ -57,35 +58,102 @@ pub fn start(tx: Tx) -> Result<Handle> {
     Ok(Handle { commands, wake })
 }
 
+/// What the server says about an output. What it does not know is empty.
+#[derive(Default)]
+struct About {
+    /// The device and what it is set to, or any name that someone gave it.
+    description: String,
+    bus: String,
+    device: String,
+    card: String,
+    profile: String,
+    port: String,
+    /// The name of the screen, if it is one.
+    nick: String,
+}
+
+impl About {
+    fn new(sink: &SinkInfo) -> About {
+        let is = |key| sink.proplist.get_str(key).unwrap_or_default();
+        let text = |text: Option<&Cow<str>>| text.map(|t| t.to_string()).unwrap_or_default();
+        About {
+            description: text(sink.description.as_ref().or(sink.name.as_ref())),
+            bus: is("device.bus"),
+            device: is("device.description"),
+            card: is("device.nick"),
+            profile: is("device.profile.description"),
+            port: text(sink.active_port.as_ref().and_then(|p| p.description.as_ref())),
+            nick: is("node.nick"),
+        }
+    }
+
+    /// The part that tells what it is. `Raptor Lake-P/U/H cAVS Speaker` is the
+    /// speaker.
+    fn short(&self) -> &str {
+        let is_plug = |s: &str| ["HDMI", "DisplayPort"].iter().any(|plug| s.contains(plug));
+        let screen = !is_plug(&self.nick) && self.nick != self.card && self.nick != self.device;
+        // Some servers have the setting in the name of the device.
+        let endings = [&*self.profile, "Analog Stereo", "Digital Stereo (IEC958)"];
+        let bare =
+            endings.iter().filter(|e| !e.is_empty()).find_map(|e| self.device.strip_suffix(e));
+        let names: [&str; 3] = match &*self.bus {
+            _ if !self.description.starts_with(&self.device) => [""; 3],
+            "pci" if screen && (is_plug(&self.port) || is_plug(&self.profile)) => {
+                [&self.nick, &self.port, &self.profile]
+            }
+            "pci" => [&self.port, &self.profile, ""],
+            "usb" | "bluetooth" => [bare.unwrap_or_default().trim_end(), &self.device, ""],
+            _ => [""; 3],
+        };
+        names.into_iter().find(|name| !name.is_empty()).unwrap_or(&self.description)
+    }
+}
+
+/// What to call each output. Those with the same short name keep the long one.
+fn labels(all: &[&About]) -> Vec<String> {
+    let twins = |a: &About| all.iter().filter(|b| b.short() == a.short()).count() > 1;
+    let label = |a: &&About| if twins(a) { &a.description } else { a.short() }.replace('_', " ");
+    all.iter().map(label).collect()
+}
+
+struct Output {
+    name: String,
+    about: About,
+    volume: ChannelVolumes,
+    muted: bool,
+}
+
 /// What the server last told us, gathered over several replies.
 #[derive(Default)]
 struct Snapshot {
     sink: String,
     source: String,
-    sinks: Vec<(Sink, ChannelVolumes, bool)>,
+    sinks: Vec<Output>,
     mic_muted: Option<bool>,
 }
 
 impl Snapshot {
     /// An output that was set up twice has the same name twice. The server only
     /// goes by the name, so there is no way from one to the other.
-    fn add(&mut self, sink: Sink, volume: ChannelVolumes, muted: bool) {
-        if self.sinks.iter().all(|(s, ..)| s.name != sink.name) {
-            self.sinks.push((sink, volume, muted));
+    fn add(&mut self, sink: Output) {
+        if self.sinks.iter().all(|s| s.name != sink.name) {
+            self.sinks.push(sink);
         }
     }
 
-    fn default_sink(&self) -> Option<&(Sink, ChannelVolumes, bool)> {
-        self.sinks.iter().find(|(s, ..)| s.name == self.sink)
+    fn default_sink(&self) -> Option<&Output> {
+        self.sinks.iter().find(|s| s.name == self.sink)
     }
 
     fn audio(&self) -> Option<Audio> {
-        let (_, volume, muted) = self.default_sink()?;
+        let sink = self.default_sink()?;
+        let labels = labels(&self.sinks.iter().map(|s| &s.about).collect::<Vec<_>>());
+        let names = self.sinks.iter().map(|s| s.name.clone());
         Some(Audio {
-            volume: volume.max().0 as f32 / Volume::NORMAL.0 as f32,
-            muted: *muted,
+            volume: sink.volume.max().0 as f32 / Volume::NORMAL.0 as f32,
+            muted: sink.muted,
             sink: self.sink.clone(),
-            sinks: self.sinks.iter().map(|(s, ..)| s.clone()).collect(),
+            sinks: names.zip(labels).map(|(name, label)| Sink { name, label }).collect(),
             mic_muted: self.mic_muted,
         })
     }
@@ -198,8 +266,8 @@ fn refresh(
     let _op = introspect.get_sink_info_list(move |item| match item {
         ListResult::Item(i) => {
             let name = i.name.as_deref().unwrap_or_default().to_owned();
-            let label = i.description.as_deref().unwrap_or(&name).to_owned();
-            snap.borrow_mut().add(Sink { name, label }, i.volume, i.mute);
+            let about = About::new(i);
+            snap.borrow_mut().add(Output { name, about, volume: i.volume, muted: i.mute });
         }
         ListResult::End | ListResult::Error => *end.borrow_mut() = true,
     });
@@ -244,7 +312,7 @@ fn newest(commands: impl Iterator<Item = Command>) -> Vec<Command> {
 /// done.
 fn run(command: Command, context: &mut Context, snapshot: &Snapshot, end: Shared<bool>) -> bool {
     let mut introspect = context.introspect();
-    let Some((sink, volume, _)) = snapshot.default_sink() else {
+    let Some(sink) = snapshot.default_sink() else {
         return false;
     };
     let done = Box::new(move |_| *end.borrow_mut() = true);
@@ -252,7 +320,7 @@ fn run(command: Command, context: &mut Context, snapshot: &Snapshot, end: Shared
         Command::Set(name, _) if name != sink.name => return false,
         Command::Set(_, to) => {
             // Scaling keeps the balance between channels.
-            let mut volume = *volume;
+            let mut volume = sink.volume;
             volume.scale(Volume((to.max(0.0) * Volume::NORMAL.0 as f32).round() as u32));
             introspect.set_sink_volume_by_name(&sink.name, &volume, Some(done));
         }
@@ -265,9 +333,9 @@ fn run(command: Command, context: &mut Context, snapshot: &Snapshot, end: Shared
         }
         Command::CycleSink(by) => {
             let len = snapshot.sinks.len() as i32;
-            let at = snapshot.sinks.iter().position(|(s, ..)| s.name == sink.name);
+            let at = snapshot.sinks.iter().position(|s| s.name == sink.name);
             let next = (at.unwrap_or(0) as i32 + by).rem_euclid(len) as usize;
-            context.set_default_sink(&snapshot.sinks[next].0.name, done);
+            context.set_default_sink(&snapshot.sinks[next].name, done);
         }
     }
     true
@@ -275,16 +343,103 @@ fn run(command: Command, context: &mut Context, snapshot: &Snapshot, end: Shared
 
 #[cfg(test)]
 mod tests {
-    use super::{ChannelVolumes, Command::*, Sink, Snapshot, newest};
+    use super::{About, ChannelVolumes, Command::*, Output, Snapshot, labels, newest};
+
+    /// Bus, description, device, profile, port and nick.
+    fn about([bus, description, device, profile, port, nick]: [&str; 6]) -> About {
+        About {
+            description: description.into(),
+            bus: bus.into(),
+            device: device.into(),
+            card: "sof-hda-dsp".into(),
+            profile: profile.into(),
+            port: port.into(),
+            nick: nick.into(),
+        }
+    }
+
+    #[test]
+    fn outputs_are_called_what_they_are() {
+        let lake = "Raptor Lake-P/U/H cAVS";
+        let speaker =
+            ["pci", "Raptor Lake-P/U/H cAVS Speaker", lake, "Speaker", "Speaker", "Speaker"];
+        let hdmi = "Raptor Lake-P/U/H cAVS HDMI / DisplayPort 1 Output";
+        let plug = "HDMI / DisplayPort 1 Output";
+        for (facts, label) in [
+            (speaker, "Speaker"),
+            (
+                [
+                    "pci",
+                    "Built-in Audio Analog Stereo",
+                    "Built-in Audio",
+                    "Analog Stereo",
+                    "Headphones",
+                    "",
+                ],
+                "Headphones",
+            ),
+            (["pci", "Built-in Audio Pro", "Built-in Audio", "Pro", "", ""], "Pro"),
+            (["pci", hdmi, lake, plug, plug, "DELL U2720Q"], "DELL U2720Q"),
+            // Without a screen, it is called after the plug or the card.
+            (["pci", hdmi, lake, plug, plug, "HDMI 0"], plug),
+            (["pci", hdmi, lake, plug, plug, "sof-hda-dsp"], plug),
+            (["pci", hdmi, lake, plug, plug, ""], plug),
+            (
+                [
+                    "usb",
+                    "Scarlett Solo USB Analog Stereo",
+                    "Scarlett Solo USB Analog Stereo",
+                    "Analog Stereo",
+                    "Analog Output",
+                    "Scarlett Solo USB",
+                ],
+                "Scarlett Solo USB",
+            ),
+            (
+                ["usb", "Scarlett Solo USB Pro", "Scarlett Solo USB", "Pro", "", "Scarlett"],
+                "Scarlett Solo USB",
+            ),
+            (
+                [
+                    "bluetooth",
+                    "WH-1000XM4",
+                    "WH-1000XM4",
+                    "High Fidelity Playback (A2DP Sink)",
+                    "Headset",
+                    "",
+                ],
+                "WH-1000XM4",
+            ),
+            (["", "Simultaneous_Output", "Simultaneous_Output", "", "", ""], "Simultaneous Output"),
+            // Someone gave it another name.
+            (["pci", "Desk", lake, "Speaker", "Speaker", "Speaker"], "Desk"),
+            (["pci", "Something", "", "", "", ""], "Something"),
+        ] {
+            assert_eq!(labels(&[&about(facts)]), [label], "{facts:?}");
+        }
+    }
+
+    #[test]
+    fn outputs_with_the_same_name_keep_the_long_one() {
+        let output = |device: &str, port| {
+            about(["pci", &format!("{device} {port}"), device, port, port, port])
+        };
+        let all = [
+            output("HDA Intel", "Line Out"),
+            output("Xonar_DX", "Line Out"),
+            output("HDA Intel", "Speaker"),
+        ];
+        assert_eq!(labels(&all.each_ref()), ["HDA Intel Line Out", "Xonar DX Line Out", "Speaker"]);
+    }
 
     #[test]
     fn an_output_that_is_there_twice_counts_once() {
         let mut all = Snapshot::default();
         for name in ["combined", "combined", "speaker", "combined"] {
-            let sink = Sink { name: name.into(), label: name.into() };
-            all.add(sink, ChannelVolumes::default(), false);
+            let (about, volume) = (About::default(), ChannelVolumes::default());
+            all.add(Output { name: name.into(), about, volume, muted: false });
         }
-        let names: Vec<&str> = all.sinks.iter().map(|(s, ..)| &*s.name).collect();
+        let names: Vec<&str> = all.sinks.iter().map(|s| &*s.name).collect();
         assert_eq!(names, ["combined", "speaker"]);
     }
 

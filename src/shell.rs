@@ -68,8 +68,8 @@ use crate::{
     scale::Scale,
     sources::{self, Controls, Meter, Reason},
     state::{
-        Action, Clip, Command, Event, Flash, Help, Model, Page, PanelItem, Push, Slide, Timer, Ui,
-        View,
+        Action, Clip, Command, Event, Flash, Help, Light, Model, Page, PanelItem, Push, Slide,
+        Timer, Ui, View,
     },
     tabs::{self, Plan, Run},
     views,
@@ -126,6 +126,20 @@ struct Strip {
     hole: Rect,
     /// What is drawn on it.
     line: Line,
+    /// Where that takes input, for the compositor.
+    reach: Rect,
+}
+
+impl Strip {
+    /// Notice the pointer at the edge of a screen and on the line. Anywhere else,
+    /// this would be in the way of what is below it.
+    fn notice(&self, compositor: &CompositorState, wide: i32) -> Result<()> {
+        let region = Region::new(compositor)?;
+        region.add(0, 0, wide, 2);
+        region.add(self.reach.x, self.reach.y, self.reach.w, self.reach.h);
+        self.layer.wl_surface().set_input_region(Some(region.wl_region()));
+        Ok(())
+    }
 }
 
 impl Drop for Strip {
@@ -283,8 +297,8 @@ struct App {
     clear: Buffer,
 
     scene: Scene,
-    /// Whether the gauges in it measure the load.
-    scene_is_load: bool,
+    /// The slide with the same gauges as in it.
+    gauges: Slide,
     shown: View,
     slide: Slide,
     help: Help,
@@ -397,7 +411,7 @@ pub fn run(config: Config, problems: &[Problem], again: bool) -> Result<()> {
         pool,
         clear,
         scene: Scene::default(),
-        scene_is_load: false,
+        gauges: Slide::Sound,
         shown: View::Hidden,
         slide: Slide::Time,
         help: Help::Anywhere,
@@ -517,12 +531,10 @@ impl App {
                 // the answer to the key.
                 self.ui.show_flash(Flash::Volume, &self.model, now);
             }
-            Event::Command(Command::Light(by)) => {
-                self.controls.step_light(by);
-                if let Some(light) = self.model.brightness {
-                    self.ui.show_flash(Flash::Brightness(light), &self.model, now);
-                }
+            Event::Command(Command::Light(_)) if self.model.brightness.is_none() => {
+                self.fail("no screen with a backlight".into(), now);
             }
+            Event::Command(Command::Light(by)) => self.step_light(by, now),
             Event::Command(Command::ToggleMute) => self.act(Action::ToggleMute),
             Event::Command(Command::ToggleMic) => self.act(Action::ToggleMic),
             Event::Command(Command::StartTimer(minutes)) => {
@@ -830,6 +842,7 @@ impl App {
 
     fn tick_island(&mut self, now: Instant) {
         self.model.settle_volume(now);
+        self.model.settle_light(now);
         if let Some((_, Action::VolumeSlider)) = self.drag {
             // Holding still is part of dragging.
             self.ui.volume_changed(now);
@@ -885,11 +898,11 @@ impl App {
             if scene != self.scene {
                 // The load has nothing to do with the volume, so neither may
                 // start where the other one was.
-                let load = self.meter.is_some();
-                let glides = self.drag.is_none() && load == self.scene_is_load;
+                let gauges = self.ui.gauges();
+                let glides = self.drag.is_none() && gauges == self.gauges;
                 let glide = if glides { self.scene.gauges().count() } else { 0 };
                 let gauge_stays = glide > 0 && scene.gauges().next().is_some();
-                self.scene_is_load = load;
+                self.gauges = gauges;
                 self.motion.aim_gauges(scene.gauges(), glide, now);
                 let (cell, before) =
                     (self.fonts.cell(), self.scene.frame_target(self.fonts.cell()));
@@ -1189,6 +1202,7 @@ impl App {
             below: false,
             hole: Rect::default(),
             line: Line::default(),
+            reach: Rect::default(),
         }
     }
 
@@ -1206,11 +1220,7 @@ impl App {
                 let high = scale.height(scaled(line::HEIGHT, scale.share()));
                 let size = (wide as u32, high as u32);
                 let edge = self.strip(screen, size, Anchor::TOP, "isle-edge");
-                // The line must not be in the way of what is below it.
-                if let Ok(region) = Region::new(&self.compositor) {
-                    region.add(0, 0, size.0 as i32, 2);
-                    edge.layer.wl_surface().set_input_region(Some(region.wl_region()));
-                }
+                let _ = edge.notice(&self.compositor, size.0 as i32);
                 edge
             });
             self.screens[i].edge = edge;
@@ -1232,16 +1242,30 @@ impl App {
         for screen in &mut self.screens {
             let Some(edge) = screen.edge.as_mut().filter(|e| e.mapped) else { continue };
             self.fonts.scale_to(screen.scale.share());
-            let line = match covered.contains(&&*screen.name) {
+            let covered = covered.contains(&&*screen.name);
+            let line = match covered {
                 true => Line::default(),
                 false => {
                     Line::new(&self.model.hypr, &screen.name).at(self.model.clock(), &self.fonts)
                 }
             };
+            let (w, h) = (edge.scale.up(edge.size.0), edge.scale.up(edge.size.1));
+            let reach = match covered {
+                // A notice lets the pointer through to the windows.
+                true if self.ui.is_ghost() && self.ui.monitor == screen.name => Rect::default(),
+                // The box may be wider than the bar that came out of it, and the
+                // pointer at its end must not lose both.
+                true => edge.reach,
+                false => edge.scale.around(line.rect(w / 2)),
+            };
+            if reach != edge.reach {
+                edge.reach = reach;
+                edge.notice(&self.compositor, edge.size.0)?;
+                edge.layer.commit();
+            }
             if line == edge.line {
                 continue;
             }
-            let (w, h) = (edge.scale.up(edge.size.0), edge.scale.up(edge.size.1));
             let (buffer, data) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)?;
             let canvas = &mut Canvas::new(data, w, h);
             line.draw(canvas, &mut self.fonts, w, &self.config.colors);
@@ -1489,6 +1513,11 @@ impl App {
                     self.set_volume(audio.stepped(*by), now);
                 }
             }
+            Action::LightStep(by) => {
+                if let Some(light) = self.model.brightness {
+                    self.set_light(light.stepped(*by), now);
+                }
+            }
             Action::ToggleMute => {
                 if let Some(audio) = &self.model.audio {
                     self.controls.perform(&Action::Mute(!audio.muted), false);
@@ -1702,6 +1731,22 @@ impl App {
         self.ui.volume_changed(now);
     }
 
+    fn set_light(&mut self, to: Light, now: Instant) {
+        if self.model.brightness.is_some_and(|light| light != to) {
+            self.model.set_light(to, now);
+            self.controls.set_light(to.level);
+        }
+    }
+
+    /// Make the screen brighter or darker with a key, and answer it also at the
+    /// end of the range, where nothing changes.
+    fn step_light(&mut self, by: i32, now: Instant) {
+        self.act(Action::LightStep(by));
+        if let Some(light) = self.model.brightness {
+            self.ui.show_flash(Flash::Brightness(light.seen()), &self.model, now);
+        }
+    }
+
     fn seek(&mut self, to: Duration, now: Instant) {
         let Some(player) = &mut self.model.player else {
             return;
@@ -1766,6 +1811,11 @@ impl App {
     fn dragged(&mut self, what: &Action, to: f32, now: Instant) {
         match what {
             Action::VolumeSlider => self.set_volume((to * 100.0).round() / 100.0, now),
+            Action::LightSlider => {
+                if let Some(light) = self.model.brightness {
+                    self.set_light(light.at(to.into()), now);
+                }
+            }
             Action::SeekSlider => {
                 self.model.seeking = self.model.player.as_ref().map(|p| p.length.mul_f32(to));
             }
@@ -1781,9 +1831,23 @@ impl App {
         }
     }
 
+    /// Someone clicked on the line of a monitor.
+    fn open_time(&mut self, monitor: &str, now: Instant) {
+        self.ui.touch(now);
+        self.touch_clock(now);
+        self.ui.open_time(monitor);
+    }
+
     fn press(&mut self, button: u32, at: (f64, f64), now: Instant) {
         self.ui.touch(now);
         let (cell, centre, top) = self.place();
+        if self.shown == View::Bar && button == LEFT_BUTTON && now < self.shown_at + SURPRISE {
+            // The bar has only just come out of the line, which this was aimed at.
+            let monitor = self.ui.monitor.clone();
+            if self.line_on(&monitor).rect(centre).contains(at) {
+                return self.open_time(&monitor, now);
+            }
+        }
         let awake = self.mouse.as_ref().is_some_and(|m| m.awake);
         let changed = self.shown_at.max(self.moved_at);
         if self.shown == View::Hidden || (!awake && now < changed + SURPRISE) {
@@ -1810,7 +1874,9 @@ impl App {
                     {
                         // Meant for the glyph that was here until just now.
                     }
-                    Some(what @ (Action::VolumeSlider | Action::SeekSlider)) => {
+                    Some(
+                        what @ (Action::VolumeSlider | Action::LightSlider | Action::SeekSlider),
+                    ) => {
                         let (left, width) = self.scene.extent(cell, centre, &hit);
                         let value = self.slider_value(&what);
                         let drag = Drag::new(left, width, at.0, value, self.modifiers.shift);
@@ -1831,6 +1897,7 @@ impl App {
     fn slider_value(&self, what: &Action) -> f32 {
         match what {
             Action::VolumeSlider => self.model.audio.as_ref().map_or(0.0, |a| a.volume),
+            Action::LightSlider => self.model.brightness.map_or(0.0, Light::seen),
             _ => {
                 let length = self.model.player.as_ref().map_or(0.0, |p| p.length.as_secs_f32());
                 self.model.position().as_secs_f32() / length.max(1.0)
@@ -1894,6 +1961,14 @@ impl App {
                     to = (to * 100.0).round() / 100.0;
                 }
                 self.set_volume(to, now);
+            }
+            Target::Light => {
+                // Less than a notch could be less than one level, and get lost.
+                let notches = -gesture.rows(down, now);
+                let step = if self.modifiers.shift { 1 } else { 2 };
+                if notches != 0 {
+                    self.act(Action::LightStep(notches * step));
+                }
             }
             Target::Timer => {
                 let notches = -gesture.rows(down, now);
@@ -2068,6 +2143,9 @@ impl App {
                 self.act(Action::VolumeStep(if c == '-' { -step } else { step }));
                 return self.ui.show_flash(Flash::Volume, &self.model, self.typed_at);
             }
+            (Some(c @ ('[' | ']')), _) => {
+                return self.step_light(if c == '[' { -step } else { step }, self.typed_at);
+            }
             _ if repeated => return,
             _ => {}
         }
@@ -2157,6 +2235,7 @@ impl App {
             Some(PanelItem::Volume) if across != 0 => {
                 self.act(Action::VolumeStep(across * step));
             }
+            Some(PanelItem::Light) if across != 0 => self.act(Action::LightStep(across * step)),
             Some(PanelItem::Player) if across != 0 => {
                 self.act(Action::SeekStep((across * step) as i64));
             }
@@ -2166,7 +2245,8 @@ impl App {
 
     fn toggle(&mut self) {
         let action = match self.ui.item(&self.model) {
-            None => return,
+            // It cannot be switched off.
+            None | Some(PanelItem::Light) => return,
             // Back to today.
             Some(PanelItem::Calendar) => return self.ui.turn_month(0),
             Some(PanelItem::Timer) => Action::ToggleTimer,
@@ -2550,9 +2630,9 @@ impl PointerHandler for App {
                 }
             } else {
                 let edge = |s: &&Screen| s.edge.as_ref().is_some_and(|e| is(&e.layer));
-                let Some(name) = self.screens.iter().find(edge).map(|s| s.name.clone()) else {
-                    continue;
-                };
+                let Some(screen) = self.screens.iter().find(edge) else { continue };
+                let on_line = screen.edge.as_ref().is_some_and(|e| e.reach.contains((x, y)));
+                let name = screen.name.clone();
                 match event.kind {
                     PointerEventKind::Enter { .. } => {
                         self.edge_from = (x, y);
@@ -2561,6 +2641,9 @@ impl PointerHandler for App {
                     PointerEventKind::Motion { .. } => {
                         let moved = (x - self.edge_from.0).abs() >= 2.0 * WAKE;
                         self.ui.edge_enter(&name, moved, now);
+                    }
+                    PointerEventKind::Press { button: LEFT_BUTTON, .. } if on_line => {
+                        self.open_time(&name, now);
                     }
                     PointerEventKind::Leave { .. } => self.ui.edge_leave(now),
                     _ => {}

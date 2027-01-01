@@ -29,13 +29,12 @@ pub fn slide(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
     let len = model.notes.len();
     // Which part of a longer list this is.
     if len > INBOX {
-        s.note = Some((format!("{}-{}/{len}", page.start + 1, page.end), t.dim));
-    } else {
-        s.hints = vec![("shift x", "clear")];
-        let click = Some(Action::ClearNotes);
-        let (col, cols) = (cols as f32 - 13.5, 14.5);
-        s.hits.push(Hit { col, row: -1.2, cols, rows: 1.1, click, ..Hit::default() });
+        s.title.push((format!("{}-{}/{len}", page.start + 1, page.end), t.dim));
     }
+    s.hints = vec![("shift x", "clear")];
+    let click = Some(Action::ClearNotes);
+    let (col, width) = (cols as f32 - 13.5, 14.5);
+    s.hits.push(Hit { col, row: -1.2, cols: width, rows: 1.1, click, ..Hit::default() });
 
     let mut y = 0.0;
     s.scroll(-1.0, -0.5, cols as f32 + 2.0, page.len() as f32 + 0.5, Target::Notes);

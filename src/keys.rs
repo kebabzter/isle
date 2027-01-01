@@ -44,9 +44,11 @@ pub fn shortcut(typed: Option<char>, code: u32, latin: bool) -> Option<char> {
         return place;
     }
     match typed.map(|c| c.to_ascii_lowercase()) {
-        Some(c) if c.is_ascii_alphanumeric() || "-=;:.[ ".contains(c) => Some(c),
+        Some(c) if c.is_ascii_alphanumeric() || "-=;:.[] ".contains(c) => Some(c),
         Some('+') => Some('='),
         Some('_') => Some('-'),
+        Some('{') => Some('['),
+        Some('}') => Some(']'),
         // With shift, on the many layouts that have a plus there.
         Some('*') if place == Some(']') => Some('='),
         // Some layouts need shift for digits. Nobody should, to get to a slide.
@@ -127,6 +129,15 @@ mod tests {
             assert_eq!(shortcut(Some('5'), 76, latin), Some('5'));
             assert_eq!(shortcut(Some('+'), 78, latin), Some('='));
             assert_eq!(shortcut(Some('\r'), 28, latin), None);
+            // Shift makes the steps of these small, and changes the sign.
+            assert_eq!(
+                [(']', 27), ('}', 27)].map(|(c, n)| shortcut(Some(c), n, latin)),
+                [Some(']'); 2]
+            );
+            assert_eq!(
+                [('[', 26), ('{', 26)].map(|(c, n)| shortcut(Some(c), n, latin)),
+                [Some('['); 2]
+            );
             assert_eq!(shortcut(None, 103, latin), None);
         }
     }
