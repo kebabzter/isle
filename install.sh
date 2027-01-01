@@ -3,8 +3,8 @@
 #
 #     curl -fsSL https://raw.githubusercontent.com/kebabzter/isle/main/install.sh | sh
 #
-# It goes into ~/.local, or into $PREFIX. Your settings and those of Hyprland
-# stay as they are.
+# On Arch Linux it is a package for pacman. Elsewhere it goes into ~/.local, or
+# into $PREFIX. At the end, `isle setup` asks before it changes any config.
 set -eu
 
 die() {
@@ -16,24 +16,50 @@ die() {
 main() {
     repo=https://github.com/kebabzter/isle
     from=${ISLE_FROM:-$repo/releases/latest/download}
-    prefix=${PREFIX:-$HOME/.local}
-    archive=isle-x86_64-linux.tar.gz
 
     [ "$(uname -sm)" = "Linux x86_64" ] ||
         die "there is only a build for Linux on x86_64. For others, see $repo#from-source"
+
+    # Who has it in ~/.local already gets the new one there.
+    if [ -z "${PREFIX:-}" ] && [ ! -e "$HOME/.local/bin/isle" ] &&
+        command -v pacman > /dev/null && command -v sudo > /dev/null; then
+        kind=package file=isle-x86_64.pkg.tar.zst
+    else
+        kind=archive file=isle-x86_64-linux.tar.gz
+    fi
     for tool in curl tar gzip sha256sum install ldd; do
         command -v "$tool" > /dev/null || die "this needs $tool"
     done
 
     dir=$(mktemp -d)
     trap 'rm -rf "$dir"' EXIT
-    for file in "$archive" "$archive.sha256"; do
-        curl -fsSL -o "$dir/$file" "$from/$file" || die "cannot download $from/$file"
+    printf 'Downloading isle\n'
+    for name in "$file" "$file.sha256"; do
+        curl -fsSL -o "$dir/$name" "$from/$name" || die "cannot download $from/$name"
     done
-    (cd "$dir" && sha256sum -c "$archive.sha256" > /dev/null 2>&1) ||
+    (cd "$dir" && sha256sum -c "$file.sha256" > /dev/null 2>&1) ||
         die "the download is damaged, as its checksum is wrong"
-    tar -xzf "$dir/$archive" -C "$dir"
 
+    if [ "$kind" = package ]; then
+        # Its questions are for the terminal, as this script may be the input.
+        sudo pacman -U "$dir/$file" < "$(answers)" || die "pacman did not install it"
+        isle=/usr/bin/isle
+    else
+        from_archive
+    fi
+
+    printf '\n'
+    "$isle" setup < "$(answers)" || printf '\nisle is installed. To connect it later: %s setup\n' "$isle"
+}
+
+# Where to read what the user types.
+answers() {
+    if (: < /dev/tty) 2> /dev/null; then echo /dev/tty; else echo /dev/null; fi
+}
+
+from_archive() {
+    prefix=${PREFIX:-$HOME/.local}
+    tar -xzf "$dir/$file" -C "$dir"
     missing=$(ldd "$dir/isle/isle" 2> /dev/null | sed -n 's/^[[:space:]]*\(.*\) => not found$/\1/p' | tr '\n' ' ')
     [ -z "$missing" ] ||
         die "install these libraries first: $missing(from libpulse, libxkbcommon and pam)"
@@ -43,12 +69,8 @@ main() {
     install -Dm755 "$dir/isle/isle" "$prefix/bin/isle"
     install -Dm644 "$dir/isle/hyprland.lua" "$prefix/share/isle/hyprland.lua"
     install -Dm644 "$dir/isle/config.toml" "$prefix/share/isle/config.toml"
-
-    printf 'isle is in %s\n\n' "$prefix/bin/isle"
-    printf 'Put this at the end of ~/.config/hypr/hyprland.lua, and log in again:\n\n'
-    printf '    dofile("%s")\n\n' "$prefix/share/isle/hyprland.lua"
-    printf 'If you have just updated it, SUPER + SHIFT + W restarts it.\n'
-    printf 'More about it: %s#set-up-hyprland\n' "$repo"
+    isle=$prefix/bin/isle
+    printf 'isle is in %s\n' "$isle"
 }
 
 main "$@"

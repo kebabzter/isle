@@ -1,13 +1,14 @@
 # Maintainer: kebabzter
+# Packs the finished build for install.sh, so that nobody has to compile it. The
+# workflow puts the archive next to this and fills in the version.
 pkgname=isle
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='A dynamic island for Hyprland: status bar, launcher, notifications and lock screen in one'
-arch=(x86_64 aarch64)
+arch=(x86_64)
 url='https://github.com/kebabzter/isle'
 license=(MIT)
 depends=(gcc-libs glibc hyprland libpulse libxkbcommon pam util-linux)
-makedepends=(cargo)
 optdepends=(
     'ttf-cascadia-code-nerd: the default font'
     'hyprpaper: the wallpaper behind the lock screen'
@@ -22,26 +23,14 @@ optdepends=(
     'nvidia-utils: load of an NVIDIA GPU'
 )
 provides=(notification-daemon)
-options=(!debug)
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('5dc558753ed9af27df22fdc70d2a3f9f6f38a13b52276b13fea29f1a9c66670f')
-
-prepare() {
-    cd "$pkgname-$pkgver"
-    export RUSTUP_TOOLCHAIN=stable
-    cargo fetch --locked --target "$(rustc --print host-tuple)"
-}
-
-build() {
-    cd "$pkgname-$pkgver"
-    export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
-    cargo build --frozen --release
-}
+options=(!debug !strip)
+source=(isle-x86_64-linux.tar.gz)
+sha256sums=(SKIP)
 
 package() {
-    cd "$pkgname-$pkgver"
-    install -Dm755 target/release/isle "$pkgdir/usr/bin/isle"
-    install -Dm644 -t "$pkgdir/usr/share/isle" contrib/hyprland.lua contrib/config.toml
+    cd isle
+    install -Dm755 isle "$pkgdir/usr/bin/isle"
+    install -Dm644 -t "$pkgdir/usr/share/isle" hyprland.lua config.toml
     install -Dm644 README.md "$pkgdir/usr/share/doc/isle/README.md"
-    install -Dm644 -t "$pkgdir/usr/share/licenses/isle" LICENSE assets/LICENSE-phosphor
+    install -Dm644 -t "$pkgdir/usr/share/licenses/isle" LICENSE LICENSE-phosphor
 }

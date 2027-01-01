@@ -22,14 +22,11 @@ jobs:
       - run: cargo fmt --check
       - run: cargo test --locked
 
-  # Pushing a tag such as v0.1.0 publishes what install.sh downloads.
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: test
+  # What install.sh downloads. It is made for each push, so that a mistake in
+  # here does not wait for the next release.
+  archive:
     # An old one, as the build runs on this version of glibc and newer ones.
     runs-on: ubuntu-22.04
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y $LIBRARIES
@@ -40,7 +37,56 @@ jobs:
           mkdir isle
           cp target/release/isle contrib/hyprland.lua contrib/config.toml README.md LICENSE assets/LICENSE-phosphor isle/
           tar -czf isle-x86_64-linux.tar.gz isle
-          sha256sum isle-x86_64-linux.tar.gz > isle-x86_64-linux.tar.gz.sha256
-      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes isle-x86_64-linux.tar.gz*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive
+          path: isle-x86_64-linux.tar.gz
+
+  package:
+    needs: archive
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: archive
+          path: packaging
+      - name: pack
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          cd packaging
+          sed -i "s/^pkgver=.*/pkgver=$version/" PKGBUILD
+          useradd builder && chown -R builder .
+          su builder -c 'PKGDEST=$PWD/out PKGEXT=.pkg.tar.zst makepkg --nodeps'
+          mv out/isle-*.pkg.tar.zst isle-x86_64.pkg.tar.zst
+      - name: try it
+        run: |
+          pacman -Syu --noconfirm libpulse libxkbcommon pam
+          pacman -U --noconfirm --nodeps --nodeps packaging/isle-x86_64.pkg.tar.zst
+          isle --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: packaging/isle-x86_64.pkg.tar.zst
+
+  # Pushing a tag such as v0.2.0, the version in Cargo.toml, publishes them.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, archive, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: files
+      - run: |
+          cd files
+          for file in isle-*; do sha256sum "$file" > "$file.sha256"; done
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --verify-tag --generate-notes isle-*
         env:
           GH_TOKEN: ${{ github.token }}

@@ -5,46 +5,21 @@ A dynamic island for Hyprland. It replaces your bar, launcher, notifications and
 > [!NOTE]
 > This is a personal project that I made for myself. Maintaining it is not a priority for me, so answers and fixes may take a while or never come. It is also vibecoded as shit, so things may or may not break, idk. So far they have worked nicely lol
 
-![The launcher, and the slides for the time, music and sound](docs/isle.png)
+![The launcher, and the slides for the time, a timer and music](docs/isle.png)
 
 ## Install
 
-Arch Linux:
-
-```sh
-git clone https://github.com/kebabzter/isle && cd isle/packaging && makepkg -si
-```
-
-Other distributions (x86_64). Run it again to update:
+Needs Hyprland with a Lua config (`hyprland.lua`, tested with 0.57) on x86_64.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/kebabzter/isle/main/install.sh | sh
 ```
 
-### From source
+On Arch Linux this installs a package with pacman, elsewhere it goes into `~/.local`. Then `isle setup` connects it with Hyprland: the keys, your old bar and notification daemon, and the lock screen. It asks before each change.
 
-Needs Rust, `libpulse`, `libxkbcommon` and PAM.
-
-```sh
-git clone https://github.com/kebabzter/isle && cd isle
-cargo build --release
-install -Dm755 target/release/isle ~/.local/bin/isle
-install -Dm644 -t ~/.local/share/isle contrib/hyprland.lua
-```
-
-## Set up Hyprland
-
-Needs a Lua config (tested with Hyprland 0.57).
-
-1. Add this to the end of `~/.config/hypr/hyprland.lua`:
-
-   ```lua
-   dofile("/usr/share/isle/hyprland.lua")                          -- Arch package
-   dofile(os.getenv("HOME") .. "/.local/share/isle/hyprland.lua")  -- curl or source
-   ```
-
-2. Remove your old bar and notification daemon from the autostart (waybar, swaync, mako, dunst).
-3. Log in again.
+- **Update:** the same command.
+- **Something missing?** Run `isle setup` again.
+- **Remove:** `isle setup --undo` puts your configs back and says how to delete the program.
 
 ## Keys
 
@@ -54,7 +29,8 @@ Needs a Lua config (tested with Hyprland 0.57).
 |---|---|
 | `SUPER + SPACE` | Launcher: apps, windows, commands, sums |
 | hold `SUPER` | Workspaces |
-| `SUPER + I` | Panel: music, sound, time, system, load, inbox |
+| `SUPER + I` | Panel: music, sound, time, timer, system, load, inbox |
+| `SUPER + SHIFT + T` | Timer |
 | `SUPER + G` | Projects, in tmux |
 | `SUPER + SHIFT + V` | Clipboard |
 | `SUPER + SHIFT + P` | PDFs |
@@ -64,45 +40,26 @@ Needs a Lua config (tested with Hyprland 0.57).
 
 Move with the arrows or `h` `j` `k` `l`, and close with `Esc`. The mouse works too: point at the top edge, scroll for volume.
 
-To change keys, put this **before** the `dofile` line. isle takes its keys even if you already use them.
-
-```lua
-isle = {
-    keys = {
-        apps = "SUPER + R",  -- another key
-        load = false,        -- no key
-    },
-    media = false,           -- keep your own volume and brightness keys
-}
-```
-
 ## Settings
 
-Font, colours, size, folders, programs and more. Everything is explained in the file:
+`isle settings` opens `~/.config/isle/config.toml` with everything in it, explained. Or type "settings" in the launcher. It applies as soon as you save, and the island tells you if a line is wrong.
 
-```sh
-mkdir -p ~/.config/isle
-isle config > ~/.config/isle/config.toml
+```toml
+theme = "gruvbox"    # or isle, catppuccin, nord, tokyo-night
+style = "notch"      # attached to the top edge, instead of floating
+
+[keys]
+apps = "SUPER + D"   # another key
+dnd = false          # no key
 ```
 
-Restart isle to apply.
+## Timer
+
+Press `SUPER + SHIFT + T`, type the minutes and press `Enter`. `1:30` is an hour and a half. The same key pauses it.
 
 ## Lock screen
 
-To lock by itself, put this in `~/.config/hypr/hypridle.conf` and restart hypridle. With curl or source, write `~/.local/bin/isle`.
-
-```ini
-general {
-  lock_cmd = isle lock
-  before_sleep_cmd = isle lock --now
-  inhibit_sleep = 3
-}
-
-listener {
-  timeout = 300
-  on-timeout = loginctl lock-session
-}
-```
+`isle setup` connects it with hypridle, which locks when you are away and before sleep. The times are in `~/.config/hypr/hypridle.conf`.
 
 **Stuck?** Press `SUPER + SHIFT + L` again. If that does not help, press `Ctrl + Alt + F3`, log in, and run `pkill -USR1 isle-lock`.
 
@@ -114,9 +71,16 @@ Events come from GNOME Calendar. To add a Google account:
 XDG_CURRENT_DESKTOP=GNOME gnome-control-center online-accounts
 ```
 
-## Remove
+## From source
 
-Delete the `dofile` line, then run `sudo pacman -R isle`, or `rm -r ~/.local/bin/isle ~/.local/share/isle`.
+Needs Rust, `libpulse`, `libxkbcommon` and PAM.
+
+```sh
+git clone https://github.com/kebabzter/isle && cd isle
+cargo build --release
+install -Dm755 target/release/isle ~/.local/bin/isle
+~/.local/bin/isle setup
+```
 
 ## Contributing
 
