@@ -67,6 +67,14 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    /// An output that was set up twice has the same name twice. The server only
+    /// goes by the name, so there is no way from one to the other.
+    fn add(&mut self, sink: Sink, volume: ChannelVolumes, muted: bool) {
+        if self.sinks.iter().all(|(s, ..)| s.name != sink.name) {
+            self.sinks.push((sink, volume, muted));
+        }
+    }
+
     fn default_sink(&self) -> Option<&(Sink, ChannelVolumes, bool)> {
         self.sinks.iter().find(|(s, ..)| s.name == self.sink)
     }
@@ -191,7 +199,7 @@ fn refresh(
         ListResult::Item(i) => {
             let name = i.name.as_deref().unwrap_or_default().to_owned();
             let label = i.description.as_deref().unwrap_or(&name).to_owned();
-            snap.borrow_mut().sinks.push((Sink { name, label }, i.volume, i.mute));
+            snap.borrow_mut().add(Sink { name, label }, i.volume, i.mute);
         }
         ListResult::End | ListResult::Error => *end.borrow_mut() = true,
     });
@@ -267,7 +275,18 @@ fn run(command: Command, context: &mut Context, snapshot: &Snapshot, end: Shared
 
 #[cfg(test)]
 mod tests {
-    use super::{Command::*, newest};
+    use super::{ChannelVolumes, Command::*, Sink, Snapshot, newest};
+
+    #[test]
+    fn an_output_that_is_there_twice_counts_once() {
+        let mut all = Snapshot::default();
+        for name in ["combined", "combined", "speaker", "combined"] {
+            let sink = Sink { name: name.into(), label: name.into() };
+            all.add(sink, ChannelVolumes::default(), false);
+        }
+        let names: Vec<&str> = all.sinks.iter().map(|(s, ..)| &*s.name).collect();
+        assert_eq!(names, ["combined", "speaker"]);
+    }
 
     #[test]
     fn only_the_last_of_several_volumes_counts() {
