@@ -57,6 +57,7 @@ pub fn parse(line: &str) -> Option<Command> {
         "open" => Command::Open,
         "dismiss" => Command::Dismiss,
         "clear" => Command::Clear,
+        "welcome" => Command::Welcome,
         "quit" => Command::Quit,
         _ => return None,
     })

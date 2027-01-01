@@ -697,6 +697,7 @@ impl Screen {
                 reveal: 1.0,
                 cursor_on: true,
                 gauges: &[],
+                hinted: 1.0,
                 hover: None,
                 radius: self.config.radius,
                 line: &Line::default(),

@@ -49,7 +49,7 @@ use wayland_client::{
 };
 
 use crate::{
-    config::{Config, Problem, history_path},
+    config::{Config, Problem, history_path, welcomed_path},
     gesture::{Drag, Gesture, Scroll, Target},
     ipc, keys,
     launch::{self, Clips, History, Launcher, Mode, Target as Launch},
@@ -249,6 +249,11 @@ struct App {
     slide: Slide,
     help: Help,
     shown_at: Instant,
+    /// Since when it tells its keys.
+    told_at: Option<Instant>,
+    /// How much of the text the last picture had. The one with all of it must
+    /// not be missed when nothing else moves.
+    typed: f32,
     /// The notification on screen, to notice when another takes its place.
     note: Option<u32>,
     /// When what is below the pointer last moved by itself.
@@ -268,11 +273,14 @@ struct App {
     /// What the pointer rests on.
     hover: Option<Hit>,
     cursor: CursorIcon,
+    /// Nobody has used isle here before.
+    new: bool,
     exit: bool,
 }
 
 /// Run the island. What is wrong with the settings is shown once it is up.
-pub fn run(config: Config, problems: &[Problem]) -> Result<()> {
+/// `again` is after a crash.
+pub fn run(config: Config, problems: &[Problem], again: bool) -> Result<()> {
     let started = Instant::now();
     let conn = Connection::connect_to_env().context("cannot connect to Wayland")?;
     let (globals, queue) = registry_queue_init::<App>(&conn)?;
@@ -333,6 +341,8 @@ pub fn run(config: Config, problems: &[Problem]) -> Result<()> {
         slide: Slide::Time,
         help: Help::Anywhere,
         shown_at: started,
+        told_at: None,
+        typed: 1.0,
         note: None,
         moved_at: started,
         dirty: false,
@@ -346,11 +356,15 @@ pub fn run(config: Config, problems: &[Problem]) -> Result<()> {
         gesture: None,
         hover: None,
         cursor: CursorIcon::Default,
+        new: !history_path().exists() && !welcomed_path().exists(),
         exit: false,
     };
 
     app.settle_ui();
     app.tell(problems);
+    if again {
+        app.ui.warn(Flash::Failed("isle crashed, and started again".into()));
+    }
 
     while !app.exit {
         let now = Instant::now();
@@ -409,6 +423,13 @@ impl App {
         }
     }
 
+    /// Once is enough.
+    fn welcomed(&self) -> Result<()> {
+        let path = welcomed_path();
+        std::fs::create_dir_all(path.parent().context("no state directory")?)?;
+        Ok(std::fs::write(path, "")?)
+    }
+
     fn event(&mut self, event: Event) {
         let now = Instant::now();
         match event {
@@ -418,6 +439,10 @@ impl App {
                 self.dirty = true;
             }
             Event::Command(Command::Border(border)) => self.config.border = Some(border),
+            Event::Command(Command::Welcome) => {
+                self.ui.close(now);
+                self.ui.show_flash(Flash::Welcome, &self.model, now);
+            }
             Event::Command(Command::Volume(by)) => {
                 self.act(Action::VolumeStep(by));
                 // At the end of the range nothing changes. Showing that is
@@ -442,6 +467,8 @@ impl App {
                     self.act(Action::DismissNote(id));
                 } else if self.ui.end_alarm(now) {
                     self.act(Action::StopTimer);
+                } else if self.ui.flash() == Some(&Flash::Welcome) {
+                    self.ui.dismiss(now);
                 }
             }
             Event::Command(Command::Open) if self.ui.target_note().is_some() => {
@@ -498,6 +525,8 @@ impl App {
                 let hypr = matches!(event, Event::Hypr(_));
                 let news = matches!(event, Event::Player(_) | Event::Timer(_));
                 let timed = matches!(event, Event::Timer(Some(Timer::Running(_))));
+                // The first keys to know are the ones that Hyprland has.
+                let greets = matches!(event, Event::Shortcuts(_)) && std::mem::take(&mut self.new);
                 let active = |m: &Model| m.hypr.focused().map(|m| m.workspace.clone());
                 let track = |m: &Model| m.player.as_ref().map(|p| p.id.clone());
                 let (before, played) = (active(&self.model), track(&self.model));
@@ -508,6 +537,13 @@ impl App {
                 if let Some(flash) = self.model.apply(event) {
                     self.touch_clock(now);
                     self.ui.show_flash(flash, &self.model, now);
+                }
+                if greets {
+                    self.touch_clock(now);
+                    self.ui.show_flash(Flash::Welcome, &self.model, now);
+                    if let Err(e) = self.welcomed() {
+                        eprintln!("isle: cannot remember the welcome: {e:#}");
+                    }
                 }
                 if self.model.seeking.is_some() && track(&self.model) != played {
                     // The song ended below the pointer. The next one has not
@@ -640,8 +676,16 @@ impl App {
         }
     }
 
+    /// The same for the keys that come later.
+    fn told(&self, now: Instant) -> f32 {
+        match self.told_at.filter(|_| self.config.motion) {
+            Some(at) => reveal(now.saturating_duration_since(at)),
+            None => 1.0,
+        }
+    }
+
     fn moving(&self, now: Instant) -> bool {
-        self.typed_out(now) < 1.0 || !self.motion.settled()
+        self.typed.min(self.typed_out(now)).min(self.told(now)) < 1.0 || !self.motion.settled()
     }
 
     fn cursor_on(&self, now: Instant) -> bool {
@@ -738,6 +782,10 @@ impl App {
             let mut scene = views::scene(&self.ui, &self.model, &self.config.colors);
             scene.border = self.config.border();
             scene.style = self.config.style;
+            match scene.hints.is_empty() {
+                true => self.told_at = None,
+                false => _ = self.told_at.get_or_insert(now),
+            }
             if scene != self.scene {
                 // The load has nothing to do with the volume, so neither may
                 // start where the other one was.
@@ -849,6 +897,7 @@ impl App {
                 reveal: 1.0,
                 cursor_on: false,
                 gauges: &gauges,
+                hinted: 1.0,
                 hover: None,
                 radius: self.config.radius,
                 line,
@@ -1204,6 +1253,7 @@ impl App {
             reveal: self.typed_out(now),
             cursor_on: self.cursor_on(now),
             gauges: &gauges,
+            hinted: self.told(now),
             hover: self.hover.as_ref().filter(|_| !hiding),
             radius: self.config.radius,
             line: &line,
@@ -1220,6 +1270,7 @@ impl App {
 
         island.present(&buffer, paint.extent(), input, (w, h), &self.compositor, &self.qh, now)?;
         self.dirty = false;
+        self.typed = self.typed_out(now).min(self.told(now));
         Ok(())
     }
 
@@ -1282,6 +1333,7 @@ impl App {
                 self.ui.end_alarm(now);
                 self.change_timer(|_| None, now);
             }
+            Action::Dismiss => self.ui.dismiss(now),
             Action::TurnMonth(by) => self.ui.turn_month(*by),
             Action::PickDay(day) => self.ui.pick_day(*day, &self.model),
             Action::FocusPlan(at) => self.ui.focus(PanelItem::Plan(*at)),

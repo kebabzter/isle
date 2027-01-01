@@ -234,6 +234,16 @@ pub fn history_path() -> PathBuf {
     xdg("XDG_STATE_HOME", ".local/state").join("history.json")
 }
 
+/// This file is there once isle has introduced itself.
+pub fn welcomed_path() -> PathBuf {
+    xdg("XDG_STATE_HOME", ".local/state").join("welcomed")
+}
+
+/// When and where isle crashed.
+pub fn crashes_path() -> PathBuf {
+    xdg("XDG_STATE_HOME", ".local/state").join("crashes")
+}
+
 /// The file with the settings.
 pub fn path() -> PathBuf {
     xdg("XDG_CONFIG_HOME", ".config").join("config.toml")

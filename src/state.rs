@@ -56,6 +56,8 @@ pub enum Action {
     ResetTimer,
     /// Put away one that is over.
     StopTimer,
+    /// Put away what is on show.
+    Dismiss,
     /// Show what is planned on a day.
     PickDay(Date),
     /// Show all about something planned on that day.
@@ -497,6 +499,8 @@ pub enum Flash {
         /// How many others began at the same moment.
         more: usize,
     },
+    /// The first thing that anyone sees of isle.
+    Welcome,
     /// Something could not be started.
     Failed(String),
     /// A notification, by its id.
@@ -515,6 +519,7 @@ impl Flash {
             Flash::Timer => 1800,
             Flash::Track | Flash::Urgent { .. } => 2800,
             Flash::BatteryLow(_) | Flash::Failed(_) => 6000,
+            Flash::Welcome => 30_000,
             // Whoever set it may be away. It waits until someone has seen it.
             Flash::TimerDone => 12 * 3_600_000,
         })
@@ -545,13 +550,18 @@ impl Flash {
 
     /// Warnings wait for their turn instead of getting lost.
     fn is_warning(&self) -> bool {
-        matches!(self, Flash::BatteryLow(_) | Flash::TimerDone | Flash::Failed(_))
+        matches!(self, Flash::BatteryLow(_) | Flash::TimerDone | Flash::Welcome | Flash::Failed(_))
     }
 
-    /// Whether the others have to wait for this. Nobody knows how long the end
-    /// of the timer stays, so that one waits for them.
+    /// Whether the others have to wait for this. What stays for long waits for
+    /// them instead.
     fn keeps_others_out(&self) -> bool {
-        self.is_warning() && *self != Flash::TimerDone
+        self.is_warning() && !self.stays()
+    }
+
+    /// Whether this stays until someone has seen it, and can be clicked away.
+    fn stays(&self) -> bool {
+        matches!(self, Flash::TimerDone | Flash::Welcome)
     }
 
     /// Whether a warning that had to wait is still worth showing.
@@ -657,6 +667,8 @@ pub enum Command {
     Radius(f32),
     /// Try another outline until the next start.
     Border(Border),
+    /// Introduce isle once more.
+    Welcome,
     Quit,
 }
 
@@ -1139,6 +1151,8 @@ impl Help {
     pub const ALL: [Help; 3] = [Help::Anywhere, Help::Panel, Help::Launcher];
 }
 
+/// Who has not pressed a key for this long may not know which ones there are.
+const HESITATION: Duration = Duration::from_secs(1);
 const DWELL: Duration = Duration::from_millis(120);
 /// For this long after closing, a resting pointer does not open the bar.
 const REARM: Duration = Duration::from_secs(1);
@@ -1218,6 +1232,10 @@ pub struct Ui {
     pub patience: Option<Duration>,
     /// When someone last did something with the island.
     touched: Option<Instant>,
+    /// What is open, since when, and whether it tells its keys by now.
+    place: (View, Slide),
+    came: Option<Instant>,
+    pub hinted: bool,
 }
 
 impl Ui {
@@ -1255,6 +1273,9 @@ impl Ui {
             workspaces: None,
             patience: None,
             touched: None,
+            place: (View::Hidden, Slide::Time),
+            came: None,
+            hinted: false,
         }
     }
 
@@ -1286,6 +1307,12 @@ impl Ui {
     }
 
     /// When nobody will have used what is open for too long.
+    /// When to tell the keys of what is open.
+    fn hint_at(&self) -> Option<Instant> {
+        let waits = matches!(self.page, View::Panel | View::Launcher) && !self.hinted;
+        self.came.max(self.touched).filter(|_| waits).map(|at| at + HESITATION)
+    }
+
     fn idle_at(&self) -> Option<Instant> {
         (self.page != View::Hidden).then(|| Some(self.touched? + self.patience?)).flatten()
     }
@@ -1348,7 +1375,7 @@ impl Ui {
     /// not catch a click that was meant for a browser tab. Notifications do,
     /// as there is something to click.
     pub fn is_ghost(&self) -> bool {
-        let clicks = self.note().is_some() || self.flash() == Some(&Flash::TimerDone);
+        let clicks = self.note().is_some() || self.flash().is_some_and(Flash::stays);
         self.view() == View::Flash && self.page == View::Hidden && !clicks
     }
 
@@ -1416,7 +1443,7 @@ impl Ui {
         if self.page == View::Hidden && on.is_none() {
             self.monitor = monitor.name.clone();
         }
-        if self.flash() == Some(&Flash::TimerDone) {
+        if self.flash().is_some_and(Flash::stays) {
             // It comes back after this.
             self.drop_flash();
         }
@@ -1750,6 +1777,8 @@ impl Ui {
             self.monitor = monitor;
         }
         self.clear();
+        // Who opens something knows how to.
+        self.waiting.retain(|w| *w != Flash::Welcome);
         self.page = page;
         self.edge = None;
         self.item = None;
@@ -2002,6 +2031,12 @@ impl Ui {
     /// Let time pass. Returns whether anything visible changed.
     pub fn tick(&mut self, model: &Model, now: Instant) -> bool {
         let before = self.view();
+        if self.place != (self.page, self.slide) {
+            self.place = (self.page, self.slide);
+            (self.came, self.hinted) = (Some(now), false);
+        }
+        // Once they are there they stay, as coming and going would distract.
+        self.hinted |= self.hint_at().is_some_and(|at| now >= at);
         let over = |until: &mut Instant| now >= *until;
         self.echo.take_if(|(_, until)| over(until));
         self.adjusting.take_if(over);
@@ -2071,7 +2106,8 @@ impl Ui {
         let passing = passing.into_iter().filter(|_| !self.pinned);
         let edge = self.edge.as_ref().map(|(_, at)| *at);
         let echo = self.echo.as_ref().map(|(_, at)| *at);
-        [edge, echo, self.adjusting, self.hide_at, self.workspaces_at, self.idle_at()]
+        let hint = self.hint_at();
+        [edge, echo, hint, self.adjusting, self.hide_at, self.workspaces_at, self.idle_at()]
             .into_iter()
             .chain(passing)
             .flatten()
@@ -2124,6 +2160,9 @@ mod tests {
             }
             let view = ui.view();
             assert_ne!(view, View::Hidden);
+            ui.tick(&m, t);
+            // It has told its keys by then.
+            ui.hinted = true;
             ui.touch(t + MS(3000));
             assert_eq!(ui.next_deadline(), Some(t + MS(8000)), "{view:?}");
             ui.tick(&m, t + MS(7990));
@@ -2142,6 +2181,52 @@ mod tests {
         ui.patience = None;
         ui.tick(&m, t + MS(60_000));
         assert_eq!(ui.view(), View::Bar);
+    }
+
+    #[test]
+    fn who_hesitates_learns_the_keys() {
+        let (mut ui, t) = ui();
+        let m = model(false);
+        ui.command(Command::Panel(Some(Slide::Time)), &m, t);
+        ui.tick(&m, t);
+        assert_eq!(ui.next_deadline(), Some(t + MS(1000)));
+        // Who presses keys knows some already.
+        ui.touch(t + MS(900));
+        ui.tick(&m, t + MS(1800));
+        assert!(!ui.hinted);
+        ui.tick(&m, t + MS(1900));
+        assert!(ui.hinted);
+        // They do not come and go.
+        ui.touch(t + MS(2000));
+        ui.tick(&m, t + MS(2100));
+        assert!(ui.hinted);
+        // The next slide has others.
+        ui.show_slide(Slide::System);
+        ui.tick(&m, t + MS(2200));
+        assert!(!ui.hinted);
+        ui.tick(&m, t + MS(3200));
+        assert!(ui.hinted);
+    }
+
+    #[test]
+    fn the_welcome_stays_until_isle_is_used() {
+        let (mut ui, t) = ui();
+        let m = model(false);
+        ui.show_flash(Flash::Welcome, &m, t);
+        assert!(!ui.is_ghost(), "a click puts it away");
+        // Something short goes first, and then it is back.
+        ui.show_flash(Flash::Volume, &m, t + MS(1000));
+        assert_eq!(ui.flash(), Some(&Flash::Volume));
+        ui.tick(&m, t + MS(2400));
+        assert_eq!(ui.flash(), Some(&Flash::Welcome));
+        ui.command(Command::Launch(Mode::Apps), &m, t + MS(3000));
+        ui.close(t + MS(4000));
+        ui.tick(&m, t + MS(4000));
+        assert_eq!((ui.view(), ui.flash()), (View::Hidden, None));
+        // Nobody has to do anything about it.
+        ui.show_flash(Flash::Welcome, &m, t + MS(5000));
+        ui.tick(&m, t + MS(35_000));
+        assert_eq!(ui.view(), View::Hidden);
     }
 
     #[test]

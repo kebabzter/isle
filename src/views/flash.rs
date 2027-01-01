@@ -112,6 +112,13 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
             s.hits.push(Hit { col: -1.0, row: -1.5, cols, rows: 3.0, click, ..Hit::default() });
             word(&mut s, more, 0.0, "+5 min", Action::StartTimer(5), t);
         }
+        Flash::Welcome => {
+            title("welcome to isle", t.bright);
+            (s.rows, s.pad_y) = (help::first(&mut s, model, t), 9);
+            let (cols, rows) = (s.cols as f32 + 2.0, s.rows + 2.0);
+            let click = Some(Action::Dismiss);
+            s.hits.push(Hit { col: -1.0, row: -1.5, cols, rows, click, ..Hit::default() });
+        }
         // It has a view of its own.
         Flash::Note { .. } => {}
         Flash::Failed(why) => {
@@ -167,7 +174,9 @@ pub fn echo(flash: &Flash, model: &Model, t: &Theme) -> (String, Rgb) {
             (fit(&text.unwrap_or_default(), 18), t.plum)
         }
         // Warnings wait until they can be shown in full.
-        Flash::BatteryLow(_) | Flash::TimerDone | Flash::Failed(_) => (String::new(), t.red),
+        Flash::BatteryLow(_) | Flash::TimerDone | Flash::Welcome | Flash::Failed(_) => {
+            (String::new(), t.red)
+        }
     };
     (fit_left(&text, 18), color)
 }

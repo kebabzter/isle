@@ -256,6 +256,9 @@ pub struct Scene {
     pub title: Vec<(String, Rgb)>,
     /// Label set into the top frame line, right aligned.
     pub note: Option<(String, Rgb)>,
+    /// Keys and what they do, in the place of the note if there is none. What
+    /// does not fit is left out, from the end.
+    pub hints: Vec<(&'static str, &'static str)>,
     /// Page dots in the bottom frame line: which one is lit, out of how many.
     pub dots: Option<(usize, usize)>,
     /// Frame colour, if not the usual one.
@@ -357,7 +360,7 @@ impl Scene {
     }
 
     fn titled(&self) -> bool {
-        !self.title.is_empty() || self.note.is_some()
+        !self.title.is_empty() || self.note.is_some() || !self.hints.is_empty()
     }
 
     /// Distance from the top of the box to its line.
@@ -466,6 +469,8 @@ pub struct Paint<'a> {
     /// How much of the content has been typed out, from 0 to 1.
     pub reveal: f32,
     pub cursor_on: bool,
+    /// How much of the hints has been typed out, from 0 to 1.
+    pub hinted: f32,
     /// Values of the gauges while they glide to new ones. Those that are not
     /// here show their own.
     pub gauges: &'a [f32],
@@ -1044,6 +1049,36 @@ impl Paint<'_> {
             if start >= x {
                 label(canvas, start, text, *color);
             }
+            return;
+        }
+        let long = |(key, does): &(&str, &str)| cells(key) + 1 + cells(does);
+        let (mut hints, mut total) = (Vec::new(), 0);
+        for hint in &self.scene.hints {
+            let more = long(hint) + if hints.is_empty() { 0 } else { 2 };
+            if x + (total + more + 2) as i32 * cell.w > end {
+                break;
+            }
+            total += more;
+            hints.push(hint);
+        }
+        if hints.is_empty() {
+            return;
+        }
+        let start = end - (total as i32 + 2) * cell.w;
+        if on_line {
+            canvas.fill(Rect::new(start, line.y, (total as i32 + 2) * cell.w, LINE), t.base);
+        }
+        let shown = (total as f32 * self.hinted).ceil() as usize;
+        let mut at = 0;
+        for (key, does) in hints {
+            for (text, bold, color) in [(key, true, t.text), (does, false, t.dim)] {
+                for (i, g) in grid(text).filter(|(i, _)| at + i < shown) {
+                    let x = start + (at + i + 1) as i32 * cell.w;
+                    fonts.draw(canvas, x, y, g, bold, color);
+                }
+                at += cells(text) + 1;
+            }
+            at += 1;
         }
     }
 }

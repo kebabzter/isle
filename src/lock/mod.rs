@@ -29,7 +29,7 @@ use rustix::{
     thread::set_name,
 };
 
-use crate::{config::Config, ipc, sources::hyprland};
+use crate::{config::Config, ipc, keeper, sources::hyprland};
 
 /// Name of the process, for scripts that want to know whether it runs.
 const NAME: &std::ffi::CStr = c"isle-lock";
@@ -134,6 +134,7 @@ pub fn stay(now: bool) -> Result<()> {
     // Go on without the terminal that this was started from.
     let _ = setsid();
     let _ = set_name(NAME);
+    keeper::report_panics();
     let open = open_signal()?;
     let Some(claim) = Claim::new()? else {
         say_locked();

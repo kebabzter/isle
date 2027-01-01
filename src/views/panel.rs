@@ -43,10 +43,49 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
     if let Some(flash) = ui.echo() {
         s.note = Some(flash::echo(flash, model, t));
     }
+    if ui.hinted && s.hints.is_empty() {
+        s.hints = hints(slide, focus, model);
+    }
     let slides = ui.slides(model);
     let lit = slides.iter().position(|s| *s == slide).unwrap_or(0);
     s.page_dots(lit, slides.into_iter().map(Action::Show).collect());
     s
+}
+
+/// The keys that someone may look for on a slide, the most useful ones first.
+fn hints(
+    slide: Slide,
+    focus: Option<PanelItem>,
+    model: &Model,
+) -> Vec<(&'static str, &'static str)> {
+    const TAB: (&str, &str) = ("tab", "next");
+    match slide {
+        Slide::Music => match &model.player {
+            None => vec![("space", "open"), TAB],
+            Some(p) => {
+                let toggle = if p.playing { "pause" } else { "play" };
+                vec![("space", toggle), ("n", "next"), ("p", "back")]
+            }
+        },
+        Slide::Sound => {
+            let Some(audio) = &model.audio else { return vec![TAB] };
+            let mute = ("m", if audio.muted { "unmute" } else { "mute" });
+            let mic = audio.mic_muted.map(|_| ("i", "mic"));
+            let out = (audio.sinks.len() > 1).then_some(("o", "output"));
+            [Some(mute), mic, out, Some(TAB)].into_iter().flatten().collect()
+        }
+        Slide::Time => match focus {
+            Some(PanelItem::Plan(_)) => vec![("h l", "day"), ("enter", "open"), TAB],
+            _ if model.agenda.is_empty() => vec![("h l", "month"), TAB],
+            _ => vec![("h l", "month"), TAB, ("j", "plans")],
+        },
+        // Its keys are on it.
+        Slide::Timer => vec![TAB],
+        Slide::System if focus.is_some() => vec![("space", "switch"), TAB],
+        Slide::System => vec![TAB],
+        Slide::Load => vec![("e", "full app"), TAB],
+        Slide::Inbox => vec![TAB],
+    }
 }
 
 fn music(s: &mut Scene, model: &Model, t: &Theme) -> f32 {

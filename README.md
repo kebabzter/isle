@@ -5,7 +5,7 @@ A dynamic island for Hyprland. It replaces your bar, launcher, notifications and
 > [!NOTE]
 > This is a personal project that I made for myself. Maintaining it is not a priority for me, so answers and fixes may take a few minutes, a while or never come. Really depends on how much free time I have. It is also vibecoded as shit, so things may or may not break, idk. So far they have worked nicely lol
 
-![The launcher, and the slides for the time, a timer and music](docs/isle.png)
+![A tour: the launcher, workspaces, music, sound, the calendar, a timer and a notification](docs/isle.gif)
 
 ## Install
 
@@ -86,7 +86,7 @@ install -Dm755 target/release/isle ~/.local/bin/isle
 
 Pull requests are welcome, and so are forks if I am too slow.
 
-- **Bug:** open an issue with your Hyprland version, what you did, and what `isle` prints when you start it in a terminal.
+- **Bug:** open an issue with your Hyprland version, what you did, and what `isle` prints when you start it in a terminal. If it crashed, add `~/.local/state/isle/crashes`, which only says when and where.
 - **Small fix:** open a pull request.
 - **New feature:** open an issue first. isle should stay minimal, so I may say no.
 

@@ -138,6 +138,22 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
     s
 }
 
+/// The first keys to know. Returns the height.
+pub fn first(s: &mut Scene, model: &Model, t: &Theme) -> f32 {
+    const FIRST: [(&str, &str); 3] =
+        [("apps", "open an app"), ("panel", "sound, music, calendar.."), ("keys", "all the keys")];
+    let rows = anywhere(&FIRST, &model.shortcuts, false);
+    let (top, last) = if rows.is_empty() {
+        s.text(0.0, 0.0, "hyprland has no keys for isle yet", t.text);
+        (1.0, "run `isle setup` in a terminal")
+    } else {
+        (columns(s, vec![rows], t), "or rest the pointer up here")
+    };
+    s.text(0.0, top + 0.5, last, t.dim);
+    s.cols = s.cols.max(cells(last) as u16).max(if top == 1.0 { 33 } else { 0 });
+    top + 1.5
+}
+
 fn fixed(keys: &[(&str, &str, &'static str)]) -> Vec<Row> {
     let row = |(mods, key, does): &(&str, &str, &'static str)| Row {
         mods: (*mods).into(),

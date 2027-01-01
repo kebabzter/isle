@@ -22,7 +22,7 @@ use crate::{
     views,
 };
 
-pub const SAMPLES: [&str; 101] = [
+pub const SAMPLES: [&str; 120] = [
     "bar",
     "ws",
     "ws-many",
@@ -124,6 +124,25 @@ pub const SAMPLES: [&str; 101] = [
     "bar-unread",
     "bar-unread-dnd",
     "bar-unread-vol",
+    "welcome",
+    "welcome-none",
+    "hint-music",
+    "hint-music-none",
+    "hint-sound",
+    "hint-sound-many",
+    "hint-time",
+    "hint-plans",
+    "hint-plans-focus",
+    "hint-timer-set",
+    "hint-system",
+    "hint-system-bt",
+    "hint-load",
+    "hint-inbox",
+    "hint-inbox-few",
+    "hint-inbox-one",
+    "hint-inbox-empty",
+    "hint-apps",
+    "hint-clipboard",
 ];
 
 /// The keys from `contrib/hyprland.lua`.
@@ -347,6 +366,12 @@ fn plan(m: &mut Model) {
 }
 
 pub fn sample(name: &str) -> Result<(Model, Ui)> {
+    if let Some(name) = name.strip_prefix("hint-") {
+        // The same after a moment without a key.
+        let (m, mut ui) = sample(name)?;
+        ui.hinted = true;
+        return Ok((m, ui));
+    }
     let mut m = model();
     let mut ui = Ui::new(launcher(Mode::Apps, ""));
     ui.monitor = "eDP-1".into();
@@ -762,18 +787,19 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
         }
         "pdf" => ui.command(Command::Launch(Mode::Pdf), &m, now),
         "projects" => ui.command(Command::Launch(Mode::Projects), &m, now),
+        "welcome" | "welcome-none" => {
+            if name == "welcome" {
+                m.shortcuts = SHORTCUTS.map(shortcut).to_vec();
+            }
+            flash(&m, Flash::Welcome);
+        }
         "help" | "help-mixed" | "help-none" => {
-            let key = |(command, mods, name): (&str, u32, &str)| Shortcut {
-                command: command.into(),
-                mods,
-                name: name.into(),
-            };
             m.shortcuts = match name {
                 "help-none" => Vec::new(),
-                _ => SHORTCUTS.map(key).to_vec(),
+                _ => SHORTCUTS.map(shortcut).to_vec(),
             };
             if name == "help-mixed" {
-                m.shortcuts.push(key(("inbox", 12, "Return")));
+                m.shortcuts.push(shortcut(("inbox", 12, "Return")));
             }
             ui.command(Command::Keys, &m, now);
         }
@@ -792,6 +818,10 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
         _ => bail!("unknown view {name:?}, expected one of: all {}", SAMPLES.join(" ")),
     }
     Ok((m, ui))
+}
+
+fn shortcut((command, mods, name): (&str, u32, &str)) -> Shortcut {
+    Shortcut { command: command.into(), mods, name: name.into() }
 }
 
 /// Render `name` as it looks `at` after it starts to open.
@@ -833,6 +863,7 @@ fn render(name: &str, at: Option<Duration>, config: &Config, fonts: &mut Fonts) 
         shift: 0,
         cursor_on: true,
         gauges: &[],
+        hinted: 1.0,
         hover: None,
         radius: config.radius,
         line: &line,

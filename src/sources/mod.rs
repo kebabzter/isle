@@ -16,6 +16,7 @@ mod settings;
 pub mod timer;
 
 use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -44,7 +45,10 @@ fn watch(name: &'static str, mut run: impl FnMut() -> Result<()> + Send + 'stati
         let mut last = String::new();
         loop {
             let start = Instant::now();
-            if let Err(e) = run() {
+            // Without this, a crash would end the thread, and nothing would say
+            // that the news stopped.
+            let result = catch_unwind(AssertUnwindSafe(&mut run));
+            if let Err(e) = result.unwrap_or_else(|_| bail!("it crashed")) {
                 let text = format!("{e:#}");
                 // Say it once, not on every retry.
                 if text != last {

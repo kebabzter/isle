@@ -4,6 +4,7 @@ mod config;
 mod gesture;
 mod ical;
 mod ipc;
+mod keeper;
 mod keys;
 mod launch;
 mod line;
@@ -60,6 +61,7 @@ Without a command, isle runs the island. Commands talk to the running one:
            try another corner radius, 0 is square
   border frame, edge, hairline or none
            try another outline until the next start
+  welcome  show the first keys to know, as after the installation
   quit     stop the island
 
   setup [--yes] [--undo]
@@ -105,10 +107,9 @@ fn run(args: &[&str]) -> Result<()> {
             }
             preview::run(name, &out, at, &config)
         }
-        [] => {
-            let (config, problems) = Config::load();
-            shell::run(config, &problems)
-        }
+        [] => keeper::keep(),
+        [keeper::ISLAND] => keeper::island(false),
+        [keeper::ISLAND, keeper::AGAIN] => keeper::island(true),
         ["config"] => {
             print!("{}", config::EXAMPLE);
             Ok(())

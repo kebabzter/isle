@@ -28,14 +28,12 @@ pub fn slide(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
     let page = ui.inbox_page(model);
     let len = model.notes.len();
     // Which part of a longer list this is.
-    s.note = Some(if len > INBOX {
-        (format!("{}-{}/{len}", page.start + 1, page.end), t.dim)
+    if len > INBOX {
+        s.note = Some((format!("{}-{}/{len}", page.start + 1, page.end), t.dim));
     } else {
-        ("clear".into(), t.dim)
-    });
-    if len <= INBOX {
+        s.hints = vec![("shift x", "clear")];
         let click = Some(Action::ClearNotes);
-        let (col, cols) = (cols as f32 - 5.5, 6.5);
+        let (col, cols) = (cols as f32 - 13.5, 14.5);
         s.hits.push(Hit { col, row: -1.2, cols, rows: 1.1, click, ..Hit::default() });
     }
 
@@ -81,7 +79,20 @@ pub fn slide(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
     };
     y += 0.5;
     s.ops.push(Op::Rule { col: 0.0, row: y - 0.12, cells: Some(cols as u16) });
-    let words = note::words(note);
+    let mut words = note::words(note);
+    // With more than one thing to do, `enter` does the one that is marked.
+    let only = words.len() <= 2;
+    let keys: Vec<&str> = words
+        .iter()
+        .map(|(_, action)| match action {
+            Action::OpenNote(_) if only => "enter",
+            Action::DismissNote(_) => "x",
+            _ => "",
+        })
+        .collect();
+    for ((text, _), key) in words.iter_mut().zip(&keys).filter(|(_, key)| !key.is_empty()) {
+        *text = format!("{key} {text}");
+    }
     let (places, rows) = note::flow(&words, cols, GAP);
     let lines = detail(note, cols, note::TALLEST - listed - rows);
     let below = if lines.is_empty() { 0.2 } else { lines.len() as f32 + 0.5 };
@@ -95,7 +106,7 @@ pub fn slide(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
     }
     y += below;
     // `h` and `l` go through these.
-    for ((text, action), (col, row)) in words.into_iter().zip(places) {
+    for (((text, action), (col, row)), key) in words.into_iter().zip(places).zip(keys) {
         let row = y + row;
         match action {
             Action::Offer(id, i) if focus == Some(PanelItem::NoteAction(id, i)) => {
@@ -103,7 +114,8 @@ pub fn slide(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
                 s.ops.push(Op::Mark { col, row });
                 s.click(col - 1.0, row, cells(&text) as f32 + 2.0, action);
             }
-            _ => word(s, col, row, &text, action, t),
+            _ if key.is_empty() => word(s, col, row, &text, action, t),
+            _ => keyed(s, col, row, key, &text[key.len() + 1..], action, t),
         }
     }
     y + rows as f32

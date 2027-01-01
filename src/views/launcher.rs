@@ -15,14 +15,22 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
     let l = &ui.launcher;
     let mode = l.mode();
     let tab = |m: Mode| (m.name().to_owned(), if m == mode { t.bright } else { t.dim });
+    // Who types knows what to do.
+    let helps = ui.hinted && l.query().is_empty();
     let mut s = Scene {
         cols: COLS,
         pad_y: 6,
         title: Mode::ALL.map(tab).to_vec(),
-        note: Some(match ui.echo() {
-            Some(flash) => flash::echo(flash, model, t),
-            None => (format!("{}/{}", l.matches(), l.total()), t.dim),
-        }),
+        note: match ui.echo() {
+            Some(flash) => Some(flash::echo(flash, model, t)),
+            None if helps => None,
+            None => Some((format!("{}/{}", l.matches(), l.total()), t.dim)),
+        },
+        hints: match mode {
+            _ if !helps => Vec::new(),
+            Mode::Clipboard => vec![("tab", "next list"), ("ctrl x", "forget")],
+            _ => vec![("tab", "next list")],
+        },
         ..Scene::default()
     };
     // The labels in the frame are tabs. Where they start depends a little on
