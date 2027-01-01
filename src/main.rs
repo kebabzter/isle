@@ -31,6 +31,7 @@ Without a command, isle runs the island. Commands talk to the running one:
   panel    open or close the panel where it was last
   music, sound, time, system, load, inbox
            open the panel at this slide, or close it
+  keys     show the keys of isle, or go back
   peek     show the bar for a moment
   hold     show the workspaces if no release follows shortly
   release  hide the workspaces again

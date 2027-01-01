@@ -2,6 +2,7 @@
 
 mod bar;
 mod flash;
+mod help;
 mod inbox;
 mod launcher;
 mod note;
@@ -26,6 +27,7 @@ pub fn scene(ui: &Ui, model: &Model, theme: &Theme) -> Scene {
         (View::Bar | View::Flash, _) => bar::scene(ui, model, theme),
         (View::Panel, _) => panel::scene(ui, model, theme),
         (View::Launcher, _) => launcher::scene(ui, model, theme),
+        (View::Help, _) => help::scene(ui, model, theme),
     }
 }
 
@@ -36,7 +38,7 @@ pub fn animates(ui: &Ui, model: &Model) -> bool {
         View::Bar => playing,
         View::Panel => playing && ui.slide() == Slide::Music,
         View::Flash => ui.flash() == Some(&Flash::Track),
-        View::Hidden | View::Workspaces | View::Launcher => false,
+        View::Hidden | View::Workspaces | View::Launcher | View::Help => false,
     }
 }
 

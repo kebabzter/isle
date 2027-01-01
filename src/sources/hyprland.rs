@@ -16,7 +16,7 @@ use super::{Tx, watch};
 use crate::{
     ipc,
     launch::{Window, belongs},
-    state::{Call, Command, Event, Hypr, Monitor, Workspace},
+    state::{Call, Command, Event, Hypr, Monitor, Shortcut, Workspace},
 };
 
 fn socket(name: &str) -> Result<PathBuf> {
@@ -231,6 +231,7 @@ fn follow(tx: &Tx) -> Result<()> {
     let mut events = UnixStream::connect(socket(".socket2.sock")?)?;
     let mut seen = Seen::default();
     tx.send(Event::Hypr(query(&mut seen)?))?;
+    tx.send(Event::Shortcuts(shortcuts()))?;
     let mut pending = Vec::new();
     let mut chunk = [0; 4096];
     loop {
@@ -256,10 +257,34 @@ fn follow(tx: &Tx) -> Result<()> {
                 .fold(String::new(), |all, line| all + line + "\n");
             thread::spawn(move || focus_window(&address));
         }
+        if lines.lines().any(|l| l.starts_with("configreloaded>>")) {
+            tx.send(Event::Shortcuts(shortcuts()))?;
+        }
         if digest(&lines, &mut seen) {
             tx.send(Event::Hypr(query(&mut seen)?))?;
         }
     }
+}
+
+/// The keys that lead to isle.
+fn shortcuts() -> Vec<Shortcut> {
+    request("j/binds").map(|binds| described(&binds)).unwrap_or_default()
+}
+
+/// With a config in Lua, Hyprland does not say what a key does. So those for
+/// isle have the command as their description, such as `isle apps`.
+fn described(binds: &str) -> Vec<Shortcut> {
+    #[derive(Deserialize)]
+    struct Bind {
+        modmask: u32,
+        key: String,
+        #[serde(default)]
+        description: String,
+    }
+    let binds: Vec<Bind> = serde_json::from_str(binds).unwrap_or_default();
+    let command = |b: &Bind| Some(b.description.strip_prefix("isle ")?.trim().to_owned());
+    let shortcut = |b: Bind| Some(Shortcut { command: command(&b)?, mods: b.modmask, name: b.key });
+    binds.into_iter().filter_map(shortcut).collect()
 }
 
 /// Commands sent through Hyprland itself with `hl.dsp.event("isle hold")`. This
@@ -616,6 +641,18 @@ mod tests {
         let lines =
             "custom>>isle hold\ncustom>>other hold\ncustom>>isle nonsense\ncustom>>isle release\n";
         assert_eq!(commands(lines).collect::<Vec<_>>(), [Command::Hold, Command::Release]);
+    }
+
+    #[test]
+    fn finds_its_own_keys() {
+        let binds = r#"[
+            {"modmask": 64, "key": "Q", "description": "", "dispatcher": "HL.Dispatcher(exec_cmd)", "arg": "7"},
+            {"modmask": 65, "key": "P", "description": "isle pdf", "dispatcher": "HL.Dispatcher(exec_cmd)", "arg": "8"},
+            {"modmask": 64, "key": "E", "description": "an isle of files"}
+        ]"#;
+        let pdf = Shortcut { command: "pdf".into(), mods: 65, name: "P".into() };
+        assert_eq!(described(binds), [pdf]);
+        assert_eq!(described("unknown request"), []);
     }
 
     #[test]

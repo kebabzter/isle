@@ -42,6 +42,7 @@ pub fn parse(line: &str) -> Option<Command> {
     }
     Some(match line {
         "panel" => Command::Panel(None),
+        "keys" => Command::Keys,
         "peek" => Command::Peek,
         "hold" => Command::Hold,
         "release" => Command::Release,

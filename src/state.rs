@@ -54,6 +54,8 @@ pub enum Action {
     OpenTool,
     Pick(usize),
     SwitchMode(Mode),
+    /// Turn the help to this page.
+    Help(Help),
     /// Do what a notification is about, or one of the other things it offers.
     OpenNote(u32),
     Offer(u32, usize),
@@ -216,6 +218,55 @@ pub enum Net {
     },
     /// Connected through something else, such as a phone or a VPN.
     Other(String),
+}
+
+/// A key that Hyprland has for a command of isle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shortcut {
+    pub command: String,
+    /// The modifiers, as Hyprland counts them.
+    pub mods: u32,
+    /// The name of the key, as the settings have it.
+    pub name: String,
+}
+
+impl Shortcut {
+    const SUPER: u32 = 64;
+
+    pub fn has_super(&self) -> bool {
+        self.mods & Self::SUPER != 0
+    }
+
+    /// The modifiers in words, without the main one if that goes without saying.
+    pub fn mods(&self, bare: bool) -> String {
+        let all = [(Self::SUPER, "super"), (4, "ctrl"), (8, "alt"), (1, "shift")];
+        let held = all.iter().filter(|(bit, _)| self.mods & bit != 0);
+        let told = held.filter(|(bit, _)| !(bare && *bit == Self::SUPER));
+        told.map(|(_, name)| *name).collect::<Vec<_>>().join(" ")
+    }
+
+    pub fn key(&self) -> String {
+        let name = self.name.to_lowercase();
+        match name.as_str() {
+            // The main key all by itself.
+            "super_l" | "super_r" => "hold",
+            "return" => "enter",
+            "escape" => "esc",
+            "slash" => "/",
+            "backslash" => "\\",
+            "period" => ".",
+            "comma" => ",",
+            "semicolon" => ";",
+            "apostrophe" => "'",
+            "minus" => "-",
+            "equal" => "=",
+            "grave" => "`",
+            "bracketleft" => "[",
+            "bracketright" => "]",
+            _ => return name,
+        }
+        .into()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -424,6 +475,7 @@ pub enum Event {
     /// Whether notifications come here, or to some other program.
     Inbox(bool),
     Entries(Mode, Vec<Entry>),
+    Shortcuts(Vec<Shortcut>),
     /// Something that was asked for did not work.
     Failed(String),
     Command(Command),
@@ -433,6 +485,8 @@ pub enum Event {
 pub enum Command {
     Launch(Mode),
     Panel(Option<Slide>),
+    /// The keys of isle.
+    Keys,
     Peek,
     /// The main key went down or up.
     Hold,
@@ -488,6 +542,7 @@ pub struct Model {
     pub unix: i64,
     pub instant: Instant,
     pub hypr: Hypr,
+    pub shortcuts: Vec<Shortcut>,
     pub audio: Option<Audio>,
     pub battery: Option<Battery>,
     pub brightness: Option<f32>,
@@ -518,6 +573,7 @@ impl Model {
             unix,
             instant: Instant::now(),
             hypr: Hypr::default(),
+            shortcuts: Vec::new(),
             audio: None,
             battery: None,
             brightness: None,
@@ -641,6 +697,10 @@ impl Model {
                 let mut fresh = self.hypr.calls.iter().rev().filter(|c| !known(c));
                 let Call { app, workspace, .. } = fresh.next()?.clone();
                 Some(Flash::Urgent { app, workspace, more: fresh.count() })
+            }
+            Event::Shortcuts(new) => {
+                self.shortcuts = new;
+                None
             }
             Event::Audio(new) => {
                 let new = new.map(|a| self.reconcile(a));
@@ -846,6 +906,19 @@ pub enum View {
     Flash,
     Panel,
     Launcher,
+    Help,
+}
+
+/// A page of the help: keys that work anywhere, or only there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Help {
+    Anywhere,
+    Panel,
+    Launcher,
+}
+
+impl Help {
+    pub const ALL: [Help; 3] = [Help::Anywhere, Help::Panel, Help::Launcher];
 }
 
 const DWELL: Duration = Duration::from_millis(120);
@@ -890,6 +963,9 @@ pub struct Ui {
     shown: Vec<u32>,
     /// The first notification listed in the inbox.
     top: usize,
+    help: Help,
+    /// What the help covers, to go back to.
+    behind: Option<View>,
     /// News shown in the frame of the panel or the launcher.
     echo: Option<(Flash, Instant)>,
     /// The bar shows the volume gauge until then.
@@ -927,6 +1003,8 @@ impl Ui {
             aside: None,
             shown: Vec::new(),
             top: 0,
+            help: Help::Anywhere,
+            behind: None,
             echo: None,
             adjusting: None,
             pinned: false,
@@ -941,7 +1019,7 @@ impl Ui {
 
     pub fn view(&self) -> View {
         match (self.page, &self.flash) {
-            (View::Panel | View::Launcher, _) => self.page,
+            (View::Panel | View::Launcher | View::Help, _) => self.page,
             _ if self.workspaces.is_some() => View::Workspaces,
             (_, Some(_)) => View::Flash,
             (page, None) => page,
@@ -958,7 +1036,7 @@ impl Ui {
 
     /// Whether the island should own the keyboard and see outside clicks.
     pub fn is_modal(&self) -> bool {
-        matches!(self.page, View::Panel | View::Launcher)
+        matches!(self.page, View::Panel | View::Launcher | View::Help)
     }
 
     // ---- Pointer ----
@@ -1280,6 +1358,25 @@ impl Ui {
                 }
                 self.show_slide(slide);
             }
+            Command::Keys => {
+                if self.page == View::Help {
+                    return match self.behind.take() {
+                        Some(page) => (self.page, self.echo) = (page, None),
+                        None => self.close(now),
+                    };
+                }
+                self.behind = self.is_modal().then_some(self.page);
+                self.help = match self.behind {
+                    Some(View::Panel) => Help::Panel,
+                    Some(View::Launcher) => Help::Launcher,
+                    _ => Help::Anywhere,
+                };
+                match self.behind {
+                    // Everything there stays as it is.
+                    Some(_) => (self.page, self.echo) = (View::Help, None),
+                    None => self.open(View::Help, monitor),
+                }
+            }
             // With one on screen, the shell opens that.
             Command::Open => self.command(Command::Panel(Some(Slide::Inbox)), model, now),
             Command::Peek => {
@@ -1388,6 +1485,22 @@ impl Ui {
         self.hide_at = None;
         self.workspaces = None;
         self.workspaces_at = None;
+    }
+
+    // ---- Help ----
+
+    pub fn help(&self) -> Help {
+        self.help
+    }
+
+    pub fn show_help(&mut self, page: Help) {
+        self.help = page;
+    }
+
+    /// Go some pages forwards or backwards, around the end.
+    pub fn turn_help(&mut self, by: i32) {
+        let pages = Help::ALL.len() as i32;
+        self.help = Help::ALL[(self.help as i32 + by).rem_euclid(pages) as usize];
     }
 
     // ---- Panel ----
@@ -1703,6 +1816,55 @@ mod tests {
         ui.command(Command::Combo, &m, t + MS(5080));
         ui.workspace_changed(&m, t + MS(60_000));
         assert_eq!(ui.view(), View::Hidden);
+    }
+
+    #[test]
+    fn help_goes_back_to_what_it_covers() {
+        let (mut ui, t) = ui();
+        let mut m = model(false);
+        m.dnd = Some(false);
+        ui.command(Command::Keys, &m, t);
+        assert_eq!((ui.view(), ui.help(), ui.is_modal()), (View::Help, Help::Anywhere, true));
+        ui.turn_help(-1);
+        assert_eq!(ui.help(), Help::Launcher);
+        ui.turn_help(1);
+        assert_eq!(ui.help(), Help::Anywhere);
+        ui.command(Command::Keys, &m, t);
+        assert_eq!(ui.view(), View::Hidden);
+
+        // It begins with the keys for what was open, which stays as it is.
+        ui.command(Command::Launch(Mode::Pdf), &m, t);
+        ui.launcher.insert("x", None);
+        ui.command(Command::Keys, &m, t);
+        assert_eq!((ui.view(), ui.help()), (View::Help, Help::Launcher));
+        ui.command(Command::Keys, &m, t);
+        assert_eq!((ui.view(), ui.launcher.mode()), (View::Launcher, Mode::Pdf));
+        assert_eq!(ui.launcher.query(), "x");
+
+        ui.command(Command::Panel(Some(Slide::System)), &m, t);
+        ui.focus(PanelItem::Dnd);
+        ui.command(Command::Keys, &m, t);
+        assert_eq!(ui.help(), Help::Panel);
+        ui.command(Command::Keys, &m, t);
+        assert_eq!((ui.view(), ui.item(&m)), (View::Panel, Some(PanelItem::Dnd)));
+
+        // Closing it closes everything.
+        ui.command(Command::Keys, &m, t);
+        ui.close(t);
+        ui.command(Command::Keys, &m, t);
+        ui.command(Command::Keys, &m, t);
+        assert_eq!(ui.view(), View::Hidden);
+    }
+
+    #[test]
+    fn names_keys_as_they_are_on_the_keyboard() {
+        let key = |mods, name: &str| Shortcut { command: "apps".into(), mods, name: name.into() };
+        let text = |s: Shortcut, bare| (s.mods(bare), s.key());
+        assert_eq!(text(key(64, "slash"), true), (String::new(), "/".into()));
+        assert_eq!(text(key(65, "P"), true), ("shift".into(), "p".into()));
+        assert_eq!(text(key(65, "P"), false), ("super shift".into(), "p".into()));
+        assert_eq!(text(key(64, "SUPER_L"), true), (String::new(), "hold".into()));
+        assert_eq!(text(key(12, "F1"), false), ("ctrl alt".into(), "f1".into()));
     }
 
     #[test]

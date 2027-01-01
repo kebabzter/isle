@@ -20,7 +20,7 @@ use crate::{
     views,
 };
 
-pub const SAMPLES: [&str; 75] = [
+pub const SAMPLES: [&str; 80] = [
     "bar",
     "ws",
     "ws-many",
@@ -75,6 +75,11 @@ pub const SAMPLES: [&str; 75] = [
     "apps",
     "pdf",
     "projects",
+    "help",
+    "help-panel",
+    "help-launcher",
+    "help-mixed",
+    "help-none",
     "empty",
     "note",
     "note-short",
@@ -96,6 +101,30 @@ pub const SAMPLES: [&str; 75] = [
     "bar-unread",
     "bar-unread-dnd",
     "bar-unread-vol",
+];
+
+/// The keys from `contrib/dotfiles.patch`.
+const SHORTCUTS: [(&str, u32, &str); 20] = [
+    ("apps", 64, "SPACE"),
+    ("apps", 64, "R"),
+    ("restart", 65, "W"),
+    ("dnd", 64, "D"),
+    ("pdf", 65, "P"),
+    ("projects", 64, "G"),
+    ("clipboard", 65, "V"),
+    ("panel", 64, "I"),
+    ("music", 64, "N"),
+    ("sound", 64, "A"),
+    ("time", 64, "T"),
+    ("system", 64, "Y"),
+    ("load", 64, "W"),
+    ("peek", 64, "B"),
+    ("timer", 65, "T"),
+    ("open", 64, "O"),
+    ("dismiss", 64, "X"),
+    ("keys", 64, "slash"),
+    ("hold", 64, "SUPER_L"),
+    ("other", 64, "F1"),
 ];
 
 const W: i32 = 940;
@@ -591,6 +620,29 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
         }
         "pdf" => ui.command(Command::Launch(Mode::Pdf), &m, now),
         "projects" => ui.command(Command::Launch(Mode::Projects), &m, now),
+        "help" | "help-mixed" | "help-none" => {
+            let key = |(command, mods, name): (&str, u32, &str)| Shortcut {
+                command: command.into(),
+                mods,
+                name: name.into(),
+            };
+            m.shortcuts = match name {
+                "help-none" => Vec::new(),
+                _ => SHORTCUTS.map(key).to_vec(),
+            };
+            if name == "help-mixed" {
+                m.shortcuts.push(key(("inbox", 12, "Return")));
+            }
+            ui.command(Command::Keys, &m, now);
+        }
+        "help-panel" => {
+            ui.command(Command::Panel(None), &m, now);
+            ui.command(Command::Keys, &m, now);
+        }
+        "help-launcher" => {
+            ui.command(Command::Launch(Mode::Apps), &m, now);
+            ui.command(Command::Keys, &m, now);
+        }
         "empty" => {
             ui.command(Command::Launch(Mode::Apps), &m, now);
             "zzz".chars().for_each(|c| ui.launcher.insert(&c.to_string(), None));

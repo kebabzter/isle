@@ -60,7 +60,7 @@ use crate::{
         text::Cell,
     },
     sources::{self, Controls, Meter, Reason},
-    state::{Action, Clip, Command, Event, Flash, Model, PanelItem, Slide, Timer, Ui, View},
+    state::{Action, Clip, Command, Event, Flash, Help, Model, PanelItem, Slide, Timer, Ui, View},
     views,
 };
 
@@ -306,6 +306,7 @@ struct App {
     scene_is_load: bool,
     shown: View,
     slide: Slide,
+    help: Help,
     shown_at: Instant,
     /// The notification on screen, to notice when another takes its place.
     note: Option<u32>,
@@ -388,6 +389,7 @@ pub fn run(config: Config, problem: Option<String>) -> Result<()> {
         scene_is_load: false,
         shown: View::Hidden,
         slide: Slide::Time,
+        help: Help::Anywhere,
         shown_at: started,
         note: None,
         moved_at: started,
@@ -714,6 +716,7 @@ impl App {
             self.ensure_island(now);
             self.touch_clock(now);
             self.change_slide(now);
+            self.change_help(now);
             let mut scene = views::scene(&self.ui, &self.model, &self.config.colors);
             scene.border = self.config.border();
             if scene != self.scene {
@@ -780,13 +783,25 @@ impl App {
             if self.slide == Slide::Inbox {
                 self.model.notes.iter_mut().for_each(|n| n.seen = true);
             }
-            let forward = slide as u8 > self.slide as u8;
-            let distance = 5.0 * self.fonts.cell().w as f32;
-            self.motion.push(if forward { distance } else { -distance }, now);
-            self.shown_at = now;
-            self.let_go();
+            self.push(slide as u8 > self.slide as u8, now);
         }
         self.slide = slide;
+    }
+
+    fn change_help(&mut self, now: Instant) {
+        let page = self.ui.help();
+        if page != self.help && self.shown == View::Help && self.shown_at != now {
+            self.push(page as u8 > self.help as u8, now);
+        }
+        self.help = page;
+    }
+
+    /// Other content comes in from the side.
+    fn push(&mut self, forward: bool, now: Instant) {
+        let distance = 5.0 * self.fonts.cell().w as f32;
+        self.motion.push(if forward { distance } else { -distance }, now);
+        self.shown_at = now;
+        self.let_go();
     }
 
     fn change_view(&mut self, view: View, now: Instant) {
@@ -1030,6 +1045,7 @@ impl App {
         let now = Instant::now();
         match &action {
             Action::Show(slide) => self.ui.show_slide(*slide),
+            Action::Help(page) => self.ui.show_help(*page),
             Action::VolumeStep(by) => {
                 if let Some(audio) = &self.model.audio {
                     self.set_volume(audio.stepped(*by), now);
@@ -1375,6 +1391,7 @@ impl App {
                 View::Launcher => Target::List,
                 View::Panel if across => Target::Slides,
                 View::Panel => below.unwrap_or(Target::Slides),
+                View::Help => Target::Slides,
                 View::Bar => match below {
                     Some(target) => target,
                     None => return,
@@ -1413,8 +1430,11 @@ impl App {
             }
             Target::Slides => {
                 let way = gesture.slides(if across { sideways } else { down }, now);
-                if way != 0 && self.shown == View::Panel {
-                    self.ui.turn(way, &self.model);
+                match self.shown {
+                    _ if way == 0 => {}
+                    View::Panel => self.ui.turn(way, &self.model),
+                    View::Help => self.ui.turn_help(way),
+                    _ => {}
                 }
             }
             Target::List => {
@@ -1464,6 +1484,7 @@ impl App {
         match self.shown {
             View::Launcher => self.launcher_key(event, repeated),
             View::Panel => self.panel_key(event, repeated),
+            View::Help => self.help_key(event, repeated),
             _ => {}
         }
     }
@@ -1583,6 +1604,28 @@ impl App {
             _ => return,
         };
         self.act(action);
+    }
+
+    fn help_key(&mut self, event: KeyEvent, repeated: bool) {
+        let us = keys::us(event.raw_code);
+        let now = self.typed_at;
+        if event.keysym == Keysym::Escape {
+            return self.ui.close(now);
+        }
+        if self.modifiers.ctrl && matches!(us, Some('c' | '[')) {
+            return self.ui.close(now);
+        }
+        let Modifiers { ctrl, alt, logo, .. } = self.modifiers;
+        if repeated || ctrl || alt || logo {
+            return;
+        }
+        match (us, event.keysym) {
+            (Some('l'), _) | (_, Keysym::Tab | Keysym::Right) => self.ui.turn_help(1),
+            (Some('h'), _) | (_, Keysym::ISO_Left_Tab | Keysym::Left) => self.ui.turn_help(-1),
+            (Some(n @ '1'..='3'), _) => self.ui.show_help(Help::ALL[n as usize - '1' as usize]),
+            (Some('q'), _) => self.ui.close(now),
+            _ => {}
+        }
     }
 
     /// Move the slider of the slide if it has one that way, or else the focus.

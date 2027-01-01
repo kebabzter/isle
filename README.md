@@ -17,6 +17,7 @@ It looks like a terminal: one font, few colours, no gradients. One box grows and
 | Notification | App, title and the first two lines. More of it, and what the app offers, below the pointer | By itself, until you read it |
 | Inbox | Notifications you have not dealt with | `isle inbox` |
 | Launcher | Apps, PDFs, projects and what you copied. Also finds windows and commands, and does sums | `isle apps`, `isle pdf`, `isle projects`, `isle clipboard` |
+| Help | The keys that open and control all this | `isle keys` |
 
 Parts without a source are left out: no battery means no battery glyph.
 
@@ -63,6 +64,7 @@ Anywhere, after the switch-over:
 
 | Key | Does |
 |---|---|
+| `SUPER+/` | These keys, on screen |
 | hold `SUPER` | Workspaces |
 | `SUPER+SPACE`, `SUPER+R` | Apps |
 | `SUPER+SHIFT+P` | PDFs |
@@ -80,6 +82,8 @@ Anywhere, after the switch-over:
 | `SUPER+SHIFT+W` | Restart isle |
 
 The same shortcut closes what it opened. Letters below work in any keyboard layout.
+
+The keys on screen have a page for each of these tables. `Tab`, `h` `l` and `1` to `3` turn the page, `q` and `Esc` close it. Over the panel or the launcher it begins with the keys for that, and `SUPER+/` goes back there. The page for anywhere shows what Hyprland has: a key counts if its `description` is `isle` and a command, such as `isle apps`. So another key for it shows up there after a reload of Hyprland.
 
 In the panel:
 
