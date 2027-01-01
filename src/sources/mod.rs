@@ -2,6 +2,7 @@
 
 mod audio;
 mod bluetooth;
+pub mod bus;
 mod calendar;
 mod clipboard;
 pub mod clock;
@@ -66,12 +67,6 @@ fn watch(name: &'static str, mut run: impl FnMut() -> Result<()> + Send + 'stati
         }
     };
     thread::Builder::new().name(name.into()).spawn(body).expect("cannot start a thread");
-}
-
-/// A connection for calls. It gives up on programs that hang.
-fn call_bus() -> Result<zbus::blocking::Connection> {
-    let builder = zbus::blocking::connection::Builder::session()?;
-    Ok(builder.method_timeout(Duration::from_secs(2)).build()?)
 }
 
 /// Handles for acting on the system. Nothing here blocks the main loop.

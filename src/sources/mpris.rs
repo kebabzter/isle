@@ -6,12 +6,12 @@ use std::{
 use anyhow::{Context, Result, bail};
 use zbus::{
     MatchRule,
-    blocking::{Connection, MessageIterator, Proxy, fdo::DBusProxy},
+    blocking::{Connection, Proxy, fdo::DBusProxy},
     message::Type,
     zvariant::{ObjectPath, OwnedValue, Value},
 };
 
-use super::{Players, Tx, call_bus, names, watch};
+use super::{Players, Tx, bus::SESSION, names, watch};
 use crate::state::{Event, Player};
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
@@ -24,7 +24,7 @@ pub fn start(tx: Tx, players: Players) {
 
 /// Say what plays now.
 pub fn report(tx: &Tx, players: &[String]) -> Result<()> {
-    Ok(tx.send(Event::Player(loaded(current(&call_bus()?, players)?)))?)
+    Ok(tx.send(Event::Player(loaded(current(&SESSION.calls()?, players)?)))?)
 }
 
 /// An app that has only just started has nothing to show.
@@ -33,26 +33,18 @@ fn loaded(player: Option<(String, Player)>) -> Option<Player> {
 }
 
 fn follow(tx: &Tx, players: &Players) -> Result<()> {
-    let bus = Connection::session()?;
-    let dbus = DBusProxy::new(&bus)?;
-    // Replies to calls must not have to queue behind signals, or waiting for
-    // one blocks forever once the queue is full.
-    let calls = call_bus()?;
     // Playback changes and seeks of any player, and players coming and going.
-    let signals = MatchRule::builder().msg_type(Type::Signal).path(PATH)?.build();
+    let news = MatchRule::builder().msg_type(Type::Signal).path(PATH)?.build();
     let owners = MatchRule::builder()
         .msg_type(Type::Signal)
         .sender("org.freedesktop.DBus")?
         .member("NameOwnerChanged")?
         .arg0ns("org.mpris.MediaPlayer2")?
         .build();
-    dbus.add_match_rule(owners)?;
+    let signals = SESSION.listen(vec![news, owners])?;
     let mut sent = None;
-    // The iterator adds the first rule. Both kinds arrive on this connection.
-    dbus.add_match_rule(signals)?;
-    let messages = MessageIterator::from(bus);
     let mut report = |force: bool| -> Result<()> {
-        let player = loaded(current(&calls, &names(players))?);
+        let player = loaded(current(&SESSION.calls()?, &names(players))?);
         if force || player != sent {
             tx.send(Event::Player(player.clone()))?;
             sent = player;
@@ -60,14 +52,10 @@ fn follow(tx: &Tx, players: &Players) -> Result<()> {
         Ok(())
     };
     report(true)?;
-    for message in messages {
-        let message = message?;
-        let header = message.header();
-        let ours = header.path().is_some_and(|p| p.as_str() == PATH)
-            || header.member().is_some_and(|m| m.as_str() == "NameOwnerChanged");
-        if message.message_type() == Type::Signal && ours {
-            report(false)?;
-        }
+    while signals.recv().is_ok() {
+        // One look is enough for all that came up to now.
+        while signals.try_recv().is_ok() {}
+        report(false)?;
     }
     bail!("the session bus closed")
 }
@@ -184,12 +172,9 @@ pub fn seek(players: &[String], id: &str, to: Duration) -> Result<()> {
 }
 
 fn with_player(players: &[String], run: impl FnOnce(&Proxy) -> Result<()>) -> Result<()> {
-    let bus = call_bus()?;
+    let bus = SESSION.calls()?;
     let (name, _) = current(&bus, players)?.context("no player is running")?;
-    run(&proxy(&bus, &name)?)?;
-    // Leave only once the message is out.
-    bus.graceful_shutdown();
-    Ok(())
+    run(&proxy(&bus, &name)?)
 }
 
 #[cfg(test)]

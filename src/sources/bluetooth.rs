@@ -5,16 +5,23 @@ use std::{collections::HashMap, time::Duration};
 use anyhow::{Context, Result, bail};
 use zbus::{
     MatchRule,
-    blocking::{Connection, MessageIterator, Proxy, fdo::DBusProxy, proxy::Builder},
+    blocking::{Connection, Proxy, proxy::Builder},
     message::Type,
     proxy::{CacheProperties, MethodFlags},
-    zvariant::{OwnedObjectPath, OwnedValue},
+    zvariant::{ObjectPath, OwnedObjectPath, OwnedValue},
 };
 
-use super::{Tx, watch};
+use super::{
+    Tx,
+    bus::{self, SYSTEM},
+    watch,
+};
 use crate::state::{Device, Event};
 
 const NAME: &str = "org.bluez";
+/// Where all of its adapters and devices are.
+const DEVICES: &str = "/org/bluez";
+const MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
 const DEVICE: &str = "org.bluez.Device1";
 const BATTERY: &str = "org.bluez.Battery1";
 /// More would not fit below the rest of the slide.
@@ -26,37 +33,29 @@ type Properties = HashMap<String, OwnedValue>;
 type Objects = HashMap<OwnedObjectPath, HashMap<String, Properties>>;
 
 pub fn start(tx: Tx) {
-    let gone = tx.clone();
     watch("bluetooth", move || {
         let result = follow(&tx);
         tx.send(Event::Devices(Vec::new()))?;
         result
     });
-    // A crash is not announced by BlueZ itself.
-    watch("bluetooth service", move || {
-        let bus = Connection::system()?;
-        let bus = DBusProxy::new(&bus)?;
-        for change in bus.receive_name_owner_changed_with_args(&[(0, NAME)])? {
-            if change.args()?.new_owner().is_none() {
-                gone.send(Event::Devices(Vec::new()))?;
-            }
-        }
-        bail!("the system bus closed")
-    });
 }
 
 fn follow(tx: &Tx) -> Result<()> {
-    let bus = Connection::system()?;
-    let rule = MatchRule::builder().msg_type(Type::Signal).sender(NAME)?.build();
-    let changes = MessageIterator::for_match_rule(rule, &bus, Some(64))?;
-    // With a connection of its own, an answer never waits behind signals.
-    let calls = Connection::system()?;
-    if DBusProxy::new(&calls)?.name_has_owner(NAME.try_into()?)? {
-        tx.send(Event::Devices(read(&calls)?))?;
+    let signal = || MatchRule::builder().msg_type(Type::Signal);
+    let manager = signal().sender(NAME)?.path("/")?.interface(MANAGER)?.build();
+    let devices = signal().sender(NAME)?.path_namespace(DEVICES)?.build();
+    let signals = SYSTEM.listen(vec![manager, devices, bus::owner(NAME)?])?;
+    if SYSTEM.has(NAME)? {
+        tx.send(Event::Devices(read(&SYSTEM.calls()?)?))?;
     }
-    for change in changes {
-        if matters(&change?) {
-            tx.send(Event::Devices(read(&calls)?))?;
+    for message in signals.iter() {
+        if message.header().member().is_some_and(|m| m.as_str() == "NameOwnerChanged") {
+            // A crash is not announced by BlueZ itself.
+            if !bus::came(&message) {
+                tx.send(Event::Devices(Vec::new()))?;
+            }
+        } else if matters(&message) {
+            tx.send(Event::Devices(read(&SYSTEM.calls()?)?))?;
         }
     }
     bail!("the system bus closed")
@@ -65,11 +64,11 @@ fn follow(tx: &Tx) -> Result<()> {
 /// A search for new devices makes BlueZ report signal strengths all the time.
 fn matters(message: &zbus::Message) -> bool {
     let header = message.header();
-    let Some("PropertiesChanged") = header.member().map(|m| m.as_str()) else {
-        // Devices that come and go.
-        return true;
-    };
     let body = message.body();
+    if header.member().is_none_or(|m| m.as_str() != "PropertiesChanged") {
+        // Devices that come and go. Other programs have some as well.
+        return body.deserialize_unchecked::<ObjectPath>().is_ok_and(|p| p.starts_with(DEVICES));
+    }
     let Ok((_, changed, gone)) = body.deserialize::<(String, Properties, Vec<String>)>() else {
         return false;
     };
@@ -83,7 +82,7 @@ fn proxy<'a>(bus: &Connection, path: &'a str, interface: &'a str) -> Result<Prox
 }
 
 fn read(bus: &Connection) -> Result<Vec<Device>> {
-    let manager = proxy(bus, "/", "org.freedesktop.DBus.ObjectManager")?;
+    let manager = proxy(bus, "/", MANAGER)?;
     // Do not bring it back while someone stops it.
     let flags = MethodFlags::NoAutoStart.into();
     let objects: Option<Objects> = manager.call_with_flags("GetManagedObjects", flags, &())?;
@@ -167,5 +166,23 @@ mod tests {
         assert_eq!(names, ["a", "b", "c", "Z phones"]);
         assert_eq!((found[3].battery, found[3].connected), (Some(80), true));
         assert_eq!(found[3].path, "/org/bluez/hci0/dev_Z_phones");
+    }
+
+    #[test]
+    fn looks_again_only_for_what_it_shows() {
+        let gone = |path: &str| {
+            let args = (ObjectPath::try_from(path).unwrap(), vec![DEVICE]);
+            let signal = zbus::Message::signal("/", MANAGER, "InterfacesRemoved").unwrap();
+            matters(&signal.build(&args).unwrap())
+        };
+        assert!(gone("/org/bluez/hci0/dev_1"));
+        assert!(!gone("/net/connman/iwd/0"), "one of another program");
+        let changed = |name: &str| {
+            let changed = HashMap::from([(name, zbus::zvariant::Value::from(true))]);
+            let interface = "org.freedesktop.DBus.Properties";
+            let signal = zbus::Message::signal("/org/bluez/hci0", interface, "PropertiesChanged");
+            matters(&signal.unwrap().build(&(DEVICE, changed, Vec::<&str>::new())).unwrap())
+        };
+        assert!(changed("Connected") && !changed("RSSI"));
     }
 }

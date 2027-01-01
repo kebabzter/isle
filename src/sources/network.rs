@@ -1,12 +1,12 @@
 use anyhow::{Result, bail};
 use zbus::{
     MatchRule,
-    blocking::{Connection, MessageIterator, Proxy},
+    blocking::{Connection, Proxy},
     message::Type,
     zvariant::OwnedObjectPath,
 };
 
-use super::{Tx, watch};
+use super::{Tx, bus::SYSTEM, watch};
 use crate::state::{Event, Net};
 
 const NAME: &str = "org.freedesktop.NetworkManager";
@@ -21,7 +21,6 @@ pub fn start(tx: Tx) {
 }
 
 fn follow(tx: &Tx) -> Result<()> {
-    let bus = Connection::system()?;
     // Only the manager itself: access points report strength all the time.
     let rule = MatchRule::builder()
         .msg_type(Type::Signal)
@@ -30,18 +29,17 @@ fn follow(tx: &Tx) -> Result<()> {
         .interface("org.freedesktop.DBus.Properties")?
         .member("PropertiesChanged")?
         .build();
-    let changes = MessageIterator::for_match_rule(rule, &bus, Some(32))?;
-    tx.send(Event::Net(Some(read(&bus)?)))?;
-    for change in changes {
-        change?;
-        tx.send(Event::Net(Some(read(&bus)?)))?;
+    let changes = SYSTEM.listen(vec![rule])?;
+    tx.send(Event::Net(Some(read(&SYSTEM.calls()?)?)))?;
+    for _ in changes.iter() {
+        tx.send(Event::Net(Some(read(&SYSTEM.calls()?)?)))?;
     }
     bail!("the system bus closed")
 }
 
 /// Read once and report, for fresh signal strength.
 pub fn report(tx: &Tx) -> Result<()> {
-    let net = read(&Connection::system()?)?;
+    let net = read(&SYSTEM.calls()?)?;
     tx.send(Event::Net(Some(net)))?;
     Ok(())
 }

@@ -3,7 +3,6 @@
 
 use std::{
     collections::HashMap,
-    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -12,12 +11,16 @@ use anyhow::{Context, Result};
 use jiff::{ToSpan, ZonedDateTime, tz::TimeZone};
 use zbus::{
     MatchRule,
-    blocking::{Connection, MessageIterator, connection, fdo::DBusProxy},
+    blocking::{Connection, connection, fdo::DBusProxy},
     message::Type,
     zvariant::{OwnedObjectPath, OwnedValue},
 };
 
-use super::{Tx, watch};
+use super::{
+    Tx,
+    bus::{SESSION, Signals},
+    watch,
+};
 use crate::{
     ical::{self, Appointment},
     render::Rgb,
@@ -49,71 +52,65 @@ pub fn start(tx: Tx) {
 }
 
 fn follow(tx: &Tx) -> Result<()> {
-    // It closes the calendars once this connection is gone.
-    let calls = connection::Builder::session()?.method_timeout(PATIENCE).build()?;
-    let names = DBusProxy::new(&calls)?;
-    let has = |name| -> Result<bool> {
-        let there =
-            |names: Vec<zbus::names::OwnedBusName>| names.iter().any(|n| n.as_str() == name);
-        Ok(there(names.list_activatable_names()?) || there(names.list_names()?))
-    };
-    if !has(SOURCES)? || !has(FACTORY)? {
-        // Not installed, and nothing to say about that.
+    if !installed()? {
+        // Nothing to say about that.
         loop {
             thread::park();
         }
     }
 
-    let bus = Connection::session()?;
-    let changes = listen(&bus)?;
-    let result = report(tx, &calls, &changes);
-    // Lets go of the thread that listens.
-    let _ = bus.close();
-    result
-}
-
-fn report(tx: &Tx, calls: &Connection, changes: &mpsc::Receiver<()>) -> Result<()> {
+    let changes = listen()?;
+    // One of its own, as it closes the calendars once this connection is gone,
+    // and takes longer than others may.
+    let calls = connection::Builder::session()?.method_timeout(PATIENCE).build()?;
     let (mut open, mut sent) = (Open::new(), None);
     loop {
-        let all = read(calls, &mut open)?;
+        let all = read(&calls, &mut open)?;
         if sent.as_ref() != Some(&all) {
             tx.send(Event::Agenda(all.clone()))?;
             sent = Some(all);
         }
-        changes.recv().context("the session bus closed")?;
-        let first = Instant::now();
-        while first.elapsed() < ENOUGH && changes.recv_timeout(QUIET).is_ok() {}
+        wait(&changes)?;
     }
 }
 
+fn installed() -> Result<bool> {
+    let bus = SESSION.calls()?;
+    let names = DBusProxy::new(&bus)?;
+    let mut all = names.list_activatable_names()?;
+    all.extend(names.list_names()?);
+    Ok([SOURCES, FACTORY].iter().all(|name| all.iter().any(|n| n.as_str() == *name)))
+}
+
+/// Until something has changed, and it is quiet again.
+fn wait(changes: &Signals) -> Result<()> {
+    while !matters(&changes.recv().context("the session bus closed")?) {}
+    let first = Instant::now();
+    let mut last = first;
+    while let Some(left) = QUIET.checked_sub(last.elapsed())
+        && first.elapsed() < ENOUGH
+    {
+        match changes.recv_timeout(left) {
+            Ok(message) if matters(&message) => last = Instant::now(),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    Ok(())
+}
+
 /// Tell whenever calendars come, go or change.
-fn listen(bus: &Connection) -> Result<mpsc::Receiver<()>> {
+fn listen() -> Result<Signals> {
     let signal = || MatchRule::builder().msg_type(Type::Signal);
-    let dbus = DBusProxy::new(bus)?;
-    dbus.add_match_rule(
+    SESSION.listen(vec![
         signal().interface(PROPERTIES)?.member("PropertiesChanged")?.arg(0, CALENDAR)?.build(),
-    )?;
-    dbus.add_match_rule(
         signal()
             .sender("org.freedesktop.DBus")?
             .member("NameOwnerChanged")?
             .arg0ns("org.gnome.evolution.dataserver")?
             .build(),
-    )?;
-    // The iterator adds the last rule. All of them arrive on this connection.
-    let sources = signal().sender(SOURCES)?.path_namespace(MANAGER)?.build();
-    dbus.add_match_rule(sources)?;
-    let messages = MessageIterator::from(bus.clone());
-    let (tell, changes) = mpsc::channel();
-    thread::Builder::new().name("calendar changes".into()).spawn(move || {
-        for message in messages {
-            let Ok(message) = message else { break };
-            if matters(&message) && tell.send(()).is_err() {
-                break;
-            }
-        }
-    })?;
-    Ok(changes)
+        signal().sender(SOURCES)?.path_namespace(MANAGER)?.build(),
+    ])
 }
 
 /// Each time it looks for news, it also tells how that is going.
