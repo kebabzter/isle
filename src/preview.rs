@@ -765,11 +765,12 @@ mod tests {
         let cell = Fonts::new(&config.font, &config.icon_font, config.font_size).cell();
         for name in SAMPLES {
             let (model, ui) = sample(name).unwrap();
-            let s = views::scene(&ui, &model, &Config::default().colors);
+            let mut s = views::scene(&ui, &model, &config.colors);
+            s.border = config.border();
             assert!(s.cols > 0 && s.rows > 0.0, "{name} is empty");
             assert!(s.cols <= 96, "{name} is {} cells wide", s.cols);
-            let (frame, (_, high)) = (s.frame_target(cell), crate::shell::size(cell));
-            assert!(frame.h + 10 <= high, "{name} is {} pixels high", frame.h);
+            let (frame, (_, high)) = (s.frame_target(cell), crate::shell::size(cell, config.top));
+            assert!(config.top + frame.h <= high, "{name} is {} pixels high", frame.h);
             for op in &s.ops {
                 if let crate::render::scene::Op::Text { col, row, text, .. } = op {
                     let end = col + crate::render::cells(text.trim_end()) as f32;

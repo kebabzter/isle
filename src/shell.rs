@@ -85,9 +85,9 @@ const WAKE: f64 = 4.0;
 /// unless the pointer moved in between.
 const SURPRISE: Duration = Duration::from_millis(300);
 
-/// Room for the largest view.
-pub fn size(cell: Cell) -> (i32, i32) {
-    (cell.w * 96 + 60, cell.h * 13 + 80)
+/// Room for the largest view, with this gap above it.
+pub fn size(cell: Cell, top: i32) -> (i32, i32) {
+    (cell.w * 96 + 60, top + cell.h * 13 + 80)
 }
 
 /// The small box the island grows out of and shrinks back into.
@@ -945,7 +945,7 @@ impl App {
     }
 
     fn size(&self) -> (i32, i32) {
-        size(self.fonts.cell())
+        size(self.fonts.cell(), self.config.top)
     }
 
     /// Keyboard focus and the scrim follow the launcher and the panel.
