@@ -49,10 +49,10 @@ Without a command, isle runs the island. Commands talk to the running one:
   hold     show the workspaces if no release follows shortly
   release  hide the workspaces again
   combo    the main key is part of a shortcut, so do not show them
-  vol +N, vol -N
-           change the volume by this many percent
-  light +N, light -N
-           make the screen brighter or darker by this many percent
+  vol N, vol +N, vol -N
+           set the volume to this many percent, or change it by as many
+  light N, light +N, light -N
+           the same for how bright the screen is
   mute, mic
            mute or unmute the sound or the microphone
   timer [MINUTES]

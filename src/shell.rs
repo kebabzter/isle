@@ -517,6 +517,14 @@ impl App {
                 // the answer to the key.
                 self.ui.show_flash(Flash::Volume, &self.model, now);
             }
+            Event::Command(Command::VolumeTo(percent)) => {
+                self.set_volume(percent as f32 / 100.0, now);
+                self.ui.show_flash(Flash::Volume, &self.model, now);
+            }
+            Event::Command(Command::LightTo(percent)) => {
+                let now = self.model.brightness.map_or(0, |b| (b * 100.0).round() as i32);
+                self.event(Event::Command(Command::Light(percent - now)));
+            }
             Event::Command(Command::Light(by)) => {
                 self.controls.step_light(by);
                 if let Some(light) = self.model.brightness {

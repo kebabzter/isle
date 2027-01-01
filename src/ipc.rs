@@ -37,8 +37,8 @@ pub fn parse(line: &str) -> Result<Command> {
             let border = Border::parse(value);
             Command::Border(border.context("border takes frame, edge, hairline or none")?)
         }
-        "vol" => Command::Volume(step(name, value)?),
-        "light" => Command::Light(step(name, value)?),
+        "vol" => percent(name, value, Command::VolumeTo, Command::Volume)?,
+        "light" => percent(name, value, Command::LightTo, Command::Light)?,
         "timer" => {
             let length = minutes(value).context("timer takes minutes, such as 25 or 1:30")?;
             Command::StartTimer(length)
@@ -47,10 +47,23 @@ pub fn parse(line: &str) -> Result<Command> {
     })
 }
 
-/// `+5` or `-5`.
-fn step(name: &str, by: &str) -> Result<i32> {
-    let by = by.parse().ok().filter(|by| (-100..=100).contains(by) && *by != 0);
-    by.with_context(|| format!("{name} takes a step, such as +5"))
+/// `50`, or `+5` and `-5` for a step.
+fn percent(
+    name: &str,
+    value: &str,
+    to: fn(i32) -> Command,
+    by: fn(i32) -> Command,
+) -> Result<Command> {
+    let value = value.strip_suffix('%').unwrap_or(value).trim_end();
+    let is_step = value.starts_with(['+', '-']);
+    match value.parse() {
+        Ok(step @ -100..=100) if is_step && step != 0 => Ok(by(step)),
+        Ok(level @ 0..=100) if !is_step => Ok(to(level)),
+        // Louder than that distorts, so it takes some insisting.
+        Ok(_) if !is_step && name == "vol" => bail!("only steps go above 100, such as vol +5"),
+        Ok(_) if !is_step => bail!("{name} ends at 100"),
+        _ => bail!("{name} takes a percentage such as 50, or a step such as +5"),
+    }
 }
 
 /// A command without anything after it.
@@ -210,6 +223,10 @@ mod tests {
             ("clipboard", Command::Launch(Mode::Clipboard)),
             ("vol +5", Command::Volume(5)),
             ("vol -1", Command::Volume(-1)),
+            ("vol +5%", Command::Volume(5)),
+            ("vol 50", Command::VolumeTo(50)),
+            ("vol 0", Command::VolumeTo(0)),
+            ("light 100%", Command::LightTo(100)),
             ("timer", Command::Panel(Some(Slide::Timer))),
             ("timer 1:30", Command::StartTimer(90)),
             ("radius 99", Command::Radius(40.0)),
@@ -231,7 +248,12 @@ mod tests {
             ("radius x", "radius takes pixels, such as 14".into()),
             ("radius", "radius takes pixels, such as 14".into()),
             ("border round", "border takes frame, edge, hairline or none".into()),
-            ("vol up", "vol takes a step, such as +5".into()),
+            ("vol 120", "only steps go above 100, such as vol +5".into()),
+            ("light 101%", "light ends at 100".into()),
+            ("vol up", "vol takes a percentage such as 50, or a step such as +5".into()),
+            ("vol", "vol takes a percentage such as 50, or a step such as +5".into()),
+            ("light +0", "light takes a percentage such as 50, or a step such as +5".into()),
+            ("light -500", "light takes a percentage such as 50, or a step such as +5".into()),
         ] {
             assert_eq!(parse(line).unwrap_err().to_string(), why, "{line}");
         }

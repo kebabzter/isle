@@ -655,6 +655,8 @@ pub enum Command {
     Combo,
     /// Change the volume by this many percent.
     Volume(i32),
+    /// Set it to this many percent.
+    VolumeTo(i32),
     ToggleMute,
     ToggleMic,
     /// Start a timer of this many minutes.
@@ -662,6 +664,8 @@ pub enum Command {
     ToggleDnd,
     /// Make the screen brighter by this many percent.
     Light(i32),
+    /// Make it this bright, in percent.
+    LightTo(i32),
     /// Open the notification on screen, or else the inbox.
     Open,
     /// Put away the notification on screen.
