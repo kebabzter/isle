@@ -15,7 +15,7 @@ use crate::{
         scene::{Border, Style},
     },
     state::Slide,
-    tabs,
+    tabs, typo,
 };
 
 /// Every setting with its default, to start from. They have a `#` in front, so
@@ -402,10 +402,9 @@ fn missing_tabs(text: &str, tabs: &[Slide], dir: &Path) -> Vec<Problem> {
     let problem = |tab: &Slide| {
         let Slide::Own(name) = tab else { return None };
         let trouble = tabs::find(dir, name).err()?;
-        let near = Slide::ALL.iter().map(|s| (distance(name, s.name()), s.name())).min();
-        let what = match near {
-            Some((0..=2, near)) => format!("{name} is unknown, maybe {near}?"),
-            _ => trouble.what,
+        let what = match typo::near(name, Slide::ALL.map(Slide::name)) {
+            Some(near) => format!("{name} is unknown, maybe {near}?"),
+            None => trouble.what,
         };
         Some(Problem { line, what })
     };
@@ -447,10 +446,8 @@ fn section(lines: &[&str], at: usize) -> usize {
 fn plain(message: &str) -> String {
     let named: Vec<&str> = message.split('`').skip(1).step_by(2).collect();
     if let (Some((name, known)), true) = (named.split_first(), message.starts_with("unknown ")) {
-        let near = known.iter().map(|k| (distance(name, k), *k)).min();
-        let near = near.filter(|(d, k)| *d <= 2 || (*d <= 4 && k.starts_with(name)));
-        return match near {
-            Some((_, near)) => format!("{name} is unknown, maybe {near}?"),
+        return match typo::near(name, known.iter().copied()) {
+            Some(near) => format!("{name} is unknown, maybe {near}?"),
             None if known.len() <= 6 => format!("{name} is not {}", known.join(", ")),
             None => format!("{name} is unknown"),
         };
@@ -470,20 +467,6 @@ fn plain(message: &str) -> String {
         _ if message == "duplicate key" => "is there twice".into(),
         _ => message.lines().next().unwrap_or_default().into(),
     }
-}
-
-/// How many letters to change, add or take away to get from one to the other.
-fn distance(a: &str, b: &str) -> usize {
-    let mut row: Vec<usize> = (0..=b.chars().count()).collect();
-    for (i, x) in a.chars().enumerate() {
-        let mut corner = std::mem::replace(&mut row[0], i + 1);
-        for (j, y) in b.chars().enumerate() {
-            let swap = corner + (x != y) as usize;
-            corner = row[j + 1];
-            row[j + 1] = swap.min(corner + 1).min(row[j] + 1);
-        }
-    }
-    row.last().copied().unwrap_or(0)
 }
 
 /// The example with everything in it turned on.

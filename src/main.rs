@@ -21,6 +21,7 @@ mod shell;
 mod sources;
 mod state;
 mod tabs;
+mod typo;
 mod views;
 
 use std::{path::PathBuf, process::ExitCode, time::Duration};
