@@ -18,7 +18,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y $LIBRARIES fontconfig fonts-dejavu-core tmux dbus
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      # A newer clippy has new rules, which would fail code that nobody changed.
+      - run: rustup toolchain install 1.94 --profile minimal --component rustfmt,clippy && rustup default 1.94
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
