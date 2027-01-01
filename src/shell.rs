@@ -49,7 +49,7 @@ use wayland_client::{
 };
 
 use crate::{
-    config::{Config, history_path},
+    config::{Config, Problem, history_path},
     gesture::{Drag, Gesture, Scroll, Target},
     ipc, keys,
     launch::{self, Clips, History, Launcher, Mode, Target as Launch},
@@ -271,8 +271,8 @@ struct App {
     exit: bool,
 }
 
-/// Run the island. A problem with the settings is shown once it is up.
-pub fn run(config: Config, problem: Option<String>) -> Result<()> {
+/// Run the island. What is wrong with the settings is shown once it is up.
+pub fn run(config: Config, problems: &[Problem]) -> Result<()> {
     let started = Instant::now();
     let conn = Connection::connect_to_env().context("cannot connect to Wayland")?;
     let (globals, queue) = registry_queue_init::<App>(&conn)?;
@@ -349,13 +349,8 @@ pub fn run(config: Config, problem: Option<String>) -> Result<()> {
         exit: false,
     };
 
-    app.ui.minutes = app.config.timer_minutes;
-    app.ui.presets = app.config.timer_presets.clone();
-    app.ui.patience = (app.config.idle > 0.0).then(|| Duration::from_secs_f32(app.config.idle));
-    if let Some(problem) = problem {
-        eprintln!("isle: {problem}");
-        app.ui.warn(Flash::Failed(summary(&problem)));
-    }
+    app.settle_ui();
+    app.tell(problems);
 
     while !app.exit {
         let now = Instant::now();
@@ -367,6 +362,53 @@ pub fn run(config: Config, problem: Option<String>) -> Result<()> {
 }
 
 impl App {
+    /// Go on with settings that were just saved.
+    fn settle(&mut self, new: Config, now: Instant) {
+        let old = std::mem::replace(&mut self.config, new);
+        let new = &self.config;
+        let font = (&old.font, &old.icon_font, old.font_size)
+            != (&new.font, &new.icon_font, new.font_size);
+        if font {
+            self.fonts = Fonts::new(&new.font, &new.icon_font, new.font_size);
+        }
+        if font || (old.top, old.edge_width) != (new.top, new.edge_width) {
+            // All surfaces have another size now.
+            self.ui.close(now);
+            self.change_view(View::Hidden, now);
+            (self.island, self.scene) = (None, Scene::default());
+            self.twins.clear();
+            self.scrims.clear();
+            self.screens.iter_mut().for_each(|s| s.edge = None);
+            self.sync_edges();
+        }
+        for edge in self.screens.iter_mut().filter_map(|s| s.edge.as_mut()) {
+            // The same, but with other colours.
+            edge.line = Line::default();
+        }
+        self.twins.iter_mut().for_each(|t| t.dirty = true);
+        self.dirty = self.island.is_some();
+        self.controls.settle(&self.config);
+        self.settle_ui();
+    }
+
+    fn settle_ui(&mut self) {
+        let Config { timer_minutes, timer_presets, idle, .. } = &self.config;
+        self.ui.minutes = *timer_minutes;
+        self.ui.presets = timer_presets.clone();
+        self.ui.patience = (*idle > 0.0).then(|| Duration::from_secs_f32(*idle));
+    }
+
+    /// Show what is wrong with the settings, as soon as someone can see it.
+    fn tell(&mut self, problems: &[Problem]) {
+        problems.iter().for_each(|p| eprintln!("isle: {p}"));
+        self.ui.take_back_failure();
+        if let Some(first) = problems.first() {
+            let more = problems.len() - 1;
+            let more = if more > 0 { format!(" (+{more})") } else { String::new() };
+            self.ui.warn(Flash::Failed(format!("{first}{more}")));
+        }
+    }
+
     fn event(&mut self, event: Event) {
         let now = Instant::now();
         match event {
@@ -417,6 +459,10 @@ impl App {
                 self.rest_on_inbox(now);
             }
             Event::Failed(why) => self.fail(why, now),
+            Event::Settings(config, problems) => {
+                self.settle(*config, now);
+                self.tell(&problems);
+            }
             Event::Command(command) => {
                 self.touch_clock(now);
                 self.ui.launcher.set_now(self.model.unix);
@@ -1866,12 +1912,6 @@ impl App {
         };
         self.act(action);
     }
-}
-
-/// The part of a message worth showing in one line.
-fn summary(problem: &str) -> String {
-    let what = problem.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default();
-    format!("config.toml: {what}")
 }
 
 /// Take input where the box will be, up to the screen edge, so that moving down

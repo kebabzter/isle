@@ -1,53 +1,92 @@
-# Settings of isle, with their defaults. Keep what you want to change in
-# ~/.config/isle/config.toml, and restart isle to apply it.
+# Settings of isle. Take away the # in front of a line to change it. Everything
+# applies as soon as you save. `isle config` prints this file as it was.
 
+# isle, gruvbox, catppuccin, nord or tokyo-night. Single colours are at the end.
+#theme = "isle"
 # If it is not installed, isle takes the font that fc-match finds for monospace.
-font = "CaskaydiaCove Nerd Font Mono"
-# For icons that programs put into titles. Those of isle are built in.
-icon_font = "CaskaydiaCove Nerd Font"
-font_size = 15.0
+#font = "CaskaydiaCove Nerd Font Mono"
+#font_size = 15.0
 # Corners, in pixels. 0 is square, as in a terminal.
-radius = 14.0
-# none, hairline, edge or frame. Without this, none if round and frame if square.
-# border = "none"
-# false switches views at once.
-motion = true
-# Width of the strip at the top edge that shows the bar below the pointer.
-edge_width = 480
+#radius = 14.0
 # Gap above the island, in pixels.
-top = 10
+#top = 10
 # Seconds without a key or the pointer until the island closes. 0 is never.
-idle = 5
+#idle = 5
+# false switches views at once.
+#motion = true
 
+# Folders for the launcher. Projects are searched one level deep, and two in
+# folders that only hold other projects.
+#pdf_dirs = ["~/Documents", "~/Downloads"]
+#project_dirs = ["~/dev", "~/projects", "~/code", "~/src"]
+# Programs. Empty for $TERMINAL and $EDITOR, or else the first one installed.
+#terminal = ""
+#editor = ""
+#pdf_viewer = "xdg-open"
+
+# Length of a new timer in minutes, and others to choose from.
+#timer_minutes = 25
+#timer_presets = [5, 15, 25, 45, 60]
+
+# Rarely needed
 # Media players by MPRIS name, such as ["spotify", "mpv"]. The first one that
 # plays wins. Empty for all there are.
-players = []
+#players = []
 # Behind the lock screen, PNG or JPEG. Empty for the wallpaper of hyprpaper.
-lock_picture = ""
-# Empty for $TERMINAL, or else the first one that is installed.
-terminal = ""
-pdf_viewer = "xdg-open"
-pdf_dirs = ["~/Documents", "~/Downloads"]
-# Searched one level deep, and two for folders that only hold other projects.
-project_dirs = ["~/dev", "~/projects", "~/code", "~/src"]
+#lock_picture = ""
+# For icons that programs put into titles. Those of isle are built in.
+#icon_font = "CaskaydiaCove Nerd Font"
+# none, hairline, edge or frame. Without this, none if round and frame if square.
+# border = "none"
+# Width of the strip at the top edge that shows the bar below the pointer.
+#edge_width = 480
 # Empty for the built-in timer. A script of your own is started as
 # `<script> --background <end>`, and has to keep one line up to date in
 # $XDG_RUNTIME_DIR/timer-state: `<pid> running <end>`, `<pid> paused <seconds
 # left>` or `<pid> done 0`. isle changes that line too, and deletes it to stop.
-timer = ""
-# Length of a new timer in minutes, and others to choose from.
-timer_minutes = 25
-timer_presets = [5, 15, 25, 45, 60]
+#timer = ""
+
+# Shortcuts. Several go in [ ], and false is none.
+[keys]
+#apps = ["SUPER + SPACE", "SUPER + R"]
+#pdf = "SUPER + SHIFT + P"
+#projects = "SUPER + G"
+#clipboard = "SUPER + SHIFT + V"
+#panel = "SUPER + I"
+#music = "SUPER + N"
+#sound = "SUPER + A"
+#time = "SUPER + T"
+#timer = "SUPER + SHIFT + T"
+#system = "SUPER + Y"
+#load = "SUPER + W"
+#peek = "SUPER + B"
+#open = "SUPER + O"
+#dismiss = "SUPER + X"
+#dnd = "SUPER + D"
+#keys = "SUPER + slash"
+#lock = "SUPER + SHIFT + L"
+#restart = "SUPER + SHIFT + W"
+# These have no key of their own.
+#inbox = false
+#clear = false
+#mute = false
+#mic = false
+# To the window that wants attention.
+#urgent = "SUPER + U"
+# Holding SUPER shows the workspaces.
+#hold = true
+# The keys for volume and brightness.
+#media = true
 
 # What the key `e` starts on each slide, or goes to if it is open already. A line
 # that begins with `terminal` runs in the one from above. Empty for nothing.
 [open]
 # Empty for the player on show.
-music = ""
-sound = "pavucontrol"
-time = "gnome-calendar"
-system = "terminal nmtui"
-load = "terminal htop"
+#music = ""
+#sound = "pavucontrol"
+#time = "gnome-calendar"
+#system = "terminal nmtui"
+#load = "terminal htop"
 
 # More commands for the launcher, or other lines for its own.
 [commands]
@@ -55,17 +94,18 @@ load = "terminal htop"
 # sleep = "systemctl suspend"
 # restart = ""         # nothing takes it away
 
+# Colours in place of those from the theme.
 [colors]
 # A shade lighter than the windows, so that the island stands out.
-base = "#2B281F"
-bright = "#E8DDB5"
-text = "#C8BC9A"
-dim = "#9A937B"
-faint = "#4C4839"
-green = "#A8A62F"
-aqua = "#7AAF7C"
-blue = "#5B9FA2"
-yellow = "#D79921"
-plum = "#C07898"
-clay = "#C96A5E"
-red = "#E04B3C"
+#base = "#2B281F"
+#bright = "#E8DDB5"
+#text = "#C8BC9A"
+#dim = "#9A937B"
+#faint = "#4C4839"
+#green = "#A8A62F"
+#aqua = "#7AAF7C"
+#blue = "#5B9FA2"
+#yellow = "#D79921"
+#plum = "#C07898"
+#clay = "#C96A5E"
+#red = "#E04B3C"

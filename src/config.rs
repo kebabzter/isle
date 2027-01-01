@@ -1,14 +1,14 @@
-use std::{collections::BTreeMap, env, fs, path::PathBuf};
+use std::{collections::BTreeMap, env, fmt, fs, io::ErrorKind, path::PathBuf};
 
-use anyhow::{Context, Result};
 use serde::Deserialize;
 
 use crate::{
     launch::in_path,
-    render::{Theme, scene::Border},
+    render::{Palette, Rgb, Shade, Theme, scene::Border},
 };
 
-/// Every setting with its default, to start from.
+/// Every setting with its default, to start from. They have a `#` in front, so
+/// that better defaults reach those who keep the whole file.
 pub const EXAMPLE: &str = include_str!("../contrib/config.toml");
 
 /// Terminals to look for if the settings name none.
@@ -19,6 +19,8 @@ const TERMINALS: [&str; 7] =
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// Ready-made colours.
+    pub theme: Palette,
     pub font: String,
     /// Font for icons that programs put into titles. Those of isle itself are
     /// built in. The non-Mono variant draws them at a readable size.
@@ -45,6 +47,8 @@ pub struct Config {
     pub lock_picture: PathBuf,
     /// Empty for `$TERMINAL`, or else the first one that is installed.
     pub terminal: String,
+    /// Empty for `$EDITOR`, or else the first one that is installed.
+    pub editor: String,
     pub pdf_viewer: String,
     pub pdf_dirs: Vec<PathBuf>,
     /// Folders with projects, or with folders of projects.
@@ -59,9 +63,58 @@ pub struct Config {
     pub open: Open,
     /// Lines for the shell to have in the launcher, by name.
     pub commands: BTreeMap<String, String>,
+    /// Shortcuts of Hyprland, which `contrib/hyprland.lua` asks for.
+    pub keys: BTreeMap<Bound, Keys>,
+    /// Colours in place of those from the theme.
+    #[serde(rename = "colors")]
+    pub own_colors: BTreeMap<Shade, Rgb>,
+    #[serde(skip)]
     pub colors: Theme,
     #[serde(skip)]
     pub home: PathBuf,
+}
+
+/// What a shortcut can do.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "kebab-case")]
+pub enum Bound {
+    Apps,
+    Pdf,
+    Projects,
+    Clipboard,
+    Panel,
+    Music,
+    Sound,
+    Time,
+    Timer,
+    System,
+    Load,
+    Inbox,
+    Peek,
+    Open,
+    Dismiss,
+    Clear,
+    Dnd,
+    Mute,
+    Mic,
+    Keys,
+    Lock,
+    Restart,
+    /// To the window that wants attention.
+    Urgent,
+    /// The workspaces, while SUPER is held.
+    Hold,
+    /// The keys for volume and brightness.
+    Media,
+}
+
+/// The keys for something. `false` is none, `true` those it has anyway.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum Keys {
+    On(bool),
+    One(String),
+    Several(Vec<String>),
 }
 
 /// Command lines of the full tools behind the slides. Empty for none. Those that
@@ -92,6 +145,7 @@ impl Default for Open {
 impl Default for Config {
     fn default() -> Self {
         Config {
+            theme: Palette::default(),
             font: "CaskaydiaCove Nerd Font Mono".into(),
             icon_font: "CaskaydiaCove Nerd Font".into(),
             font_size: 15.0,
@@ -104,6 +158,7 @@ impl Default for Config {
             players: Vec::new(),
             lock_picture: PathBuf::new(),
             terminal: String::new(),
+            editor: String::new(),
             pdf_viewer: "xdg-open".into(),
             pdf_dirs: ["~/Documents", "~/Downloads"].map(Into::into).into(),
             project_dirs: ["~/dev", "~/projects", "~/code", "~/src"].map(Into::into).into(),
@@ -112,6 +167,8 @@ impl Default for Config {
             timer_presets: vec![5, 15, 25, 45, 60],
             open: Open::default(),
             commands: BTreeMap::new(),
+            keys: BTreeMap::new(),
+            own_colors: BTreeMap::new(),
             colors: Theme::default(),
             home: env::var_os("HOME").map_or_else(|| "/".into(), PathBuf::from),
         }
@@ -139,18 +196,66 @@ pub fn history_path() -> PathBuf {
     xdg("XDG_STATE_HOME", ".local/state").join("history.json")
 }
 
+/// The file with the settings.
+pub fn path() -> PathBuf {
+    xdg("XDG_CONFIG_HOME", ".config").join("config.toml")
+}
+
+/// A line of the settings that makes no sense, and was left out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Problem {
+    /// Counted from 1, or 0 for all of it.
+    line: usize,
+    what: String,
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self.line {
+            0 => write!(f, "config.toml: {}", self.what),
+            line => write!(f, "config.toml, line {line}: {}", self.what),
+        }
+    }
+}
+
 impl Config {
-    pub fn load() -> Result<Config> {
-        let path = xdg("XDG_CONFIG_HOME", ".config").join("config.toml");
-        match fs::read_to_string(&path) {
-            Ok(text) => Config::parse(&text).with_context(|| format!("in {}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::parse(""),
-            Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+    /// The settings, and what was wrong with them.
+    pub fn load() -> (Config, Vec<Problem>) {
+        match fs::read_to_string(path()) {
+            Ok(text) => Config::parse(&text),
+            Err(e) if e.kind() == ErrorKind::NotFound => Config::parse(""),
+            Err(e) => {
+                let problem = Problem { line: 0, what: format!("cannot read it: {e}") };
+                (Config::default().checked(), vec![problem])
+            }
         }
     }
 
-    fn parse(text: &str) -> Result<Config> {
-        Ok(toml::from_str::<Config>(text)?.checked())
+    /// A mistake costs the line it is on, and the others still count.
+    pub fn parse(text: &str) -> (Config, Vec<Problem>) {
+        /// With this many, it is no file with settings.
+        const MOST: usize = 50;
+        let mut lines: Vec<&str> = text.lines().collect();
+        let mut problems = Vec::new();
+        while problems.len() < MOST {
+            let text = lines.join("\n");
+            let error = match toml::from_str::<Config>(&text) {
+                Ok(config) => {
+                    problems.sort_by_key(|p: &Problem| p.line);
+                    return (config.checked(), problems);
+                }
+                Err(error) => error,
+            };
+            let at = error.span().map_or(0, |s| s.start.min(text.len()));
+            let at = text.as_bytes()[..at].iter().filter(|b| **b == b'\n').count();
+            let (from, to, what) = match unclosed(&lines, at) {
+                Some((from, to)) => (from, to, "a ] is missing".to_owned()),
+                None => (at, section(&lines, at), plain(error.message())),
+            };
+            problems.push(Problem { line: from + 1, what });
+            lines[from..to].fill("");
+        }
+        (Config::default().checked(), problems)
     }
 
     /// A frame suits a square box, as in a terminal. Round corners look better
@@ -162,6 +267,10 @@ impl Config {
 
     /// With paths written out and numbers in a range that can work.
     pub fn checked(mut self) -> Config {
+        self.colors = self.theme.colors();
+        for (shade, color) in &self.own_colors {
+            self.colors.set(*shade, *color);
+        }
         self.radius = self.radius.clamp(0.0, 40.0);
         self.font_size = self.font_size.clamp(8.0, 40.0);
         self.edge_width = self.edge_width.clamp(16, 4000);
@@ -187,16 +296,116 @@ impl Config {
     }
 }
 
+/// Where a list starts that is still open on a line, and the line after it that
+/// is fine again.
+fn unclosed(lines: &[&str], at: usize) -> Option<(usize, usize)> {
+    let last = (0..=at.min(lines.len().checked_sub(1)?)).rev().find(|i| !lines[*i].is_empty())?;
+    let depth = |line: &str| {
+        let line = line.split('#').next().unwrap_or_default();
+        line.matches('[').count() as i32 - line.matches(']').count() as i32
+    };
+    let (mut open, mut from) = (0, 0);
+    for (i, line) in lines[..=last].iter().enumerate() {
+        let fresh = line.split_once('=').is_some_and(|(key, _)| !key.contains(['"', '\'', '[']));
+        if open > 0 && (fresh || line.starts_with('[')) {
+            return Some((from, i));
+        }
+        if open <= 0 {
+            (open, from) = (0, i);
+        }
+        open += depth(line);
+    }
+    let table = lines[from].trim_start().starts_with('[');
+    (open > 0 && !table).then_some((from, last + 1))
+}
+
+/// Where the part ends that goes with a line. Without its name, the settings of
+/// a section would end up in the one above it.
+fn section(lines: &[&str], at: usize) -> usize {
+    let header = |line: &&str| line.trim_start().starts_with('[');
+    let next = || lines[at + 1..].iter().position(header).map_or(lines.len(), |n| at + 1 + n);
+    if lines.get(at).is_some_and(header) { next() } else { (at + 1).min(lines.len()) }
+}
+
+/// What the parser has to say, for someone who does not know it.
+fn plain(message: &str) -> String {
+    let named: Vec<&str> = message.split('`').skip(1).step_by(2).collect();
+    if let (Some((name, known)), true) = (named.split_first(), message.starts_with("unknown ")) {
+        let near = known.iter().map(|k| (distance(name, k), *k)).min();
+        let near = near.filter(|(d, k)| *d <= 2 || (*d <= 4 && k.starts_with(name)));
+        return match near {
+            Some((_, near)) => format!("{name} is unknown, maybe {near}?"),
+            None if known.len() <= 6 => format!("{name} is not {}", known.join(", ")),
+            None => format!("{name} is unknown"),
+        };
+    }
+    let expected = message.rsplit_once("expected ").map_or("", |(_, what)| what);
+    match expected {
+        "f32" => "needs a number".into(),
+        "u32" | "i32" => "needs a whole number".into(),
+        "a boolean" => "needs true or false".into(),
+        "a sequence" => "needs a list, as in [\"a\", \"b\"]".into(),
+        "a string" | "path string" | "literal string" | "`nan`" => {
+            "text needs quotes, as in \"a\"".into()
+        }
+        "newline, `#`" => "there is too much on this line".into(),
+        "`\"`" | "`'`" => "a quote is missing at the end".into(),
+        _ if message.contains("any variant") => "needs keys, as in \"SUPER + R\", or false".into(),
+        _ if message == "duplicate key" => "is there twice".into(),
+        _ => message.lines().next().unwrap_or_default().into(),
+    }
+}
+
+/// How many letters to change, add or take away to get from one to the other.
+fn distance(a: &str, b: &str) -> usize {
+    let mut row: Vec<usize> = (0..=b.chars().count()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut corner = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.chars().enumerate() {
+            let swap = corner + (x != y) as usize;
+            corner = row[j + 1];
+            row[j + 1] = swap.min(corner + 1).min(row[j] + 1);
+        }
+    }
+    row.last().copied().unwrap_or(0)
+}
+
+/// Keys from the settings, for `contrib/hyprland.lua`: a command on each line,
+/// then its keys after tabs. Without any, it is to have none.
+pub fn bindings(keys: &BTreeMap<Bound, Keys>) -> String {
+    let mut lines = String::new();
+    for (bound, keys) in keys {
+        let keys = match keys {
+            Keys::On(true) => continue,
+            Keys::On(false) => &[][..],
+            Keys::One(key) => std::slice::from_ref(key),
+            Keys::Several(keys) => keys,
+        };
+        lines += &format!("{bound:?}").to_lowercase();
+        for key in keys.iter().filter(|k| !k.trim().is_empty()) {
+            lines += &format!("\t{}", key.replace(char::is_control, " ").trim());
+        }
+        lines.push('\n');
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::render::Rgb;
 
+    fn parse(text: &str) -> Config {
+        let (config, problems) = Config::parse(text);
+        assert_eq!(problems, [], "{text}");
+        config
+    }
+
     #[test]
     fn missing_keys_use_defaults() {
-        let c =
-            Config::parse("motion = false\npdf_dirs = ['~/x', '/y']\n[colors]\nbase = '#000000'\n[open]\nsound = 'pulsemixer'")
-                .unwrap();
+        let c = parse(
+            "motion = false\npdf_dirs = ['~/x', '/y']\n[colors]\nbase = '#000000'\n[open]\nsound = 'pulsemixer'",
+        );
         assert!(!c.motion);
         assert_eq!(c.pdf_dirs, [c.home.join("x"), PathBuf::from("/y")]);
         assert_eq!(c.colors.base, Rgb(0, 0, 0));
@@ -204,23 +413,43 @@ mod tests {
         assert!(!c.terminal.is_empty());
         assert_eq!((c.open.sound.as_str(), c.open.load.as_str()), ("pulsemixer", "terminal htop"));
         assert_eq!(c.timer, PathBuf::new());
-        assert_eq!(Config::parse("timer = '~/t'").unwrap().timer, c.home.join("t"));
+        assert_eq!(parse("timer = '~/t'").timer, c.home.join("t"));
         assert_eq!(c.border(), Border::None);
-        assert_eq!(Config::parse("radius = 0").unwrap().border(), Border::Frame);
-        assert_eq!(Config::parse("border = 'edge'").unwrap().border(), Border::Edge);
+        assert_eq!(parse("radius = 0").border(), Border::Frame);
+        assert_eq!(parse("border = 'edge'").border(), Border::Edge);
     }
 
     #[test]
     fn the_example_shows_every_default() {
-        let example: Config = toml::from_str(EXAMPLE).unwrap();
-        assert_eq!(format!("{example:?}"), format!("{:?}", Config::default()));
+        // Nothing counts until someone takes the `#` away.
+        let defaults = format!("{:?}", Config::default().checked());
+        assert_eq!(format!("{:?}", parse(EXAMPLE)), defaults);
+        let setting = |l: &str| l.starts_with(|c: char| c.is_ascii_lowercase());
+        let on = |l: &str| l.strip_prefix('#').filter(|l| setting(l)).unwrap_or(l).to_owned();
+        let all = EXAMPLE.lines().map(on).collect::<Vec<_>>().join("\n");
+        let mut all = parse(&all);
+        assert_eq!(all.own_colors.len(), 12);
+        all.own_colors.clear();
+        let lua = include_str!("../contrib/hyprland.lua");
+        for line in bindings(&all.keys).lines() {
+            let mut words = line.split('\t');
+            let name = words.next().unwrap();
+            let keys: String = words.map(|key| format!(", \"{key}\"")).collect();
+            let urgent = name == "urgent" && lua.contains("or { \"SUPER + U\" }");
+            assert!(urgent || lua.contains(&format!("{{ \"{name}\"{keys} }}")), "{line}");
+        }
+        assert_eq!(all.keys.len(), 25);
+        all.keys.clear();
+        assert_eq!(format!("{all:?}"), defaults);
         // Nothing may be missing from it either.
         let code = include_str!("config.rs");
         let fields = code.split("#[cfg(test)]").next().unwrap().lines();
         let fields = fields.filter_map(|l| l.strip_prefix("    pub ")?.split_once(": "));
-        for (name, _) in fields.filter(|(name, _)| !name.contains(' ') && *name != "home") {
+        for (name, _) in
+            fields.filter(|(name, _)| !name.contains(' ') && !["home", "own_colors"].contains(name))
+        {
             let shown = |l: &str| {
-                let l = l.trim_start_matches("# ");
+                let l = l.trim_start_matches(['#', ' ']);
                 l.starts_with(&format!("{name} = ")) || l.starts_with(&format!("[{name}]"))
             };
             assert!(EXAMPLE.lines().any(shown), "{name}");
@@ -228,8 +457,72 @@ mod tests {
     }
 
     #[test]
-    fn typos_are_errors() {
-        assert!(Config::parse("motoin = false").is_err());
-        assert!(Config::parse("[colors]\nbase = 'black'").is_err());
+    fn a_mistake_costs_one_line() {
+        let text = "fnot = 'x'\nradius = 3\nfont_size = 'big'\ntop = 1\nidle = 1,5\nmotion = no\n\
+            terminal = \"foot\npdf_viewer = \"mupdf\"\nborder = 'round'\nradius = 4\n\
+            [colours]\nbase = '#000000'\n[open]\nload = 'btop'\n[colors]\nbase = 'black'\n";
+        let (c, problems) = Config::parse(text);
+        assert_eq!((c.radius, c.top, c.pdf_viewer.as_str()), (3.0, 1, "mupdf"));
+        assert_eq!((c.open.load.as_str(), c.commands.len()), ("btop", 0));
+        let said = problems.iter().map(Problem::to_string).collect::<Vec<_>>();
+        let said: Vec<&str> =
+            said.iter().map(|s| s.strip_prefix("config.toml, line ").unwrap()).collect();
+        assert_eq!(
+            said,
+            [
+                "1: fnot is unknown, maybe font?",
+                "3: needs a number",
+                "5: there is too much on this line",
+                "6: text needs quotes, as in \"a\"",
+                "7: a quote is missing at the end",
+                "9: round is not frame, edge, hairline, none",
+                "10: is there twice",
+                "11: colours is unknown, maybe colors?",
+                "16: expected #rrggbb, got \"black\"",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_list_that_does_not_end_takes_nothing_else_with_it() {
+        for (text, line) in [
+            ("top = 1\npdf_dirs = ['a',\n  'b'\nradius = 5", 2),
+            ("top = 1\nradius = 5\npdf_dirs = ['a',\n'b',", 3),
+            ("top = 1\nradius = 5\npdf_dirs = ['a'\n[open]\nload = 'btop'", 3),
+        ] {
+            let (c, problems) = Config::parse(text);
+            assert_eq!((c.top, c.radius, c.pdf_dirs.len()), (1, 5.0, 2), "{text}");
+            assert_eq!(problems, [Problem { line, what: "a ] is missing".into() }], "{text}");
+        }
+        assert_eq!(parse("pdf_dirs = [\n  'a', # one ]\n  'b=c',\n]\ntop = 2").top, 2);
+        let (c, problems) = Config::parse("\u{0}garbage\n\n???");
+        assert_eq!((c.top, problems.len()), (10, 2));
+    }
+
+    #[test]
+    fn colours_come_from_the_theme_and_one_by_one() {
+        let c = parse("theme = 'tokyo-night'\n[colors]\nplum = '#010203'");
+        assert_eq!(c.colors.plum, Rgb(1, 2, 3));
+        assert_eq!(c.colors.base, Palette::TokyoNight.colors().base);
+        assert_ne!(c.colors.base, Theme::default().base);
+        let (c, problems) = Config::parse("theme = 'catpuccin'");
+        assert_eq!(c.colors.base, Theme::default().base);
+        assert_eq!(problems[0].what, "catpuccin is unknown, maybe catppuccin?");
+    }
+
+    #[test]
+    fn says_which_keys_to_bind() {
+        let c = parse(
+            "[keys]\napps = 'SUPER + R'\ntime = ['F9', ' SUPER + T ']\nload = false\nmedia = true",
+        );
+        assert_eq!(bindings(&c.keys), "apps\tSUPER + R\ntime\tF9\tSUPER + T\nload\n");
+        let (c, problems) = Config::parse("[keys]\nlauncher = 'x'\napps = 3\npdf = false");
+        assert_eq!(bindings(&c.keys), "pdf\n");
+        assert_eq!(problems[1].what, "needs keys, as in \"SUPER + R\", or false");
+        // All of them are there for the keys as well.
+        let lua = include_str!("../contrib/hyprland.lua");
+        for name in ["Apps", "Inbox", "Clear", "Mute", "Mic", "Urgent", "Hold", "Media"] {
+            assert!(lua.contains(&name.to_lowercase()), "{name}");
+        }
     }
 }

@@ -139,11 +139,8 @@ pub fn stay(now: bool) -> Result<()> {
         say_locked();
         return Ok(());
     };
-    // A broken line in the settings is no reason to leave the screen open.
-    let config = Config::load().unwrap_or_else(|e| {
-        eprintln!("isle: {e:#}");
-        Config::default().checked()
-    });
+    // The island tells what is wrong with the settings.
+    let (config, _) = Config::load();
 
     let locked = Cell::new(false);
     let on_locked = || {

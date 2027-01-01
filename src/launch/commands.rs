@@ -17,6 +17,7 @@ pub fn commands(own: &BTreeMap<String, String>) -> Vec<Entry> {
     let sleep = &format!("{isle} lock --now && systemctl suspend");
     let shell =
         |title: &str, line: &str| Target::Command { line: line.into(), ask: ASK.contains(&title) };
+    let settings = &format!("{isle} settings");
     let exit = vec!["dispatch hl.dsp.exit()".into(), "dispatch exit".into()];
     let built_in = [
         ("lock", "the screen", "", shell("lock", lock)),
@@ -28,6 +29,7 @@ pub fn commands(own: &BTreeMap<String, String>) -> Vec<Entry> {
             "power off shutdown",
             shell("shut down", "systemctl poweroff"),
         ),
+        ("settings", "of isle", "isle config preferences", shell("settings", settings)),
         ("log out", "of Hyprland", "exit quit leave", Target::Hyprland(exit)),
     ];
     let entry = |title: &str, detail: &str, keywords: &str, target| Entry {
@@ -136,8 +138,8 @@ mod tests {
         let own = [("backup", "restic backup ~"), ("lock", "swaylock"), ("log out", "")];
         let all = commands(&own.map(|(a, b)| (a.into(), b.into())).into());
         let titles: Vec<_> = all.iter().map(|e| e.title.as_str()).collect();
-        assert_eq!(titles, ["sleep", "restart", "shut down", "backup", "lock"]);
-        assert_eq!(all[4].target, Target::Command { line: "swaylock".into(), ask: false });
+        assert_eq!(titles, ["sleep", "restart", "shut down", "settings", "backup", "lock"]);
+        assert_eq!(all[5].target, Target::Command { line: "swaylock".into(), ask: false });
         assert!(all.iter().all(|e| e.quiet));
         assert!(all[1].asks() && all[2].asks() && !all[0].asks() && !all[3].asks());
         // Going to sleep must not leave the screen open.

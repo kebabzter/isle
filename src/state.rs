@@ -13,6 +13,7 @@ use jiff::{
 
 use crate::{
     agenda::Agenda,
+    config::{Config, Problem},
     ical::Appointment,
     launch::{Entry, Launcher, Mode},
     notes::{self, Note},
@@ -601,6 +602,8 @@ pub enum Event {
     DeviceDone(String),
     Clip(Clip),
     Load(Load),
+    /// The settings were saved, with this wrong in them.
+    Settings(Box<Config>, Vec<Problem>),
     Timer(Option<Timer>),
     Player(Option<Player>),
     /// A notification came in, or changed.
@@ -984,7 +987,7 @@ impl Model {
                 None
             }
             // Up to the shell, which has to answer some of them.
-            Event::Note(_) | Event::NoteGone(_) | Event::Clip(_) => None,
+            Event::Note(_) | Event::NoteGone(_) | Event::Clip(_) | Event::Settings(..) => None,
             Event::Entries(..) | Event::Command(_) | Event::Failed(_) | Event::Minute => None,
         }
     }
@@ -1563,6 +1566,13 @@ impl Ui {
         self.drop_flash();
         let until = now + flash.lasts();
         self.flash = Some((flash, until));
+    }
+
+    /// What went wrong is right again, or something else is wrong now.
+    pub fn take_back_failure(&mut self) {
+        let failed = |f: &Flash| matches!(f, Flash::Failed(_));
+        self.waiting.retain(|w| !failed(w));
+        self.flash.take_if(|(f, _)| failed(f));
     }
 
     /// Someone has seen that the time is up. Returns whether it was.

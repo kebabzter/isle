@@ -42,8 +42,7 @@ impl<'de> Deserialize<'de> for Rgb {
 }
 
 /// Colours, taken from the waybar and wofi stylesheets this tool replaces.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct Theme {
     pub base: Rgb,
     /// Frame, cursor and emphasised text.
@@ -61,7 +60,84 @@ pub struct Theme {
     pub plum: Rgb,
 }
 
+/// The name of a colour in the settings.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "kebab-case")]
+pub enum Shade {
+    Base,
+    Bright,
+    Text,
+    Dim,
+    Faint,
+    Red,
+    Clay,
+    Yellow,
+    Green,
+    Aqua,
+    Blue,
+    Plum,
+}
+
+/// Ready-made colours.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Palette {
+    #[default]
+    Isle,
+    Gruvbox,
+    Catppuccin,
+    Nord,
+    TokyoNight,
+}
+
+impl Palette {
+    pub fn colors(self) -> Theme {
+        // In the order of the fields. The base is a shade lighter than the
+        // windows usually are, as in the default.
+        let [base, bright, text, dim, faint, red, clay, yellow, green, aqua, blue, plum] =
+            match self {
+                Palette::Isle => return Theme::default(),
+                Palette::Gruvbox => [
+                    0x32302F, 0xFBF1C7, 0xD5C4A1, 0xA89984, 0x504945, 0xFB4934, 0xFE8019, 0xFABD2F,
+                    0xB8BB26, 0x8EC07C, 0x83A598, 0xD3869B,
+                ],
+                Palette::Catppuccin => [
+                    0x313244, 0xCDD6F4, 0xBAC2DE, 0x9CA3C0, 0x585B70, 0xF38BA8, 0xFAB387, 0xF9E2AF,
+                    0xA6E3A1, 0x94E2D5, 0x89B4FA, 0xCBA6F7,
+                ],
+                Palette::Nord => [
+                    0x3B4252, 0xECEFF4, 0xD8DEE9, 0xAAB3C5, 0x5A657C, 0xE8858F, 0xD08770, 0xEBCB8B,
+                    0xA3BE8C, 0x8FBCBB, 0x88B0D8, 0xCCA4C4,
+                ],
+                Palette::TokyoNight => [
+                    0x24283B, 0xC0CAF5, 0xA9B1D6, 0x828BB8, 0x3B4261, 0xF7768E, 0xFF9E64, 0xE0AF68,
+                    0x9ECE6A, 0x73DACA, 0x7AA2F7, 0xBB9AF7,
+                ],
+            }
+            .map(|hex: u32| Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8));
+        Theme { base, bright, text, dim, faint, red, clay, yellow, green, aqua, blue, plum }
+    }
+}
+
 impl Theme {
+    pub fn set(&mut self, shade: Shade, color: Rgb) {
+        let field = match shade {
+            Shade::Base => &mut self.base,
+            Shade::Bright => &mut self.bright,
+            Shade::Text => &mut self.text,
+            Shade::Dim => &mut self.dim,
+            Shade::Faint => &mut self.faint,
+            Shade::Red => &mut self.red,
+            Shade::Clay => &mut self.clay,
+            Shade::Yellow => &mut self.yellow,
+            Shade::Green => &mut self.green,
+            Shade::Aqua => &mut self.aqua,
+            Shade::Blue => &mut self.blue,
+            Shade::Plum => &mut self.plum,
+        };
+        *field = color;
+    }
+
     /// The accent that comes closest to a colour from elsewhere. Red is not one
     /// of them, as it means trouble, nor is green, which is almost yellow.
     pub fn nearest(&self, color: Rgb) -> Rgb {
@@ -107,6 +183,40 @@ mod tests {
         assert_eq!(Rgb::parse("#18171"), None);
         assert_eq!(Rgb::parse("#18zz12"), None);
         assert_eq!(Rgb::parse("#ééé"), None);
+    }
+
+    #[test]
+    fn every_theme_can_be_read() {
+        let light = |c: Rgb| {
+            let part = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * part(c.0) + 0.7152 * part(c.1) + 0.0722 * part(c.2)
+        };
+        for palette in [
+            Palette::Isle,
+            Palette::Gruvbox,
+            Palette::Catppuccin,
+            Palette::Nord,
+            Palette::TokyoNight,
+        ] {
+            let t = palette.colors();
+            let contrast = |c: Rgb| (light(c) + 0.05) / (light(t.base) + 0.05);
+            for (name, color, least) in [
+                ("bright", t.bright, 8.5),
+                ("text", t.text, 6.5),
+                ("dim", t.dim, 4.3),
+                ("red", t.red, 3.5),
+                ("clay", t.clay, 3.5),
+                ("blue", t.blue, 4.3),
+                ("plum", t.plum, 4.3),
+                ("aqua", t.aqua, 4.3),
+            ] {
+                let found = contrast(color);
+                assert!(found >= least, "{palette:?} {name}: {found:.1}");
+            }
+        }
     }
 
     #[test]

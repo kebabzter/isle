@@ -12,6 +12,7 @@ mod motion;
 mod notes;
 mod preview;
 mod render;
+mod settings;
 mod shell;
 mod sources;
 mod state;
@@ -47,7 +48,9 @@ Without a command, isle runs the island. Commands talk to the running one:
            make the screen brighter or darker by this many percent
   mute, mic
            mute or unmute the sound or the microphone
-  timer    start the timer, or pause it, or let it go on
+  timer [MINUTES]
+           pause the timer, or let it go on. Without one, open its slide, or
+           start one of this many minutes, such as 25 or 1:30
   open     open the notification on screen, or else the inbox
   dismiss  put away the notification on screen
   clear    put away all notifications
@@ -58,7 +61,8 @@ Without a command, isle runs the island. Commands talk to the running one:
            try another outline until the next start
   quit     stop the island
 
-  config   print all settings with their defaults, as a file to start from
+  settings open the settings in your editor. They apply when you save
+  config   print all settings with their defaults
   lock [--now]
            lock the screen, and return when nothing can be seen any more. With
            --now it does not move, as right before the computer sleeps
@@ -83,7 +87,7 @@ fn run(args: &[&str]) -> Result<()> {
         ["render", name, rest @ ..] => {
             let mut out = PathBuf::from(format!("{name}.png"));
             let mut at = None;
-            let mut config = Config::load()?;
+            let (mut config, _) = Config::load();
             for pair in rest.chunks(2) {
                 match pair {
                     ["--out", path] => out = path.into(),
@@ -98,15 +102,17 @@ fn run(args: &[&str]) -> Result<()> {
             preview::run(name, &out, at, &config)
         }
         [] => {
-            // A typo in the settings must not take the launcher away.
-            let (config, problem) = match Config::load() {
-                Ok(config) => (config, None),
-                Err(e) => (Config::default().checked(), Some(format!("{e:#}"))),
-            };
-            shell::run(config, problem)
+            let (config, problems) = Config::load();
+            shell::run(config, &problems)
         }
         ["config"] => {
             print!("{}", config::EXAMPLE);
+            Ok(())
+        }
+        ["settings"] => settings::edit(),
+        ["bindings"] => {
+            // For `contrib/hyprland.lua`.
+            print!("{}", config::bindings(&Config::load().0.keys));
             Ok(())
         }
         [sources::timer::BUILT_IN, end] => sources::timer::run(end.parse()?),

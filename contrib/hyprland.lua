@@ -1,25 +1,19 @@
 -- What Hyprland needs for isle: the start, the shortcuts, and a few settings.
 --
--- Load it at the end of ~/.config/hypr/hyprland.lua:
+-- Load it at the end of ~/.config/hypr/hyprland.lua, which `isle setup` does:
 --
 --     dofile("/usr/share/isle/hyprland.lua")
 --
 -- It takes the keys below, also if you have bound them to something else. To
--- choose others, say so before that line. Everything here is optional:
+-- choose others, see [keys] in ~/.config/isle/config.toml. What cannot be there
+-- goes before that line. All of it is optional:
 --
 --     isle = {
---         path = "/opt/isle/bin/isle",       -- if it is somewhere else
---         start = false,                     -- you start isle yourself
---         media = false,                     -- leave volume and brightness keys alone
---         keys = {
---             apps = "SUPER + SPACE",        -- another key
---             time = { "SUPER + T", "F9" },  -- several
---             load = false,                  -- none
---         },
+--         path = "/opt/isle/bin/isle",  -- if it is somewhere else
+--         start = false,                -- you start isle yourself
 --     }
 
 local own = type(isle) == "table" and isle or {}
-local chosen = own.keys or {}
 
 -- Hyprland may not have ~/.local/bin in its PATH.
 local path = os.getenv("HOME") .. "/.local/bin/isle"
@@ -37,60 +31,84 @@ local defaults = {
     { "music", "SUPER + N" },
     { "sound", "SUPER + A" },
     { "time", "SUPER + T" },
+    { "timer", "SUPER + SHIFT + T" },
     { "system", "SUPER + Y" },
     { "load", "SUPER + W" },
+    { "inbox" },
     { "peek", "SUPER + B" },
-    { "timer", "SUPER + SHIFT + T" },
     { "open", "SUPER + O" },
     { "dismiss", "SUPER + X" },
+    { "clear" },
     { "dnd", "SUPER + D" },
+    { "mute" },
+    { "mic" },
     { "keys", "SUPER + slash" },
     -- Also works on the lock screen, in case that it crashed.
     { "lock", "SUPER + SHIFT + L" },
     { "restart", "SUPER + SHIFT + W" },
 }
 
-local function bind(key, line, options)
+-- The keys from config.toml: a command on each line, then its keys after tabs.
+-- They may also be in the table above, as in the first version of this.
+local chosen = {}
+local answer = io.popen(path .. " bindings 2>/dev/null")
+if answer then
+    for line in answer:lines() do
+        local command, rest = line:match("^(%l+)(.*)$")
+        if command then
+            local keys = {}
+            for key in rest:gmatch("[^\t]+") do keys[#keys + 1] = key end
+            chosen[command] = #keys > 0 and keys or false
+        end
+    end
+    answer:close()
+end
+for command, keys in pairs(own.keys or {}) do
+    chosen[command] = type(keys) == "string" and { keys } or keys
+end
+if own.media ~= nil then chosen.media = own.media end
+
+local function bind(key, action, options)
     hl.unbind(key)
-    hl.bind(key, hl.dsp.exec_cmd(line), options)
+    hl.bind(key, action, options)
 end
 
 for _, default in ipairs(defaults) do
     local command = default[1]
     local keys = chosen[command]
-    if keys == nil then
-        keys = { table.unpack(default, 2) }
-    elseif type(keys) == "string" then
-        keys = { keys }
-    end
+    if keys == nil or keys == true then keys = { table.unpack(default, 2) } end
     local line = path .. " " .. command
     if command == "restart" then
         line = "pkill -x isle; sleep 0.2; exec " .. path
     end
     for _, key in ipairs(keys or {}) do
-        bind(key, line, { description = "isle " .. command, locked = command == "lock" })
+        bind(key, hl.dsp.exec_cmd(line), { description = "isle " .. command, locked = command == "lock" })
     end
 end
 
-if own.media ~= false then
+if chosen.media ~= false then
     local held = { locked = true, repeating = true }
-    bind("XF86AudioRaiseVolume", path .. " vol +5", held)
-    bind("XF86AudioLowerVolume", path .. " vol -5", held)
-    bind("SHIFT + XF86AudioRaiseVolume", path .. " vol +1", held)
-    bind("SHIFT + XF86AudioLowerVolume", path .. " vol -1", held)
-    bind("XF86AudioMute", path .. " mute", { locked = true })
-    bind("XF86AudioMicMute", path .. " mic", { locked = true })
-    bind("XF86MonBrightnessUp", path .. " light +5", held)
-    bind("XF86MonBrightnessDown", path .. " light -5", held)
-    bind("SHIFT + XF86MonBrightnessUp", path .. " light +1", held)
-    bind("SHIFT + XF86MonBrightnessDown", path .. " light -1", held)
+    local function media(key, command, options)
+        bind(key, hl.dsp.exec_cmd(path .. " " .. command), options)
+    end
+    media("XF86AudioRaiseVolume", "vol +5", held)
+    media("XF86AudioLowerVolume", "vol -5", held)
+    media("SHIFT + XF86AudioRaiseVolume", "vol +1", held)
+    media("SHIFT + XF86AudioLowerVolume", "vol -1", held)
+    media("XF86AudioMute", "mute", { locked = true })
+    media("XF86AudioMicMute", "mic", { locked = true })
+    media("XF86MonBrightnessUp", "light +5", held)
+    media("XF86MonBrightnessDown", "light -5", held)
+    media("SHIFT + XF86MonBrightnessUp", "light +1", held)
+    media("SHIFT + XF86MonBrightnessDown", "light -1", held)
 end
 
 -- The window that wants attention, or else the last one.
 if chosen.urgent ~= false then
-    local key = chosen.urgent or "SUPER + U"
-    hl.unbind(key)
-    hl.bind(key, hl.dsp.focus({ urgent_or_last = true }))
+    local keys = type(chosen.urgent) == "table" and chosen.urgent or { "SUPER + U" }
+    for _, key in ipairs(keys) do
+        bind(key, hl.dsp.focus({ urgent_or_last = true }))
+    end
 end
 
 -- Holding SUPER shows the workspaces. With another key it is a shortcut

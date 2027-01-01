@@ -12,11 +12,12 @@ mod mpris;
 mod network;
 mod notify;
 mod power;
+mod settings;
 pub mod timer;
 
 use std::{
     path::PathBuf,
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -75,6 +76,14 @@ pub struct Controls {
     bus: mpsc::Sender<BusCall>,
     tx: Tx,
     config: Config,
+    players: Players,
+}
+
+/// The players from the settings, which may change.
+type Players = Arc<Mutex<Vec<String>>>;
+
+fn names(players: &Players) -> Vec<String> {
+    players.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 enum BusCall {
@@ -83,6 +92,7 @@ enum BusCall {
     Seek(String, Duration),
     SetDnd(bool),
     ReadNetwork,
+    ReadPlayer,
     /// By this many percent.
     Light(i32),
 }
@@ -96,20 +106,23 @@ impl Controls {
         let clipboard = clipboard::start(tx.clone());
         dnd::start(tx.clone());
         let notes = notify::start(tx.clone(), dnd_path())?;
-        mpris::start(tx.clone(), config.players.clone());
+        let players = Arc::new(Mutex::new(config.players.clone()));
+        mpris::start(tx.clone(), players.clone());
+        settings::start(tx.clone());
         power::start(tx.clone());
         timer::start(tx.clone());
         calendar::start(tx.clone());
         let audio = audio::start(tx.clone())?;
 
         let (bus, calls) = mpsc::channel();
-        let (players, net) = (config.players.clone(), tx.clone());
+        let (all, net) = (players.clone(), tx.clone());
         thread::Builder::new().name("bus calls".into()).spawn(move || {
             for call in calls {
                 let result = match call {
-                    BusCall::Player(method) => mpris::call(&players, method),
-                    BusCall::Seek(id, to) => mpris::seek(&players, &id, to),
+                    BusCall::Player(method) => mpris::call(&names(&all), method),
+                    BusCall::Seek(id, to) => mpris::seek(&names(&all), &id, to),
                     BusCall::SetDnd(on) => dnd::set(on),
+                    BusCall::ReadPlayer => mpris::report(&net, &names(&all)),
                     BusCall::ReadNetwork => network::report(&net),
                     BusCall::Light(by) => {
                         let event = power::step_light(by)
@@ -122,9 +135,24 @@ impl Controls {
                 }
             }
         })?;
-        let controls = Controls { audio, notes, clipboard, bus, tx, config: config.clone() };
+        let controls =
+            Controls { audio, notes, clipboard, bus, tx, config: config.clone(), players };
         Mode::ALL.into_iter().for_each(|mode| controls.scan(mode));
         Ok(controls)
+    }
+
+    /// Go on with other settings.
+    pub fn settle(&mut self, config: &Config) {
+        let before = std::mem::replace(&mut self.config, config.clone());
+        if before.players != config.players {
+            *self.players.lock().unwrap_or_else(|e| e.into_inner()) = config.players.clone();
+            let _ = self.bus.send(BusCall::ReadPlayer);
+        }
+        if before.keys != config.keys {
+            // It asks for them when it reads its own settings.
+            self.ask_hyprland(vec!["reload".into()]);
+        }
+        Mode::ALL.into_iter().for_each(|mode| self.scan(mode));
     }
 
     /// Look for apps, PDFs or projects again in the background.

@@ -11,18 +11,28 @@ use zbus::{
     zvariant::{ObjectPath, OwnedValue, Value},
 };
 
-use super::{Tx, call_bus, watch};
+use super::{Players, Tx, call_bus, names, watch};
 use crate::state::{Event, Player};
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 
-pub fn start(tx: Tx, players: Vec<String>) {
+pub fn start(tx: Tx, players: Players) {
     watch("player", move || follow(&tx, &players));
 }
 
-fn follow(tx: &Tx, players: &[String]) -> Result<()> {
+/// Say what plays now.
+pub fn report(tx: &Tx, players: &[String]) -> Result<()> {
+    Ok(tx.send(Event::Player(loaded(current(&call_bus()?, players)?)))?)
+}
+
+/// An app that has only just started has nothing to show.
+fn loaded(player: Option<(String, Player)>) -> Option<Player> {
+    player.map(|(_, player)| player).filter(|p| p.playing || !p.title.is_empty())
+}
+
+fn follow(tx: &Tx, players: &Players) -> Result<()> {
     let bus = Connection::session()?;
     let dbus = DBusProxy::new(&bus)?;
     // Replies to calls must not have to queue behind signals, or waiting for
@@ -30,21 +40,19 @@ fn follow(tx: &Tx, players: &[String]) -> Result<()> {
     let calls = call_bus()?;
     // Playback changes and seeks of any player, and players coming and going.
     let signals = MatchRule::builder().msg_type(Type::Signal).path(PATH)?.build();
-    let names = MatchRule::builder()
+    let owners = MatchRule::builder()
         .msg_type(Type::Signal)
         .sender("org.freedesktop.DBus")?
         .member("NameOwnerChanged")?
         .arg0ns("org.mpris.MediaPlayer2")?
         .build();
-    dbus.add_match_rule(names)?;
+    dbus.add_match_rule(owners)?;
     let mut sent = None;
     // The iterator adds the first rule. Both kinds arrive on this connection.
     dbus.add_match_rule(signals)?;
     let messages = MessageIterator::from(bus);
     let mut report = |force: bool| -> Result<()> {
-        // An app that has only just started has nothing to show.
-        let loaded = |p: &Player| p.playing || !p.title.is_empty();
-        let player = current(&calls, players)?.map(|(_, player)| player).filter(loaded);
+        let player = loaded(current(&calls, &names(players))?);
         if force || player != sent {
             tx.send(Event::Player(player.clone()))?;
             sent = player;
