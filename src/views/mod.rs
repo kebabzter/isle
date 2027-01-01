@@ -13,7 +13,7 @@ mod workspaces;
 
 use crate::{
     gesture::Target,
-    render::{Rgb, Scene, Theme, cells, icons, scene::Op},
+    render::{Rgb, Scene, Theme, cells, icons},
     state::{Action, Audio, Battery, Flash, Model, Net, Slide, Ui, View},
 };
 
@@ -98,23 +98,14 @@ fn volume_color(volume: f32, muted: bool, t: &Theme) -> Rgb {
     }
 }
 
-/// The gauge keeps its colour, and shows in red what is above 100%.
+/// The gauge keeps its colour up to 100%, and is red after that.
 fn gauge_color(muted: bool, t: &Theme) -> Rgb {
     if muted { t.dim } else { t.aqua }
 }
 
-/// Cracks over the last block of the volume gauge, if there are any.
-fn cracks(s: &mut Scene, col: f32, blocks: u16, model: &Model) {
-    let depth = model.wall.cracks();
-    if depth > 0 {
-        s.ops.push(Op::Cracks { col, row: 0.0, blocks, depth });
-    }
-}
-
 /// What the wall at 100% has to say.
 fn remark(model: &Model, t: &Theme) -> Option<(String, Rgb)> {
-    let over = model.audio.as_ref().is_some_and(|a| a.volume > 1.005);
-    Some((model.wall.remark()?.into(), if over { t.clay } else { t.dim }))
+    Some((model.wall.remark()?.into(), t.dim))
 }
 
 fn percent(a: &Audio) -> String {

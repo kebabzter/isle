@@ -1,6 +1,9 @@
 use super::*;
 use crate::{
-    render::{cells, fit, fit_left, scene::Op},
+    render::{
+        cells, fit, fit_left,
+        scene::{BEYOND, BLOCK, Op, Over},
+    },
     state::{Flash, Timer},
 };
 
@@ -18,7 +21,6 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
             let color = volume_color(a.volume, a.muted, t);
             title("vol", color);
             gauge(&mut s, a.volume, gauge_color(a.muted, t), &percent(a), t);
-            cracks(&mut s, 0.0, BLOCKS, model);
             s.note = remark(model, t);
         }
         Flash::Brightness(v) => {
@@ -169,11 +171,21 @@ fn output(model: &Model) -> String {
 }
 
 fn gauge(s: &mut Scene, value: f32, color: Rgb, label: &str, t: &Theme) {
-    const CELLS: u16 = 30;
-    s.ops.push(Op::Gauge { col: 0.0, row: 0.0, blocks: BLOCKS, value, color });
+    /// Past the blocks: a gap, and the label.
+    const LABEL: f32 = 6.5;
+    // The island opens up further for what is above 100%.
+    let beyond = if value > 1.005 { BEYOND } else { 0 };
+    s.cols = ((BLOCKS + beyond) as f32 * BLOCK + LABEL) as u16;
+    s.ops.push(Op::Gauge {
+        col: 0.0,
+        row: 0.0,
+        blocks: BLOCKS,
+        over: Over::Beyond(beyond),
+        value,
+        color,
+    });
     // Right aligned, so the digits stay put while the value changes.
-    s.bold(CELLS as f32 - cells(label) as f32, 0.0, label, t.bright);
-    s.cols = CELLS;
+    s.bold((s.cols as usize - cells(label)) as f32, 0.0, label, t.bright);
 }
 
 fn line(s: &mut Scene, icon: &str, text: &str, color: Rgb, t: &Theme) {

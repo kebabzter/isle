@@ -118,11 +118,24 @@ impl Motion {
         self.shift.aim(0.0);
     }
 
-    /// Jump out of its frame, and back.
-    pub fn burst(&mut self, now: Instant) {
-        self.push(-6.0, now);
-        self.w.pos += 22.0;
-        self.h.pos += 8.0;
+    /// Whether it has come all the way out of the line.
+    pub fn is_whole(&self) -> bool {
+        self.grown.px() == GROWN
+    }
+
+    /// Keep the content at the left edge of the box while that gets wider by
+    /// this much, or narrower.
+    pub fn ride(&mut self, wider: f32) {
+        self.shift.pos += wider / 2.0;
+        self.shift.aim(0.0);
+    }
+
+    /// Get wider for a moment, as if something pushed from inside.
+    pub fn strain(&mut self, by: f32, now: Instant) {
+        if self.settled() {
+            self.stepped = now;
+        }
+        self.w.pos += by;
     }
 
     pub fn step(&mut self, now: Instant, animate: bool) {

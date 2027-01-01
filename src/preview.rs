@@ -36,8 +36,8 @@ pub const SAMPLES: [&str; 95] = [
     "bar-long",
     "bar-bare",
     "vol",
-    "vol-crack",
-    "vol-cracks",
+    "vol-push",
+    "vol-pushed",
     "vol-broke",
     "vol-max",
     "sound-over",
@@ -419,11 +419,11 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
             ui.command(Command::Peek, &m, now);
         }
         "vol" => flash(&m, Flash::Volume),
-        "vol-crack" | "vol-cracks" | "vol-broke" | "vol-max" | "sound-over" | "bar-vol-over" => {
+        "vol-push" | "vol-pushed" | "vol-broke" | "vol-max" | "sound-over" | "bar-vol-over" => {
             m.audio.as_mut().unwrap().volume = 1.0;
             let pushes = match name {
-                "vol-crack" => 1,
-                "vol-cracks" => 2,
+                "vol-push" => 1,
+                "vol-pushed" => 2,
                 "vol-broke" => 3,
                 "vol-max" => 20,
                 _ => 8,

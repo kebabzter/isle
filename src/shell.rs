@@ -688,10 +688,17 @@ impl App {
                 let load = self.meter.is_some();
                 let glides = self.drag.is_none() && load == self.scene_is_load;
                 let glide = if glides { self.scene.gauges().count() } else { 0 };
+                let gauge_stays = glide > 0 && scene.gauges().next().is_some();
                 self.scene_is_load = load;
                 self.motion.aim_gauges(scene.gauges(), glide, now);
+                let (cell, before) =
+                    (self.fonts.cell(), self.scene.frame_target(self.fonts.cell()));
                 self.scene = scene;
-                self.motion.open(self.scene.frame_target(self.fonts.cell()), self.config.top, now);
+                let frame = self.scene.frame_target(cell);
+                self.motion.open(frame, self.config.top, now);
+                if gauge_stays && self.motion.is_whole() {
+                    self.motion.ride((frame.w - before.w) as f32);
+                }
                 self.dirty = true;
             }
             self.update_hover();
@@ -1349,8 +1356,8 @@ impl App {
         let (to, push) = self.model.turn_volume(to, now);
         match push {
             Push::Free => {}
-            Push::Hit => self.motion.push(3.0 + self.model.wall.cracks() as f32, now),
-            Push::Broke => self.motion.burst(now),
+            Push::Hit => self.motion.strain(6.0 + 4.0 * self.model.wall.hits() as f32, now),
+            Push::Broke => self.motion.strain(14.0, now),
         }
         if to != from {
             self.model.set_volume(to, now);

@@ -105,7 +105,6 @@ fn with_track(ui: &Ui, model: &Model, t: &Theme, track: usize) -> Scene {
     if let (Some((col, blocks @ 1..)), Some(a)) = (gauge, &model.audio) {
         let color = gauge_color(a.muted, t);
         s.slider((col, 0.0), blocks, (a.volume, color), Some(Action::VolumeSlider));
-        cracks(&mut s, col, blocks, model);
     }
     if model.audio.is_some() {
         // Nothing else here can scroll, so there is no need to aim.

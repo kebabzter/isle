@@ -213,7 +213,6 @@ const REMARKS: [(&str, &str); 6] = [
     ("this voids the warranty", "worth it"),
     ("there is a wall here", "there was a wall here"),
 ];
-const ELEVEN: &str = "this one goes to 11";
 
 /// What came of turning the volume up.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -244,11 +243,11 @@ impl Wall {
     /// A key that is held down repeats faster than this. That does not count,
     /// so that nobody gets through by accident.
     const APART: Duration = Duration::from_millis(150);
-    /// Cracks and remarks are gone after this long.
+    /// Pushes and remarks are forgotten after this long.
     const MEMORY: Duration = Duration::from_millis(2200);
 
-    /// How badly it is cracked.
-    pub fn cracks(&self) -> u8 {
+    /// Pushes it has taken so far.
+    pub fn hits(&self) -> u8 {
         self.hits
     }
 
@@ -268,10 +267,7 @@ impl Wall {
             let most = LOUDEST.max(at);
             return match to >= LOUDEST {
                 false => (to, Push::Free),
-                true if at < LOUDEST - 0.001 => {
-                    self.say(ELEVEN, now);
-                    (most, Push::Free)
-                }
+                true if at < LOUDEST - 0.001 => (most, Push::Free),
                 true => (most, if apart { Push::Hit } else { Push::Free }),
             };
         }
@@ -303,7 +299,7 @@ impl Wall {
         }
     }
 
-    /// When the cracks are gone, if it has any.
+    /// When it has forgotten the pushes, if there were any.
     fn mended(&self) -> Option<Instant> {
         self.pushed.filter(|_| self.hits > 0).map(|at| at + Self::MEMORY)
     }
@@ -2625,20 +2621,19 @@ mod tests {
         assert_eq!(turn(&mut m, 5, t), (95, Push::Free));
         assert_eq!(turn(&mut m, 5, t + MS(200)), (100, Push::Free));
         assert_eq!(turn(&mut m, 5, t + MS(400)), (100, Push::Hit));
-        assert_eq!((m.wall.cracks(), m.wall.remark()), (1, None), "once can happen to anyone");
+        assert_eq!((m.wall.hits(), m.wall.remark()), (1, None), "once can happen to anyone");
         assert_eq!(turn(&mut m, 5, t + MS(600)), (100, Push::Hit));
-        assert_eq!((m.wall.cracks(), m.wall.remark()), (2, Some(REMARKS[0].0)));
+        assert_eq!((m.wall.hits(), m.wall.remark()), (2, Some(REMARKS[0].0)));
         assert_eq!(turn(&mut m, 5, t + MS(800)), (105, Push::Broke));
-        assert_eq!((m.wall.cracks(), m.wall.remark()), (0, Some(REMARKS[0].1)));
+        assert_eq!((m.wall.hits(), m.wall.remark()), (0, Some(REMARKS[0].1)));
 
-        // It stays broken down to 100%, and tells when there is no more.
+        // It stays broken down to 100%, and there is an end to it.
         assert_eq!(turn(&mut m, -5, t + MS(1000)), (100, Push::Free));
         for i in 0..10 {
             assert_eq!(turn(&mut m, 5, t + MS(1200 + i * 40)).1, Push::Free);
         }
         assert_eq!(m.audio.as_ref().unwrap().percent(), 150);
         assert_eq!(turn(&mut m, 5, t + MS(2000)), (153, Push::Free));
-        assert_eq!(m.wall.remark(), Some(ELEVEN));
         assert_eq!(turn(&mut m, 5, t + MS(2200)), (153, Push::Hit));
 
         // Below that it heals, and has something else to say.
@@ -2660,15 +2655,15 @@ mod tests {
             turn(&mut m, 5, t + MS(600 + i * 40));
         }
         assert_eq!(m.audio.as_ref().unwrap().percent(), 100);
-        // The cracks are gone after a while.
+        // It is as strong as before after a while.
         let later = t + MS(10_000);
         turn(&mut m, 5, later);
         turn(&mut m, 5, later + MS(300));
-        assert_eq!(m.wall.cracks(), 2);
+        assert_eq!(m.wall.hits(), 2);
         let due = m.next_deadline().unwrap();
         m.settle_volume(due);
         m.settle_volume(later + MS(3000));
-        assert_eq!((m.wall.cracks(), m.wall.remark()), (0, None));
+        assert_eq!((m.wall.hits(), m.wall.remark()), (0, None));
         assert_eq!(turn(&mut m, 5, later + MS(3100)), (100, Push::Hit));
 
         // Turning it up while it is muted only brings the sound back.

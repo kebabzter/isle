@@ -115,7 +115,6 @@ fn sound(s: &mut Scene, focus: Option<PanelItem>, model: &Model, t: &Theme) -> f
     label(s, 0.0, 0.0, "vol", focus == Some(PanelItem::Volume), t);
     let color = gauge_color(a.muted, t);
     s.slider((VALUE, 0.0), BLOCKS, (a.volume, color), Some(Action::VolumeSlider));
-    cracks(s, VALUE, BLOCKS, model);
     s.note = remark(model, t);
     right_bold(s, WIDTH, 0.0, &percent(a), t.bright);
 

@@ -24,6 +24,42 @@ const TITLE_GAP: i32 = 6;
 /// Room above the title if there is no line for it to sit on.
 const HEADING: i32 = 7;
 
+/// How much louder than 100% a whole gauge shows, in steps of 5% like the keys.
+/// The last of them is not a full one, as the volume ends at 153%.
+const OVER: f32 = 0.55;
+/// Blocks for that, where there is room for them.
+pub const BEYOND: u16 = 11;
+
+/// Where a gauge shows what is above 100%.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Over {
+    /// Among its blocks. Those up to 100% move closer together to make room.
+    Within,
+    /// On so many more blocks after them.
+    Beyond(u16),
+}
+
+/// How many blocks are lit for what is up to 100%, and how many for the rest.
+fn lit_blocks(value: f32, blocks: u16, place: Over) -> (f32, f32) {
+    let over = value - 1.0;
+    if over <= 0.0 {
+        return (value * blocks as f32, 0.0);
+    }
+    let (full, room) = match place {
+        Over::Within => {
+            let all = blocks as f32;
+            let least = (all / (1.0 + OVER)).round();
+            // The first step above 100% makes the room.
+            let full = all + (least - all) * (over / 0.05).min(1.0);
+            (full, all - full)
+        }
+        Over::Beyond(more) => (blocks as f32, more as f32),
+    };
+    // A full last block, for the 3% that are left for it.
+    let over = if over > 0.5 { 0.5 + (over - 0.5) * 2.0 } else { over };
+    (full, (over / OVER).min(1.0) * room)
+}
+
 /// How the box is outlined.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -91,15 +127,9 @@ pub enum Op {
         col: f32,
         row: f32,
         blocks: u16,
+        over: Over,
         value: f32,
         color: Rgb,
-    },
-    /// Cracks in the last block of a gauge, the deeper the more.
-    Cracks {
-        col: f32,
-        row: f32,
-        blocks: u16,
-        depth: u8,
     },
     /// A thin progress line, with a handle if it can be dragged.
     Track {
@@ -168,7 +198,6 @@ impl Op {
         match self {
             Op::Text { col, .. }
             | Op::Gauge { col, .. }
-            | Op::Cracks { col, .. }
             | Op::Track { col, .. }
             | Op::Bars { col, .. }
             | Op::Matrix { col, .. }
@@ -284,7 +313,7 @@ impl Scene {
         (value, color): (f32, Rgb),
         action: Option<Action>,
     ) {
-        self.ops.push(Op::Gauge { col, row, blocks, value, color });
+        self.ops.push(Op::Gauge { col, row, blocks, over: Over::Within, value, color });
         if action.is_some() {
             let cols = blocks as f32 * BLOCK;
             let click = action;
@@ -746,42 +775,27 @@ impl Paint<'_> {
                         }
                     }
                 }
-                Op::Gauge { col, row, blocks, value, color } => {
+                Op::Gauge { col, row, blocks, over: place, value, color } => {
                     let value = gauges.next().unwrap_or(value).max(0.0);
-                    // What does not fit comes back from the other end.
-                    let over = (value - 1.0).max(0.0) * *blocks as f32;
+                    let (full, over) = lit_blocks(value, *blocks, *place);
                     let hot = if *color == t.dim { t.dim } else { t.clay };
                     let pitch = pitch(cell);
                     let block = pitch - 2;
-                    for i in 0..*blocks as i32 {
+                    let more = if let Over::Beyond(more) = place { *more } else { 0 };
+                    for i in 0..(*blocks + more) as i32 {
                         if self.sweep(col + i as f32 * BLOCK, *row) == Sweep::Pending {
                             continue;
                         }
                         // The last block is lit in part, like the partial
                         // block characters of a terminal.
-                        let part = (value * *blocks as f32 - i as f32).clamp(0.0, 1.0);
-                        let lit = (part * block as f32).round() as i32;
+                        let upto = |end: f32| {
+                            ((end - i as f32).clamp(0.0, 1.0) * block as f32).round() as i32
+                        };
+                        let (lit, more) = (upto(full), upto(full + over));
                         let r = Rect::new(px(*col) + i * pitch, py(*row) + 5, block, cell.h - 10);
                         canvas.fill(r, t.faint);
+                        canvas.fill(Rect { w: more, ..r }, hot);
                         canvas.fill(Rect { w: lit, ..r }, *color);
-                        let part = (over - (*blocks as i32 - 1 - i) as f32).clamp(0.0, 1.0);
-                        let lit = (part * block as f32).round() as i32;
-                        canvas.fill(Rect { x: r.x + block - lit, w: lit, ..r }, hot);
-                    }
-                }
-                Op::Cracks { col, row, blocks, depth } => {
-                    /// How far to the left the crack is, from the top down.
-                    const ZAG: [i32; 7] = [0, 1, 2, 3, 2, 3, 4];
-                    let (pitch, h) = (pitch(cell), cell.h - 10);
-                    let y = py(*row) + 5;
-                    // The first one gets wider when the next one comes.
-                    for at in 0..*depth as i32 {
-                        let right = px(*col) + (*blocks as i32 - at) * pitch - 4 - at;
-                        let wide = *depth as i32 - at;
-                        for i in 0..h {
-                            let left = ZAG[(i * ZAG.len() as i32 / h) as usize];
-                            canvas.fill(Rect::new(right - left, y + i, wide, 1), t.base);
-                        }
                     }
                 }
                 Op::Track { col, row, cells, value, color, handle } => {
@@ -1016,6 +1030,28 @@ mod tests {
             assert!(rows.iter().all(|r| *r > 0 && r >> MATRIX.0 == 0), "{n}");
             assert!(!DIGITS[..n].contains(rows), "{n}");
         }
+    }
+
+    #[test]
+    fn a_gauge_goes_on_after_100_percent() {
+        let px = |(a, b): (f32, f32)| ((a * 10.0).round() as i32, (b * 10.0).round() as i32);
+        let beyond = Over::Beyond(BEYOND);
+        // With room after it, each step of a key is one more block.
+        assert_eq!(px(lit_blocks(0.5, 20, beyond)), (100, 0));
+        assert_eq!(px(lit_blocks(1.0, 20, beyond)), (200, 0));
+        assert_eq!(px(lit_blocks(1.05, 20, beyond)), (200, 10));
+        assert_eq!(px(lit_blocks(1.5, 20, beyond)), (200, 100));
+        assert_eq!(px(lit_blocks(1.5252, 20, beyond)), (200, 110));
+        // On its way back to 100% that room may be gone already.
+        assert_eq!(px(lit_blocks(1.2, 20, Over::Beyond(0))), (200, 0));
+        // Without, the blocks up to 100% make room, and never jump.
+        assert_eq!(px(lit_blocks(1.0, 20, Over::Within)), (200, 0));
+        assert_eq!(px(lit_blocks(1.05, 20, Over::Within)), (130, 6));
+        assert_eq!(px(lit_blocks(1.5252, 20, Over::Within)), (130, 70));
+        let near = lit_blocks(1.001, 20, Over::Within);
+        assert!(near.0 > 19.8 && near.1 < 0.1, "{near:?}");
+        // Louder than anything here can set it.
+        assert_eq!(px(lit_blocks(2.5, 20, Over::Within)), (130, 70));
     }
 
     #[test]
