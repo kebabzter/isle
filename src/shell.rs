@@ -98,16 +98,16 @@ fn closed_frame(line: &Line) -> Frame {
     Frame { w: r.w, h: r.h, inset: 0 }
 }
 
-/// Speed of growing out of the line and back, where the eye has to follow more
-/// than between two views.
-pub const PACE: f32 = 0.75;
+/// Speed of growing out of the line and back, compared to changes between views.
+/// It happens all day, and nobody should have to wait for it.
+pub const PACE: f32 = 1.5;
 /// The island has grown completely. This is in the range of pixels, so that it
 /// settles like the rest.
 pub const GROWN: i32 = 500;
 
 /// How much text has been typed out some time after a view appeared.
 pub fn reveal(since: Duration) -> f32 {
-    ((since.as_secs_f32() - 0.03) / 0.2).clamp(0.0, 1.0)
+    ((since.as_secs_f32() - 0.02) / 0.1).clamp(0.0, 1.0)
 }
 
 /// Most gauges in one view.
