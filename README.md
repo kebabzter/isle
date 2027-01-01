@@ -15,9 +15,9 @@ Needs Hyprland with a Lua config (`hyprland.lua`, tested with 0.57) on x86_64.
 curl -fsSL https://raw.githubusercontent.com/kebabzter/isle/main/install.sh | sh
 ```
 
-On Arch Linux this installs a package with pacman, elsewhere it goes into `~/.local`. Then `isle setup` connects it with Hyprland: the keys, your old bar and notification daemon, and the lock screen. It asks before each change.
+On Arch Linux this installs a package with pacman, elsewhere it goes into `~/.local`. Then `isle setup` connects it with Hyprland: the keys, your old bar and notification daemon, and the lock screen. It shows what it will do and asks once.
 
-- **Update:** the same command.
+- **Update:** `isle update`, or the same command again.
 - **Something missing?** Run `isle setup` again.
 - **Remove:** `isle setup --undo` puts your configs back and says how to delete the program.
 

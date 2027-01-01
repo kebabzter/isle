@@ -3,7 +3,7 @@
 _isle() {
     local commands="apps pdfs projects clipboard panel music sound time system load
         inbox keys peek hold release combo vol light mute mic timer open dismiss
-        clear dnd radius border welcome quit restart setup settings config lock
+        clear dnd radius border welcome quit restart setup update settings config lock
         render --version --help"
     local word=${COMP_WORDS[COMP_CWORD]} words='' file
     COMPREPLY=()

@@ -22,6 +22,7 @@ mod sources;
 mod state;
 mod tabs;
 mod typo;
+mod update;
 mod views;
 
 use std::{path::PathBuf, process::ExitCode, time::Duration};
@@ -69,11 +70,13 @@ Without a command, isle runs the island. Commands talk to the running one:
            none
   welcome  show the first keys to know, as after the installation
   quit     stop the island
-  restart  stop it and start it again, which an update needs
+  restart  stop it and start it again
 
   setup [--yes] [--undo]
            connect isle with Hyprland, and turn off other bars and notification
-           daemons. It asks before each change. Undo takes it all back
+           daemons. It shows what it will do and asks first. Undo takes it all
+           back
+  update   install the newest version, if there is one
   settings open the settings in your editor. They apply when you save
   config   print all settings with their defaults
   lock [--now]
@@ -145,6 +148,9 @@ fn run(args: &[&str]) -> Result<()> {
         }
         ["settings"] => settings::edit(),
         ["restart"] => setup::restart(),
+        ["update"] => update::run(false),
+        ["update", "--wait"] => update::run(true),
+        ["update", ..] => bail!("update takes nothing else"),
         ["setup", rest @ ..] if rest.iter().all(|a| ["--yes", "--undo"].contains(a)) => {
             setup::run(rest)
         }
@@ -191,7 +197,8 @@ mod tests {
         }
         let known = |name: &&str| ipc::parse(name).is_ok();
         let values = ["vol", "light", "radius", "border"];
-        let here = ["restart", "setup", "settings", "config", "lock", "--version", "render"];
+        let here =
+            ["restart", "setup", "update", "settings", "config", "lock", "--version", "render"];
         for name in all.iter().filter(|name| !known(name)) {
             assert!(values.contains(name) || here.contains(name), "{name}");
         }

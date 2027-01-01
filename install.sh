@@ -4,7 +4,7 @@
 #     curl -fsSL https://raw.githubusercontent.com/kebabzter/isle/main/install.sh | sh
 #
 # On Arch Linux it is a package for pacman. Elsewhere it goes into ~/.local, or
-# into $PREFIX. At the end, `isle setup` asks before it changes any config.
+# into $PREFIX. At the end, `isle setup` shows what it will change and asks.
 set -eu
 
 die() {

@@ -33,6 +33,7 @@ commands=(
     'welcome:the first keys to know'
     'quit:stop the island'
     'restart:stop the island and start it again'
+    'update:install the newest version'
     'setup:connect isle with Hyprland'
     'settings:open the settings in your editor'
     'config:print all settings with their defaults'

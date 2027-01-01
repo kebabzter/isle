@@ -3,7 +3,7 @@
 mod edit;
 
 use std::{
-    env, fs,
+    env, fmt, fs,
     io::{BufRead, BufReader, IsTerminal, Write, stdin, stdout},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -36,23 +36,55 @@ const SHARED: [&str; 5] = [
 ];
 
 pub fn run(args: &[&str]) -> Result<()> {
-    let mut talk = Talk { yes: args.contains(&"--yes") };
+    let mut talk = Talk { yes: args.contains(&"--yes"), each: false };
     if args.contains(&"--undo") { undo(&mut talk) } else { set_up(&mut talk) }
 }
 
-/// Asks before anything changes.
+/// Asks before anything changes: once for everything, or about each part.
 struct Talk {
     yes: bool,
+    each: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Answer {
+    Yes,
+    No,
+    /// Ask about each part.
+    Choose,
+}
+
+impl Answer {
+    /// Enter means yes.
+    fn parse(typed: &str) -> Answer {
+        match typed.trim().to_lowercase().chars().next() {
+            Some('n') => Answer::No,
+            Some('c') => Answer::Choose,
+            _ => Answer::Yes,
+        }
+    }
 }
 
 impl Talk {
-    /// Enter means yes.
     fn ask(&mut self, question: &str) -> Result<bool> {
-        print!("{} [Y/n] ", bold(question));
+        Ok(self.answer(question, "[Y/n]")? != Answer::No)
+    }
+
+    /// Ask about a part, after showing what it does, unless all of them were fine.
+    fn agrees(&mut self, show: impl FnOnce(), question: &str) -> Result<bool> {
+        if !self.each {
+            return Ok(true);
+        }
+        show();
+        self.ask(question)
+    }
+
+    fn answer(&mut self, question: &str, choices: &str) -> Result<Answer> {
+        print!("{} {choices} ", bold(question));
         stdout().flush()?;
         if self.yes {
             println!("y");
-            return Ok(true);
+            return Ok(Answer::Yes);
         }
         let mut answer = String::new();
         if stdin().is_terminal() {
@@ -66,7 +98,7 @@ impl Talk {
         if answer.is_empty() {
             bail!("nobody answered, so nothing else changes");
         }
-        Ok(!answer.trim().to_lowercase().starts_with('n'))
+        Ok(Answer::parse(&answer))
     }
 }
 
@@ -220,21 +252,41 @@ fn set_up(talk: &mut Talk) -> Result<()> {
 
     let loaded = files.iter().any(|(_, text)| text.lines().any(edit::loads));
     let by_hand = binds.iter().any(|b| b.description == "isle apps");
+    let connected = loaded || by_hand;
+    let (config, _) = Config::load();
+    let keys_wanted = wanted(&config);
+    let clashes = if connected { Vec::new() } else { clashes(&keys_wanted, &binds) };
+    let mut rivals = Rivals::find(&files);
+    let mut idle = Idle::find(&place);
+
     let renewed = place.renew()?;
-    if loaded || by_hand {
+    if connected {
         println!("Hyprland knows isle already.");
-    } else {
+    }
+    if !connected || !rivals.names.is_empty() || idle != Idle::Ready {
+        print!("{}", plan(&place, connected, &clashes, &rivals, &idle));
+        match talk.answer("Go on?", "[Y/n, or c to choose]")? {
+            Answer::Yes => {}
+            Answer::Choose => talk.each = true,
+            Answer::No if connected => (rivals, idle) = (Rivals::default(), Idle::Ready),
+            Answer::No => bail!("nothing has changed"),
+        }
+    }
+    if !connected {
         let line = place.line()?;
-        println!("isle needs this line at the end of {}:\n\n    {line}\n", place.short(&main));
-        if !talk.ask("Add it?")? {
+        let show = || {
+            let main = place.short(&main);
+            println!("\nisle needs this line at the end of {main}:\n\n    {line}\n");
+        };
+        if !talk.agrees(show, "Add it?")? {
             bail!("without it, nothing starts isle, and it has no keys");
         }
-        keys(talk, &place, &binds)?;
+        keys(talk, &place, &keys_wanted, &clashes, &binds)?;
         let text = &files[0].1;
         writes.push((main.clone(), edit::append(text, &line, Comment::Lua)));
     }
 
-    let (rivals, units) = rivals(talk, &place, &files, &mut writes)?;
+    let (rivals, units) = rivals.turn_off(talk, &place, &mut writes)?;
     for (path, text) in &writes {
         change(path, text)?;
     }
@@ -247,7 +299,7 @@ fn set_up(talk: &mut Talk) -> Result<()> {
         let list = fs::read_to_string(units_path()).unwrap_or_default();
         write(&units_path(), &format!("{list}{unit}\n"))?;
     }
-    let idle = lock(talk, &place)?;
+    let idle = lock(talk, &place, idle)?;
 
     if !inside {
         println!("\nReady. isle starts with Hyprland when you log in.");
@@ -261,6 +313,11 @@ fn set_up(talk: &mut Talk) -> Result<()> {
         hyprland::start_program("hypridle")?;
     }
     start()?;
+    if connected {
+        println!("\nisle {} runs.", env!("CARGO_PKG_VERSION"));
+        return hints();
+    }
+    // There may be other keys by now.
     let (config, _) = Config::load();
     let first = |bound| wanted(&config).into_iter().find(|(b, _)| *b == bound).map(|(_, key)| key);
     println!("\nisle runs, and starts when you log in.\n");
@@ -275,6 +332,31 @@ fn set_up(talk: &mut Talk) -> Result<()> {
     line(&format!("{isle} settings"), "keys, colours and everything else");
     line(&format!("{isle} setup --undo"), "takes all of this back");
     hints()
+}
+
+/// Everything that setup is about to do, in short.
+fn plan(place: &Place, connected: bool, clashes: &[Clash], rivals: &Rivals, idle: &Idle) -> String {
+    let mut plan = vec!["\nisle will:\n".to_owned()];
+    if !connected {
+        let main = place.short(&place.main());
+        plan.push(format!("  - start with Hyprland, by a line at the end of {main}"));
+    }
+    if !clashes.is_empty() {
+        plan.push("  - take these keys, which do something else now:".into());
+        plan.extend(clashes.iter().map(|clash| format!("      {clash}")));
+    }
+    if !rivals.names.is_empty() {
+        plan.push(format!("  - turn off {}, which would be in its way", rivals.names.join(", ")));
+    }
+    match idle {
+        Idle::Ready => {}
+        Idle::New => {
+            plan.push("  - lock the screen after five minutes, and before sleep".into());
+        }
+        Idle::Other(..) => plan.push("  - be the lock screen that hypridle starts".into()),
+    }
+    plan.push(format!("\n`{} setup --undo` takes all of it back.\n\n", place.command()));
+    plan.join("\n")
 }
 
 /// Have Hyprland read its config again. If isle broke it, put it back.
@@ -335,17 +417,16 @@ fn taken<'a>(key: &str, binds: &'a [Bind]) -> Option<&'a Bind> {
     })
 }
 
-/// Ask about keys that do something else so far.
-fn keys(talk: &mut Talk, place: &Place, binds: &[Bind]) -> Result<()> {
-    let (config, _) = Config::load();
-    let wanted = wanted(&config);
-    let both: Vec<_> =
-        wanted.iter().filter_map(|(b, key)| Some((*b, key, taken(key, binds)?))).collect();
-    if both.is_empty() {
-        return Ok(());
-    }
-    println!("\nYou use these keys for something else:\n");
-    for (bound, key, bind) in &both {
+/// A key that isle wants and something else has.
+struct Clash<'a> {
+    bound: Bound,
+    key: &'a str,
+    bind: &'a Bind,
+}
+
+impl fmt::Display for Clash<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let Clash { bound, key, bind } = self;
         let kind = bind.dispatcher.split_once('(').map_or("", |(_, k)| k.trim_end_matches(')'));
         let now = match (bind.description.as_str(), kind) {
             ("", "exec_cmd") => "a program".to_owned(),
@@ -353,16 +434,39 @@ fn keys(talk: &mut Talk, place: &Place, binds: &[Bind]) -> Result<()> {
             ("", kind) => kind.replace(['.', '_'], " "),
             (text, _) => text.to_owned(),
         };
-        println!("    {key:<20} now: {now:<18} isle: {}", bound.name());
+        write!(f, "{key:<20} now: {now:<18} isle: {}", bound.name())
     }
-    println!();
-    if talk.ask("Give them to isle?")? {
+}
+
+fn clashes<'a>(wanted: &'a [(Bound, String)], binds: &'a [Bind]) -> Vec<Clash<'a>> {
+    let clash = |(bound, key): &'a (Bound, String)| {
+        Some(Clash { bound: *bound, key, bind: taken(key, binds)? })
+    };
+    wanted.iter().filter_map(clash).collect()
+}
+
+/// Take the keys that do something else so far, or leave them alone.
+fn keys(
+    talk: &mut Talk,
+    place: &Place,
+    wanted: &[(Bound, String)],
+    clashes: &[Clash],
+    binds: &[Bind],
+) -> Result<()> {
+    let show = || {
+        println!("\nYou use these keys for something else:\n");
+        for clash in clashes {
+            println!("    {clash}");
+        }
+        println!();
+    };
+    if clashes.is_empty() || talk.agrees(show, "Give them to isle?")? {
         return Ok(());
     }
     let file = config::path();
     settings::create(&file)?;
     let mut text = fs::read_to_string(&file)?;
-    for bound in both.iter().map(|(bound, ..)| *bound) {
+    for bound in clashes.iter().map(|clash| clash.bound) {
         let free = |(b, key): &&(Bound, String)| *b == bound && taken(key, binds).is_none();
         let free: Vec<String> =
             wanted.iter().filter(free).map(|(_, key)| format!("{key:?}")).collect();
@@ -378,108 +482,151 @@ fn keys(talk: &mut Talk, place: &Place, binds: &[Bind]) -> Result<()> {
     Ok(())
 }
 
-/// Ask about programs that do the same as isle. Returns those to stop, and the
-/// services to turn off.
-fn rivals(
-    talk: &mut Talk,
-    place: &Place,
-    files: &[(PathBuf, String)],
-    writes: &mut Vec<(PathBuf, String)>,
-) -> Result<(Vec<&'static str>, Vec<&'static str>)> {
-    let mut names = Vec::new();
-    let mut changes: Vec<(&PathBuf, &str, Vec<Change>)> = Vec::new();
-    for (path, text) in files {
-        let (found, rivals) = edit::without_rivals(text);
-        if !found.is_empty() {
-            names.extend(rivals);
-            changes.push((path, text, found));
+/// Programs that do the same as isle.
+#[derive(Default)]
+struct Rivals<'a> {
+    names: Vec<&'static str>,
+    /// Services that start some of them.
+    units: Vec<&'static str>,
+    /// Lines that start some of them, with the whole file.
+    changes: Vec<(&'a PathBuf, &'a str, Vec<Change>)>,
+    /// Those that run, and nothing tells why.
+    stray: Vec<&'static str>,
+}
+
+impl<'a> Rivals<'a> {
+    fn find(files: &'a [(PathBuf, String)]) -> Rivals<'a> {
+        let (mut names, mut changes) = (Vec::new(), Vec::new());
+        for (path, text) in files {
+            let (found, rivals) = edit::without_rivals(text);
+            if !found.is_empty() {
+                names.extend(rivals);
+                changes.push((path, text.as_str(), found));
+            }
         }
+        let units: Vec<&'static str> =
+            edit::rivals().into_iter().filter(|name| has_unit(name)).collect();
+        names.extend(&units);
+        let stray: Vec<&'static str> = edit::rivals()
+            .into_iter()
+            .filter(|name| !names.contains(name) && !processes(name).is_empty())
+            .collect();
+        names.extend(&stray);
+        names.sort_unstable();
+        names.dedup();
+        Rivals { names, units, changes, stray }
     }
-    let units: Vec<&'static str> =
-        edit::rivals().into_iter().filter(|name| has_unit(name)).collect();
-    names.extend(&units);
-    let found = names.len();
-    names.extend(edit::rivals().into_iter().filter(|name| !processes(name).is_empty()));
-    let stray: Vec<&str> =
-        names[found..].iter().filter(|n| !names[..found].contains(n)).copied().collect();
-    names.sort_unstable();
-    names.dedup();
-    if names.is_empty() {
-        return Ok((names, units));
-    }
-    println!("\nThese do what isle does, and would be in its way: {}\n", names.join(", "));
-    for (path, text, found) in &changes {
-        for change in found {
-            if let Change::Swap(at, to) = change {
-                let line = text.lines().nth(*at).unwrap_or_default().trim();
-                println!("    {}:{}", place.short(path), at + 1);
-                println!("      - {line}");
-                if let Some(to) = to {
-                    println!("      + {to}");
+
+    fn show(&self, place: &Place) {
+        let names = self.names.join(", ");
+        println!("\nThese do what isle does, and would be in its way: {names}\n");
+        for (path, text, found) in &self.changes {
+            for change in found {
+                if let Change::Swap(at, to) = change {
+                    let line = text.lines().nth(*at).unwrap_or_default().trim();
+                    println!("    {}:{}", place.short(path), at + 1);
+                    println!("      - {line}");
+                    if let Some(to) = to {
+                        println!("      + {to}");
+                    }
                 }
             }
         }
+        for unit in &self.units {
+            println!("    systemctl --user disable {unit}");
+        }
+        if !self.changes.is_empty() || !self.units.is_empty() {
+            println!();
+        }
     }
-    for unit in &units {
-        println!("    systemctl --user disable {unit}");
+
+    /// Returns those to stop, and the services to turn off.
+    fn turn_off(
+        self,
+        talk: &mut Talk,
+        place: &Place,
+        writes: &mut Vec<(PathBuf, String)>,
+    ) -> Result<(Vec<&'static str>, Vec<&'static str>)> {
+        if self.names.is_empty() || !talk.agrees(|| self.show(place), "Turn them off?")? {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        for (path, text, found) in self.changes {
+            // The line for isle may be there already.
+            let at = writes.iter().position(|(p, _)| p == path);
+            let text = at.map_or_else(|| text.to_owned(), |at| writes.remove(at).1);
+            writes.push((path.clone(), edit::apply(&text, &found, Comment::Lua)));
+        }
+        for name in self.stray {
+            let hypr = place.short(&place.hypr);
+            println!("Nothing in {hypr} starts {name}. If it comes back, look for what does.");
+        }
+        Ok((self.names, self.units))
     }
-    if !changes.is_empty() || !units.is_empty() {
-        println!();
-    }
-    if !talk.ask("Turn them off?")? {
-        return Ok((Vec::new(), Vec::new()));
-    }
-    for (path, text, found) in changes {
-        // The line for isle may be there already.
-        let at = writes.iter().position(|(p, _)| p == path);
-        let text = at.map_or_else(|| text.to_owned(), |at| writes.remove(at).1);
-        writes.push((path.clone(), edit::apply(&text, &found, Comment::Lua)));
-    }
-    for name in stray {
-        let hypr = place.short(&place.hypr);
-        println!("Nothing in {hypr} starts {name}. If it comes back, look for what does.");
-    }
-    Ok((names, units))
 }
 
-/// Ask about locking by itself. Returns whether hypridle has to start again.
-fn lock(talk: &mut Talk, place: &Place) -> Result<bool> {
-    let (file, isle) = (place.hypridle(), place.isle());
-    let Ok(text) = fs::read_to_string(&file) else {
-        if !in_path("hypridle") {
-            return Ok(false);
+/// What hypridle needs to lock the screen with isle.
+#[derive(Debug, PartialEq)]
+enum Idle {
+    /// Nothing, or it is not installed.
+    Ready,
+    /// A config, as there is none.
+    New,
+    /// Changes to the config that is there.
+    Other(String, Vec<Change>),
+}
+
+impl Idle {
+    fn find(place: &Place) -> Idle {
+        match fs::read_to_string(place.hypridle()) {
+            Ok(text) => match edit::hypridle(&text, &place.isle()) {
+                changes if changes.is_empty() => Idle::Ready,
+                changes => Idle::Other(text, changes),
+            },
+            Err(_) if in_path("hypridle") => Idle::New,
+            Err(_) => Idle::Ready,
         }
-        println!("\nhypridle can lock the screen after five minutes, and before sleep.\n");
-        if !talk.ask("Set that up?")? {
-            return Ok(false);
-        }
-        write(&file, &edit::new_hypridle(&isle))?;
-        let starts = |(_, text): &(PathBuf, String)| {
-            text.lines().any(|l| l.contains("hypridle") && !l.trim_start().starts_with("--"))
-        };
-        if !place.lua().iter().any(starts) && !has_unit("hypridle") {
-            let line = "hl.on(\"hyprland.start\", function() hl.exec_cmd(\"hypridle\") end)";
-            let text = fs::read_to_string(place.main())?;
-            change(&place.main(), &edit::append(&text, line, Comment::Lua))?;
-        }
-        return Ok(true);
-    };
-    let changes = edit::hypridle(&text, &isle);
-    if changes.is_empty() {
-        return Ok(false);
     }
-    println!("\nhypridle can lock the screen with isle. In {}:\n", place.short(&file));
-    for change in &changes {
-        match change {
-            Change::Swap(at, to) => {
-                println!("    - {}", text.lines().nth(*at).unwrap_or_default().trim());
-                println!("    + {}", to.as_deref().unwrap_or_default());
+}
+
+/// Have the screen lock by itself. Returns whether hypridle has to start again.
+fn lock(talk: &mut Talk, place: &Place, idle: Idle) -> Result<bool> {
+    let file = place.hypridle();
+    let (text, changes) = match idle {
+        Idle::Ready => return Ok(false),
+        Idle::Other(text, changes) => (text, changes),
+        Idle::New => {
+            let show = || {
+                println!("\nhypridle can lock the screen after five minutes, and before sleep.\n");
+            };
+            if !talk.agrees(show, "Set that up?")? {
+                return Ok(false);
             }
-            Change::Add(_, line) => println!("    + {}", line.trim()),
+            write(&file, &edit::new_hypridle(&place.isle()))?;
+            let starts = |(_, text): &(PathBuf, String)| {
+                text.lines().any(|l| l.contains("hypridle") && !l.trim_start().starts_with("--"))
+            };
+            if !place.lua().iter().any(starts) && !has_unit("hypridle") {
+                let line = "hl.on(\"hyprland.start\", function() hl.exec_cmd(\"hypridle\") end)";
+                let text = fs::read_to_string(place.main())?;
+                change(&place.main(), &edit::append(&text, line, Comment::Lua))?;
+            }
+            return Ok(true);
         }
-    }
-    println!();
-    if !talk.ask("Change it?")? {
+    };
+    let show = || {
+        println!("\nhypridle can lock the screen with isle. In {}:\n", place.short(&file));
+        for change in &changes {
+            match change {
+                Change::Swap(at, to) => {
+                    println!("    - {}", text.lines().nth(*at).unwrap_or_default().trim());
+                    println!("    + {}", to.as_deref().unwrap_or_default());
+                }
+                Change::Add(_, line) => println!("    + {}", line.trim()),
+            }
+        }
+        println!();
+    };
+    if !talk.agrees(show, "Change it?")? {
         return Ok(false);
     }
     change(&file, &edit::apply(&text, &changes, Comment::Hash))?;
@@ -723,6 +870,39 @@ mod tests {
             assert!(taken(free, &binds).is_none(), "{free}");
         }
         assert_eq!(parsed("F9"), Some((0, "f9".into())));
+    }
+
+    #[test]
+    fn the_plan_has_only_what_will_change() {
+        let place = Place { home: "/home/me".into(), hypr: "/home/me/.config/hypr".into() };
+        let bind =
+            Bind { modmask: 64, key: "D".into(), description: "files".into(), ..Bind::default() };
+        let (wanted, binds) = ([(Bound::Dnd, "SUPER + D".to_owned())], [bind]);
+        let rivals = Rivals { names: vec!["mako", "waybar"], ..Rivals::default() };
+        let all = plan(&place, false, &clashes(&wanted, &binds), &rivals, &Idle::New);
+        for part in [
+            "at the end of ~/.config/hypr/hyprland.lua",
+            "SUPER + D            now: files              isle: dnd",
+            "turn off mako, waybar,",
+            "after five minutes",
+            "setup --undo",
+        ] {
+            assert!(all.contains(part), "{part} in {all}");
+        }
+        let little = plan(&place, true, &[], &Rivals::default(), &Idle::Other("".into(), vec![]));
+        assert_eq!(little.matches("  - ").count(), 1, "{little}");
+    }
+
+    #[test]
+    fn enter_means_yes() {
+        for (typed, answer) in [
+            ("\n", Answer::Yes),
+            ("y\n", Answer::Yes),
+            (" No\n", Answer::No),
+            ("c\n", Answer::Choose),
+        ] {
+            assert_eq!(Answer::parse(typed), answer, "{typed:?}");
+        }
     }
 
     #[test]
