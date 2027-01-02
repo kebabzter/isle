@@ -74,7 +74,8 @@ struct Setter {
     family: String,
     /// Whether the font is such a one. If not, the grid is all there is.
     free: bool,
-    bold: Weight,
+    /// Of plain text and of what stands out.
+    weights: (Weight, Weight),
     /// Size of the text that is not scaled, and width of a cell there.
     base: f32,
     cell: f32,
@@ -110,7 +111,7 @@ fn numbers(text: &str) -> Vec<(&str, bool)> {
 impl Setter {
     /// The glyphs of a text without icons, and their width.
     fn glyphs(&mut self, text: &str, bold: bool, size: f32) -> (Vec<LayoutGlyph>, f32) {
-        let weight = if bold { self.bold } else { Weight::NORMAL };
+        let weight = if bold { self.weights.1 } else { self.weights.0 };
         let attrs = Attrs::new().family(Family::Name(&self.family)).weight(weight);
         // Digits that are all as wide, or a clock would never stand still. Some
         // fonts stretch hyphens as well, so the rest stays as it is.
@@ -415,11 +416,17 @@ fn cut(s: &str, max: f32, look: Look) -> String {
         at += wide;
         out.push_str(g);
     }
-    if max >= dots {
-        out.truncate(out.trim_end().len());
-        out.push('…');
+    if max < dots {
+        return out;
     }
-    out
+    loop {
+        out.truncate(out.trim_end().len());
+        let last = out.grapheme_indices(true).next_back().map(|(at, _)| at);
+        out.push('…');
+        // Letters may sit closer to what came after them than to the dots.
+        let Some(last) = last.filter(|_| look.wide(&out) > max) else { return out };
+        out.truncate(last);
+    }
 }
 
 /// Break into lines of at most `width` cells, between words where possible. If
@@ -499,9 +506,12 @@ pub fn fit_left(s: &str, max: impl Room) -> String {
         }
         tail.push(g);
     }
-    let mut out = String::from("…");
-    out.extend(tail.into_iter().rev());
-    out
+    loop {
+        let out: String = ["…"].into_iter().chain(tail.iter().rev().copied()).collect();
+        if look.wide(&out) <= max || tail.pop().is_none() {
+            return out;
+        }
+    }
 }
 
 /// Shorten names to at most `max` cells each, so that they can still be told
@@ -587,13 +597,17 @@ fn installed(family: &str, fonts: &fontdb::Database) -> String {
     other
 }
 
-/// Full bold is a little loud in a font that is not on the grid. But if there is
-/// nothing in between, asking for that gets another width.
-fn bold(family: &str, fonts: &fontdb::Database) -> Weight {
+/// Weights for a font that is not on the grid. Its strokes are thinner than those
+/// of fonts for terminals, and look lost in small text, so it is a bit heavier. If
+/// the font has no such weight, asking for that could get another width.
+fn weights(family: &str, fonts: &fontdb::Database) -> (Weight, Weight) {
     let faces = fonts.faces().filter(|f| f.families.iter().any(|(name, _)| name == family));
-    let weights: Vec<Weight> = faces.map(|f| f.weight).collect();
-    let full = weights.contains(&Weight::BOLD) && !weights.contains(&Weight::SEMIBOLD);
-    if full { Weight::BOLD } else { Weight::SEMIBOLD }
+    let there: Vec<Weight> = faces.map(|f| f.weight).collect();
+    // One file with all weights only tells the usual one.
+    let whole = there.iter().all(|w| *w == there[0]);
+    let medium = whole || there.contains(&Weight::MEDIUM);
+    let plain = if medium { Weight::MEDIUM } else { Weight::NORMAL };
+    (plain, Weight::BOLD)
 }
 
 /// The font that terminals use here.
@@ -612,8 +626,8 @@ impl Fonts {
         system.db_mut().load_font_data(DIGITS.to_vec());
         let cell = (size * SHARE).round().max(1.0);
         let runs = HashMap::new();
-        let bold = bold(&family, system.db());
-        let mut setter = Setter { system, family, free: false, bold, base: size, cell, runs };
+        let weights = weights(&family, system.db());
+        let mut setter = Setter { system, family, free: false, weights, base: size, cell, runs };
         // What a font says about itself is often wrong.
         let mut wide = |text| setter.glyphs(text, false, 100.0).1;
         setter.free = (wide("i") - wide("M")).abs() > 1.0;
@@ -1050,13 +1064,13 @@ mod tests {
         let parts: f32 = Look::Plain.each(long).iter().map(|(_, wide)| wide).sum();
         assert!((parts - wide(long)).abs() < 0.1, "{parts}");
         for max in 1..50 {
-            let most = max as f32 + 0.3;
+            let most = max as f32 + 0.01;
             assert!(wide(&fit(long, max)) <= most, "{max}");
             assert!(wide_bold(&fit_bold(long, max)) <= most, "{max}");
             assert!(wide(&fit_left(long, max)) <= most, "{max}");
             assert!(cells(&fit_grid(long, max)) <= max);
             let lines = wrap(long, max, 9);
-            assert!(lines.iter().all(|l| wide(l) <= most.max(2.3)), "{max}: {lines:?}");
+            assert!(lines.iter().all(|l| wide(l) <= most.max(2.0) + 0.3), "{max}: {lines:?}");
         }
         assert_eq!(fit(long, 90), long);
         // As many cells on every monitor.
