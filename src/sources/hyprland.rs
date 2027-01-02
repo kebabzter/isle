@@ -249,6 +249,9 @@ fn follow(tx: &Tx) -> Result<()> {
         for command in commands(&lines) {
             tx.send(Event::Command(command))?;
         }
+        if let Some(picking) = picking(&lines) {
+            tx.send(Event::Picking(picking))?;
+        }
         if let Some(address) = expected(&lines) {
             // No need to point it out as well.
             lines = lines
@@ -322,6 +325,16 @@ fn described(binds: &str) -> Vec<Shortcut> {
 /// saves starting a process each time the main key is pressed.
 fn commands(lines: &str) -> impl Iterator<Item = Command> {
     lines.lines().filter_map(|l| ipc::parse(l.strip_prefix("custom>>isle ")?.trim()).ok())
+}
+
+/// Whether slurp is there now, if that changed. Most tools for screenshots use it
+/// to pick an area, and take the picture once it is gone.
+fn picking(lines: &str) -> Option<bool> {
+    lines.lines().rev().find_map(|line| match line {
+        "openlayer>>selection" => Some(true),
+        "closelayer>>selection" => Some(false),
+        _ => None,
+    })
 }
 
 /// What only the events tell.
@@ -603,6 +616,13 @@ mod tests {
         // A keyboard that is gone falls back to the main one.
         seen.keyboard = Some("gone".into());
         assert_eq!(parse(WORKSPACES, MONITORS, CLIENTS, DEVICES, &mut seen).unwrap().layout, 0);
+    }
+
+    #[test]
+    fn notices_who_picks_an_area() {
+        assert_eq!(picking("openlayer>>selection\nworkspace>>2\n"), Some(true));
+        assert_eq!(picking("openlayer>>selection\ncloselayer>>selection\n"), Some(false));
+        assert_eq!(picking("openlayer>>isle\ncloselayer>>selections\n"), None);
     }
 
     #[test]

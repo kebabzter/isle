@@ -95,6 +95,11 @@ const BLINKS_FOR: Duration = Duration::from_secs(10);
 const BEAT: Duration = Duration::from_millis(125);
 /// The light that passes over what isle waits for.
 const SHINES_FOR: Duration = Duration::from_secs(60);
+/// The line comes back this long after someone picked an area for a screenshot.
+/// The picture is only taken then.
+const PICTURE: Duration = Duration::from_secs(1);
+/// Nobody picks one for longer than this. Then isle missed the end of it.
+const PICKING: Duration = Duration::from_secs(120);
 const LEFT_BUTTON: u32 = 0x110;
 const RIGHT_BUTTON: u32 = 0x111;
 const MIDDLE_BUTTON: u32 = 0x112;
@@ -374,6 +379,8 @@ struct App {
     new: bool,
     /// When it last looked for a newer version.
     looked: i64,
+    /// When the line comes back, while it stays out of a screenshot.
+    line_back: Option<Instant>,
     exit: bool,
 }
 
@@ -473,6 +480,7 @@ pub fn run(config: Config, problems: &[Problem], again: bool) -> Result<()> {
         gesture: None,
         hover: None,
         cursor: CursorIcon::Default,
+        line_back: None,
         new: !history_path().exists() && !welcomed_path().exists(),
         looked: 0,
         exit: false,
@@ -629,6 +637,9 @@ impl App {
                 self.rest_on_inbox(now);
             }
             Event::Failed(why) => self.fail(why, now),
+            Event::Picking(on) => {
+                self.line_back = Some(now + if on { PICKING } else { PICTURE });
+            }
             Event::Settings(config, problems) => {
                 self.settle(*config, now);
                 self.tell(&problems);
@@ -866,7 +877,7 @@ impl App {
         let ui = [self.ui.next_deadline(), self.model.next_deadline()].into_iter().flatten().min();
         let twins = self.twins.iter().filter(|t| t.island.configured);
         let twins = twins.filter(|t| t.dirty || t.leaving || !t.motion.settled());
-        let ui = twins.map(|t| t.island.next_frame(now)).chain(ui).min();
+        let ui = twins.map(|t| t.island.next_frame(now)).chain(ui).chain(self.line_back).min();
         let Some(island) = self.island.as_ref().filter(|i| i.configured) else {
             return ui;
         };
@@ -904,6 +915,7 @@ impl App {
         if let Err(e) = self.tick_twins(now) {
             eprintln!("isle: cannot draw on another monitor: {e:#}");
         }
+        self.line_back = self.line_back.filter(|at| *at > now);
         if let Err(e) = self.draw_lines() {
             eprintln!("isle: cannot draw the workspaces: {e:#}");
         }
@@ -1308,13 +1320,14 @@ impl App {
         let twins = self.twins.iter().filter(|t| !t.is_over()).map(|t| &t.island);
         let drawn = island.into_iter().chain(twins).filter(|i| i.drawn);
         let covered: Vec<&str> = drawn.map(|i| &*i.monitor).collect();
+        let lined = self.has_line();
         for screen in &mut self.screens {
             let Some(edge) = screen.edge.as_mut().filter(|e| e.mapped) else { continue };
             self.fonts.scale_to(screen.scale.share());
             let covered = covered.contains(&&*screen.name);
             let line = match covered {
                 true => Line::default(),
-                false if !self.config.line => Line::none(screen.scale.share()),
+                false if !lined => Line::none(screen.scale.share()),
                 false => {
                     Line::new(&self.model.hypr, &screen.name).at(self.model.clock(), &self.fonts)
                 }
@@ -1514,11 +1527,16 @@ impl App {
         input_area(f, self.size().0, self.top(), self.fonts.cell())
     }
 
+    /// Whether there is a line at the top edge. It stays out of screenshots.
+    fn has_line(&self) -> bool {
+        self.config.line && self.line_back.is_none()
+    }
+
     /// The line that the island on this monitor comes from and goes back to.
     fn line_on(&mut self, monitor: &str) -> Line {
         let screen = self.screens.iter().find(|s| s.name == monitor);
         let Some(Screen { scale, edge, .. }) = screen else { return Line::default() };
-        if !self.config.line || !edge.as_ref().is_some_and(|e| e.mapped) {
+        if !self.has_line() || !edge.as_ref().is_some_and(|e| e.mapped) {
             return Line::none(scale.share());
         }
         self.fonts.scale_to(scale.share());

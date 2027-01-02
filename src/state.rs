@@ -696,6 +696,8 @@ pub enum Event {
     Failed(String),
     /// Another minute began.
     Minute,
+    /// Someone picks a part of the screen for a screenshot, or is done with that.
+    Picking(bool),
     Command(Command),
 }
 
@@ -1123,7 +1125,11 @@ impl Model {
             }
             // Up to the shell, which has to answer some of them.
             Event::Note(_) | Event::NoteGone(_) | Event::Clip(_) | Event::Settings(..) => None,
-            Event::Entries(..) | Event::Command(_) | Event::Failed(_) | Event::Minute => None,
+            Event::Entries(..)
+            | Event::Command(_)
+            | Event::Failed(_)
+            | Event::Minute
+            | Event::Picking(_) => None,
         }
     }
 }

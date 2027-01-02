@@ -54,7 +54,8 @@
 
 # The line with the workspaces and the time at the top edge.
 # With false, nothing shows until you call isle. The pointer at the top edge still
-# opens it.
+# opens it. It also goes away while you pick an area for a screenshot with slurp,
+# as hyprshot and many others do.
 #line = true
 
 # Close the island after this many seconds without use. 0 is never.
