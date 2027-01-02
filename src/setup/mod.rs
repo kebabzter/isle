@@ -27,12 +27,13 @@ use edit::{Change, Comment};
 /// What to load in Hyprland, for those who only have the program.
 const LUA: &str = include_str!("../../contrib/hyprland.lua");
 /// What `install.sh` puts into `share` next to the program.
-const SHARED: [&str; 5] = [
+const SHARED: [&str; 6] = [
     "isle",
     "man/man1/isle.1",
     "bash-completion/completions/isle",
     "zsh/site-functions/_isle",
     "fish/vendor_completions.d/isle.fish",
+    "man/man5/isle.5",
 ];
 
 pub fn run(args: &[&str]) -> Result<()> {

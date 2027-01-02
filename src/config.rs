@@ -14,6 +14,7 @@ use serde::{
 use crate::{
     habits::{Habits, Hours, WeekStart},
     launch::in_path,
+    lock::Face,
     render::{
         Palette, Rgb, Shade, Theme,
         scene::{Border, Style},
@@ -75,6 +76,8 @@ pub struct Config {
     /// Picture behind the lock screen, which blurs it. Empty for the wallpaper
     /// that hyprpaper shows.
     pub lock_picture: PathBuf,
+    /// What the clock of the lock screen looks like.
+    pub lock_clock: Face,
     /// Whether a finger opens the lock screen as well. fprintd has to know it.
     pub fingerprint: bool,
     /// Empty for `$TERMINAL`, or else the first one that is installed.
@@ -258,6 +261,7 @@ impl Default for Config {
             week_start: WeekStart::default(),
             players: Vec::new(),
             lock_picture: PathBuf::new(),
+            lock_clock: Face::default(),
             fingerprint: false,
             terminal: String::new(),
             editor: String::new(),
@@ -321,6 +325,11 @@ pub fn crashes_path() -> PathBuf {
 /// The file with the settings.
 pub fn path() -> PathBuf {
     xdg("XDG_CONFIG_HOME", ".config").join(SETTINGS)
+}
+
+/// What is in the file with the settings, apart from the lines that make no sense.
+pub fn written() -> toml::Table {
+    Config::lenient(SETTINGS, &fs::read_to_string(path()).unwrap_or_default()).0
 }
 
 /// Colours that a program makes, such as pywal or matugen.
@@ -726,6 +735,12 @@ mod tests {
         assert_eq!(parse("border = 'edge'").border(), Border::Edge);
         let notch = parse("style = 'notch'\ntop = 20");
         assert_eq!((notch.style, notch.top), (Style::Notch, 0), "it hangs from the edge");
+        assert_eq!(
+            (c.lock_clock, parse("lock_clock = 'font'").lock_clock),
+            (Face::Dots, Face::Font)
+        );
+        let (_, problems) = Config::parse("lock_clock = 'round'");
+        assert_eq!(problems[0].what, "lock_clock needs dots, font, clean or blocks");
     }
 
     #[test]

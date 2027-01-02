@@ -38,12 +38,15 @@ The mouse works too: point at the top edge, click, drag and scroll.
 
 ## Settings
 
-Run `isle settings`, or type "settings" in the launcher. Every setting is in that file with a short explanation. It applies as soon as you save, and isle tells you if a line is wrong.
+Run `isle settings`, or type "settings" in the launcher. It applies as soon as you save, and isle tells you if a line is wrong.
+
+To see what there is, `isle config` lists every setting with what you have now, and `isle config theme` explains one. `man 5 isle` has all of it.
 
 ```toml
 theme = "grandpa"    # or basement, dark, light, gruvbox, nord...
 style = "notch"      # attached to the top edge, instead of floating
 line = false         # nothing on screen until you need it
+lock_clock = "clean" # or dots, font, blocks
 
 [keys]
 apps = "SUPER + D"   # another key
@@ -78,6 +81,8 @@ Needs Rust, `libpulse`, `libxkbcommon` and PAM.
 git clone https://github.com/kebabzter/isle && cd isle
 cargo build --release
 install -Dm755 target/release/isle ~/.local/bin/isle
+install -Dm644 -t ~/.local/share/man/man1 contrib/isle.1
+install -Dm644 -t ~/.local/share/man/man5 contrib/isle.5
 ~/.local/bin/isle setup
 ```
 
@@ -87,4 +92,4 @@ Pull requests are welcome, and so are forks if I am too slow. [CONTRIBUTING.md](
 
 ## License
 
-MIT. Icons by [Phosphor](https://phosphoricons.com).
+MIT. Icons by [Phosphor](https://phosphoricons.com), and the digits of the clean clock by [Inter](https://rsms.me/inter).

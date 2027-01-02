@@ -60,7 +60,7 @@ use wayland_client::{
 use super::{
     auth::{self, Answer, Password},
     backdrop::{self, Small},
-    dots::Clock,
+    clock::Clock,
     finger::{self, Finger, Verdict},
     is_open, within,
 };
@@ -795,8 +795,14 @@ impl Screen {
         }
 
         let mut canvas = Canvas::new(data, w, h);
-        let clock =
-            Clock { time: &self.time, line: &pane.line, lined: pane.lined, way, screen: (w, h) };
+        let clock = Clock {
+            face: self.config.lock_clock,
+            time: &self.time,
+            line: &pane.line,
+            lined: pane.lined,
+            way,
+            screen: (w, h),
+        };
         let mut painted = vec![clock.draw(&mut canvas, &mut self.fonts, &self.config.colors)];
         if pane.motion.grown.pos > 0.0 {
             // On a piece of its own, as the corners cut into what is below.

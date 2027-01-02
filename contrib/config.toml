@@ -1,130 +1,180 @@
 # Settings of isle. Take away the # in front of a line to change it. Everything
-# applies as soon as you save. `isle config` prints this file as it was.
+# applies as soon as you save.
+#
+# `isle config` lists all of them with what you have now, `isle config theme`
+# explains one, and `man 5 isle` explains all.
 
-# basement (dark brown), grandpa (old paper), dark (black) or light (white).
-# There are also gruvbox, catppuccin, nord and tokyo-night, and each of them with
-# -light at the end. Single colours are further down.
+## Look
+
+# Colours: basement, grandpa, dark, light, gruvbox, catppuccin, nord, tokyo-night.
+# basement is dark brown, grandpa is old paper, dark is black and light is white.
+# The other four are dark, and light with -light at the end, as in nord-light. For
+# single colours, see [colors].
 #theme = "basement"
-# If it is not installed, isle takes the font that fc-match finds for monospace.
-#font = "CaskaydiaCove Nerd Font Mono"
-#font_size = 15.0
-# island floats below the top edge, and notch is attached to it.
+
+# island floats below the top edge, notch is attached to it.
 #style = "island"
-# Corners, in pixels. 0 is square, as in a terminal.
+
+# Corners in pixels. 0 is square, as in a terminal.
 #radius = 14.0
-# Gap above the island, in pixels. A notch has none.
+
+# Outline: none, hairline, edge or frame.
+# Without this, it is none if the corners are round, and frame if they are square.
+# border = "none"
+
+# Gap above the island in pixels. A notch has none.
 #top = 10
-# false hides the line with the workspaces and the time at the top edge, so that
-# nothing shows until you call isle. The pointer at the top edge still opens it.
-#line = true
-# isle asks GitHub once a day whether there is a newer version, and tells you.
-# It never installs one by itself. false turns that off.
-#updates = true
-# Seconds without a key or the pointer until the island closes. 0 is never.
-#idle = 5
-# false switches views at once.
+
+# Font, which has to be monospaced.
+# If it is not installed, isle takes the one that fc-match finds for monospace.
+#font = "CaskaydiaCove Nerd Font Mono"
+
+# Size of the text.
+#font_size = 15.0
+
+# Font for icons that programs put into titles.
+# The icons of isle itself are built in.
+#icon_font = "CaskaydiaCove Nerd Font"
+
+# Animations. false switches views at once.
 #motion = true
-# Tabs of the panel in this order, which the number keys follow. Those left out
-# still open with their own shortcut. A program of your own in
+
+## Behaviour
+
+# The line with the workspaces and the time at the top edge.
+# With false, nothing shows until you call isle. The pointer at the top edge still
+# opens it.
+#line = true
+
+# Close the island after this many seconds without use. 0 is never.
+#idle = 5
+
+# Width in pixels of the strip at the top edge where the pointer opens the bar.
+#edge_width = 480
+
+# Tabs of the panel in this order, which the number keys follow.
+# Those left out still open with their own shortcut. A program of your own in
 # ~/.config/isle/tabs goes by its name, as in "weather" for weather.10m.sh.
 #tabs = ["music", "sound", "time", "timer", "system", "load", "inbox"]
-# 12 or 24.
+
+# Hours on the clock: 12 or 24.
 #hours = 24
-# monday, sunday or saturday.
+
+# First day of the week: monday, sunday or saturday.
 #week_start = "monday"
 
-# Folders for the launcher. Projects are searched one level deep, and two in
-# folders that only hold other projects.
-#pdf_dirs = ["~/Documents", "~/Downloads"]
-#project_dirs = ["~/dev", "~/projects", "~/code", "~/src"]
-# Programs. Empty for $TERMINAL and $EDITOR, or else the first one installed.
-#terminal = ""
-#editor = ""
-#pdf_viewer = "xdg-open"
+# Media players to show, as in ["spotify", "mpv"]. Empty for all.
+# The names are those of MPRIS. The first one in the list that plays wins.
+#players = []
 
-# Length of a new timer in minutes, and others to choose from.
+# Look for a newer version once a day, and tell you.
+# isle asks GitHub for it, and never installs one by itself.
+#updates = true
+
+## Lock screen
+
+# Clock of the lock screen: dots, font, clean or blocks.
+# dots is a dot matrix, font is the font of isle, clean is smooth and plain, and
+# blocks is made of squares.
+#lock_clock = "dots"
+
+# Picture behind the lock screen, PNG or JPEG. Empty for the one of hyprpaper.
+#lock_picture = ""
+
+# Let a finger open the lock screen too. Enroll it with fprintd-enroll.
+#fingerprint = false
+
+## Timer
+
+# Length of a new timer in minutes.
 #timer_minutes = 25
+
+# Other lengths to choose from, in minutes.
 #timer_presets = [5, 15, 25, 45, 60]
 
-# Rarely needed
-# Media players by MPRIS name, such as ["spotify", "mpv"]. The first one that
-# plays wins. Empty for all there are.
-#players = []
-# Behind the lock screen, PNG or JPEG. Empty for the wallpaper of hyprpaper.
-#lock_picture = ""
-# true lets a finger open the lock screen too. Enroll it with fprintd-enroll.
-#fingerprint = false
-# For icons that programs put into titles. Those of isle are built in.
-#icon_font = "CaskaydiaCove Nerd Font"
-# none, hairline, edge or frame. Without this, none if round and frame if square.
-# border = "none"
-# Width of the strip at the top edge that shows the bar below the pointer.
-#edge_width = 480
-# Empty for the built-in timer. A script of your own is started as
-# `<script> --background <end>`, and has to keep one line up to date in
-# $XDG_RUNTIME_DIR/timer-state: `<pid> running <end>`, `<pid> paused <seconds
-# left>` or `<pid> done 0`. isle changes that line too, and deletes it to stop.
+# A script of your own that runs the timer. Empty for the built-in one.
+# It is started as `<script> --background <end>`, and has to keep one line up to
+# date in $XDG_RUNTIME_DIR/timer-state: `<pid> running <end>`, `<pid> paused
+# <seconds left>` or `<pid> done 0`. isle changes that line too, and deletes it to
+# stop.
 #timer = ""
 
-# Shortcuts. Several go in [ ], and false is none.
-[keys]
-#apps = ["SUPER + SPACE", "SUPER + R"]
-#pdf = "SUPER + SHIFT + P"
-#projects = "SUPER + G"
-#clipboard = "SUPER + SHIFT + V"
-#panel = "SUPER + I"
-#music = "SUPER + N"
-#sound = "SUPER + A"
-#time = "SUPER + T"
-#timer = "SUPER + SHIFT + T"
-#system = "SUPER + Y"
-#load = "SUPER + W"
-#peek = "SUPER + B"
-#open = "SUPER + O"
-#dismiss = "SUPER + X"
-#dnd = "SUPER + D"
-#keys = "SUPER + slash"
-#lock = "SUPER + SHIFT + L"
-#restart = "SUPER + SHIFT + W"
-# A tab of your own, by its name.
-# weather = "SUPER + E"
-# These have no key of their own.
-#inbox = false
-#clear = false
-#mute = false
-#mic = false
-# To the window that wants attention.
-#urgent = "SUPER + U"
-# Holding SUPER shows the workspaces. "ALT" and "CTRL" work as well.
-#hold = true
-# The keys for volume and brightness.
-#media = true
+## Launcher and programs
 
-# What the key `e` starts on each tab, or goes to if it is open already. A line
-# that begins with `terminal` runs in the one from above. Empty for nothing.
+# Folders with PDFs for the launcher.
+#pdf_dirs = ["~/Documents", "~/Downloads"]
+
+# Folders with projects for the launcher.
+# They are searched one level deep, and two in folders that only hold other
+# projects.
+#project_dirs = ["~/dev", "~/projects", "~/code", "~/src"]
+
+# Terminal. Empty for $TERMINAL, or else the first one that is installed.
+#terminal = ""
+
+# Editor. Empty for $EDITOR, or else the first one that is installed.
+#editor = ""
+
+# Program that opens PDFs.
+#pdf_viewer = "xdg-open"
+
+## Shortcuts
+# Several go in [ ], and false is none.
+[keys]
+#apps = ["SUPER + SPACE", "SUPER + R"]  # launcher
+#pdf = "SUPER + SHIFT + P"              # PDFs in the launcher
+#projects = "SUPER + G"                 # projects in the launcher
+#clipboard = "SUPER + SHIFT + V"        # what was copied lately
+#panel = "SUPER + I"                    # the panel where it was last
+#music = "SUPER + N"                    # music tab
+#sound = "SUPER + A"                    # sound tab
+#time = "SUPER + T"                     # time tab
+#timer = "SUPER + SHIFT + T"            # timer tab
+#system = "SUPER + Y"                   # system tab
+#load = "SUPER + W"                     # load tab
+#inbox = false                          # tab with the notifications
+#peek = "SUPER + B"                     # the bar for a moment
+#open = "SUPER + O"                     # open the notification on screen
+#dismiss = "SUPER + X"                  # put away the one on screen
+#clear = false                          # put away all notifications
+#dnd = "SUPER + D"                      # Do Not Disturb
+#mute = false                           # mute the sound
+#mic = false                            # mute the microphone
+#keys = "SUPER + slash"                 # help with all keys
+#lock = "SUPER + SHIFT + L"             # lock the screen
+#restart = "SUPER + SHIFT + W"          # restart isle
+#urgent = "SUPER + U"                   # go to the window that wants attention
+#hold = true                            # hold SUPER for the workspaces, or "ALT" or "CTRL"
+#media = true                           # the keys for volume and brightness
+# A tab of your own, by its name:
+# weather = "SUPER + E"
+
+## Full programs
+# What the key `e` starts on each tab, or goes to if it is open already. A line that
+# begins with `terminal` runs in the one from above. Empty for nothing.
 [open]
-# Empty for the player on show.
-#music = ""
+#music = ""                  # empty for the player on show
 #sound = "pavucontrol"
 #time = "gnome-calendar"
 #system = "terminal nmtui"
 #load = "terminal htop"
 
+## Commands
 # More commands for the launcher, or other lines for its own.
 [commands]
 # backup = "~/.local/bin/backup"
 # sleep = "systemctl suspend"
 # restart = ""         # nothing takes it away
 
-# Colours in place of those from the theme, and from colors.toml next to this
-# file, which pywal or matugen can write.
+## Single colours
+# They replace those of the theme, and those from colors.toml next to this file,
+# which pywal or matugen can write.
 [colors]
-# A shade lighter than the windows, so that the island stands out.
-#base = "#2B281F"
-#bright = "#E8DDB5"
+#base = "#2B281F"    # background, a shade lighter than the windows
+#bright = "#E8DDB5"  # what matters most
 #text = "#C8BC9A"
-#dim = "#9A937B"
-#faint = "#4C4839"
+#dim = "#9A937B"     # what matters less
+#faint = "#4C4839"   # lines, and the empty part of bars
 #green = "#A8A62F"
 #aqua = "#7AAF7C"
 #blue = "#5B9FA2"

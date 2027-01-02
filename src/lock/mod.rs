@@ -7,7 +7,7 @@
 
 mod auth;
 mod backdrop;
-mod dots;
+mod clock;
 mod finger;
 mod screen;
 
@@ -30,6 +30,8 @@ use rustix::{
     process::{DumpableBehavior, Pid, Signal, kill_process, set_dumpable_behavior, setsid},
     thread::set_name,
 };
+
+pub use clock::Face;
 
 use crate::{config::Config, ipc, keeper, sources::hyprland};
 

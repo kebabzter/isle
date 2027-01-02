@@ -1,0 +1,263 @@
+.\" Made from config.toml. To renew it: ISLE_WRITE=1 cargo test manual
+.TH ISLE 5 "" isle "File Formats"
+.SH NAME
+isle \- settings of isle
+.SH SYNOPSIS
+.I \(ti/.config/isle/config.toml
+.SH DESCRIPTION
+Every setting is optional, and applies as soon as the file is saved.
+.B isle settings
+opens it in your editor, and
+.B isle config
+lists all settings with what they are now.
+A line that makes no sense is left out, and isle says which one.
+.PP
+The file is TOML: text goes in quotes, and a list in [ ].
+Settings without a section go above the first one.
+Below, each has its default.
+.SH LOOK
+.TP
+\fBtheme\fR = "basement"
+Colours: basement, grandpa, dark, light, gruvbox, catppuccin, nord, tokyo\-night.
+basement is dark brown, grandpa is old paper, dark is black and light is white. The other four are dark, and light with \-light at the end, as in nord\-light. For single colours, see [colors].
+.TP
+\fBstyle\fR = "island"
+island floats below the top edge, notch is attached to it.
+.TP
+\fBradius\fR = 14.0
+Corners in pixels. 0 is square, as in a terminal.
+.TP
+\fBborder\fR
+Outline: none, hairline, edge or frame.
+Without this, it is none if the corners are round, and frame if they are square.
+.TP
+\fBtop\fR = 10
+Gap above the island in pixels. A notch has none.
+.TP
+\fBfont\fR = "CaskaydiaCove Nerd Font Mono"
+Font, which has to be monospaced.
+If it is not installed, isle takes the one that fc\-match finds for monospace.
+.TP
+\fBfont_size\fR = 15.0
+Size of the text.
+.TP
+\fBicon_font\fR = "CaskaydiaCove Nerd Font"
+Font for icons that programs put into titles.
+The icons of isle itself are built in.
+.TP
+\fBmotion\fR = true
+Animations. false switches views at once.
+.SH BEHAVIOUR
+.TP
+\fBline\fR = true
+The line with the workspaces and the time at the top edge.
+With false, nothing shows until you call isle. The pointer at the top edge still opens it.
+.TP
+\fBidle\fR = 5
+Close the island after this many seconds without use. 0 is never.
+.TP
+\fBedge_width\fR = 480
+Width in pixels of the strip at the top edge where the pointer opens the bar.
+.TP
+\fBtabs\fR = ["music", "sound", "time", "timer", "system", "load", "inbox"]
+Tabs of the panel in this order, which the number keys follow.
+Those left out still open with their own shortcut. A program of your own in \(ti/.config/isle/tabs goes by its name, as in "weather" for weather.10m.sh.
+.TP
+\fBhours\fR = 24
+Hours on the clock: 12 or 24.
+.TP
+\fBweek_start\fR = "monday"
+First day of the week: monday, sunday or saturday.
+.TP
+\fBplayers\fR = []
+Media players to show, as in ["spotify", "mpv"]. Empty for all.
+The names are those of MPRIS. The first one in the list that plays wins.
+.TP
+\fBupdates\fR = true
+Look for a newer version once a day, and tell you.
+isle asks GitHub for it, and never installs one by itself.
+.SH LOCK SCREEN
+.TP
+\fBlock_clock\fR = "dots"
+Clock of the lock screen: dots, font, clean or blocks.
+dots is a dot matrix, font is the font of isle, clean is smooth and plain, and blocks is made of squares.
+.TP
+\fBlock_picture\fR = ""
+Picture behind the lock screen, PNG or JPEG. Empty for the one of hyprpaper.
+.TP
+\fBfingerprint\fR = false
+Let a finger open the lock screen too. Enroll it with fprintd\-enroll.
+.SH TIMER
+.TP
+\fBtimer_minutes\fR = 25
+Length of a new timer in minutes.
+.TP
+\fBtimer_presets\fR = [5, 15, 25, 45, 60]
+Other lengths to choose from, in minutes.
+.TP
+\fBtimer\fR = ""
+A script of your own that runs the timer. Empty for the built\-in one.
+It is started as `<script> \-\-background <end>`, and has to keep one line up to date in $XDG_RUNTIME_DIR/timer\-state: `<pid> running <end>`, `<pid> paused <seconds left>` or `<pid> done 0`. isle changes that line too, and deletes it to stop.
+.SH LAUNCHER AND PROGRAMS
+.TP
+\fBpdf_dirs\fR = ["\(ti/Documents", "\(ti/Downloads"]
+Folders with PDFs for the launcher.
+.TP
+\fBproject_dirs\fR = ["\(ti/dev", "\(ti/projects", "\(ti/code", "\(ti/src"]
+Folders with projects for the launcher.
+They are searched one level deep, and two in folders that only hold other projects.
+.TP
+\fBterminal\fR = ""
+Terminal. Empty for $TERMINAL, or else the first one that is installed.
+.TP
+\fBeditor\fR = ""
+Editor. Empty for $EDITOR, or else the first one that is installed.
+.TP
+\fBpdf_viewer\fR = "xdg\-open"
+Program that opens PDFs.
+.SH SHORTCUTS
+Below
+.BR [keys] .
+Several go in [ ], and false is none.
+.TP
+\fBapps\fR = ["SUPER + SPACE", "SUPER + R"]
+launcher
+.TP
+\fBpdf\fR = "SUPER + SHIFT + P"
+PDFs in the launcher
+.TP
+\fBprojects\fR = "SUPER + G"
+projects in the launcher
+.TP
+\fBclipboard\fR = "SUPER + SHIFT + V"
+what was copied lately
+.TP
+\fBpanel\fR = "SUPER + I"
+the panel where it was last
+.TP
+\fBmusic\fR = "SUPER + N"
+music tab
+.TP
+\fBsound\fR = "SUPER + A"
+sound tab
+.TP
+\fBtime\fR = "SUPER + T"
+time tab
+.TP
+\fBtimer\fR = "SUPER + SHIFT + T"
+timer tab
+.TP
+\fBsystem\fR = "SUPER + Y"
+system tab
+.TP
+\fBload\fR = "SUPER + W"
+load tab
+.TP
+\fBinbox\fR = false
+tab with the notifications
+.TP
+\fBpeek\fR = "SUPER + B"
+the bar for a moment
+.TP
+\fBopen\fR = "SUPER + O"
+open the notification on screen
+.TP
+\fBdismiss\fR = "SUPER + X"
+put away the one on screen
+.TP
+\fBclear\fR = false
+put away all notifications
+.TP
+\fBdnd\fR = "SUPER + D"
+Do Not Disturb
+.TP
+\fBmute\fR = false
+mute the sound
+.TP
+\fBmic\fR = false
+mute the microphone
+.TP
+\fBkeys\fR = "SUPER + slash"
+help with all keys
+.TP
+\fBlock\fR = "SUPER + SHIFT + L"
+lock the screen
+.TP
+\fBrestart\fR = "SUPER + SHIFT + W"
+restart isle
+.TP
+\fBurgent\fR = "SUPER + U"
+go to the window that wants attention
+.TP
+\fBhold\fR = true
+hold SUPER for the workspaces, or "ALT" or "CTRL"
+.TP
+\fBmedia\fR = true
+the keys for volume and brightness
+.PP
+For example:
+.PP
+.EX
+weather = "SUPER + E"
+.EE
+.SH FULL PROGRAMS
+Below
+.BR [open] .
+What the key `e` starts on each tab, or goes to if it is open already. A line that begins with `terminal` runs in the one from above. Empty for nothing.
+.TP
+\fBmusic\fR = ""
+empty for the player on show
+.TP
+\fBsound\fR = "pavucontrol"
+.TP
+\fBtime\fR = "gnome\-calendar"
+.TP
+\fBsystem\fR = "terminal nmtui"
+.TP
+\fBload\fR = "terminal htop"
+.SH COMMANDS
+Below
+.BR [commands] .
+More commands for the launcher, or other lines for its own.
+.PP
+For example:
+.PP
+.EX
+backup = "\(ti/.local/bin/backup"
+sleep = "systemctl suspend"
+restart = ""         # nothing takes it away
+.EE
+.SH SINGLE COLOURS
+Below
+.BR [colors] .
+They replace those of the theme, and those from colors.toml next to this file, which pywal or matugen can write.
+.TP
+\fBbase\fR = "#2B281F"
+background, a shade lighter than the windows
+.TP
+\fBbright\fR = "#E8DDB5"
+what matters most
+.TP
+\fBtext\fR = "#C8BC9A"
+.TP
+\fBdim\fR = "#9A937B"
+what matters less
+.TP
+\fBfaint\fR = "#4C4839"
+lines, and the empty part of bars
+.TP
+\fBgreen\fR = "#A8A62F"
+.TP
+\fBaqua\fR = "#7AAF7C"
+.TP
+\fBblue\fR = "#5B9FA2"
+.TP
+\fByellow\fR = "#D79921"
+.TP
+\fBplum\fR = "#C17999"
+.TP
+\fBclay\fR = "#D27A65"
+.TP
+\fBred\fR = "#F35D4C"
+.SH SEE ALSO
+.BR isle (1)

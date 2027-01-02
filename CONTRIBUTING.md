@@ -13,6 +13,7 @@ Before a pull request:
 cargo fmt
 cargo clippy --all-targets -- -D warnings
 cargo test
+ISLE_WRITE=1 cargo test manual            # after a change to contrib/config.toml
 cargo run -- render all --out /tmp/isle   # draws every view to a PNG
 ```
 

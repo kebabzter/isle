@@ -36,9 +36,10 @@ package() {
     install -Dm644 -t "$pkgdir/usr/share/isle/tabs" tabs/*
     [ ! -d colors ] || install -Dm644 -t "$pkgdir/usr/share/isle/colors" colors/*
     install -Dm644 -t "$pkgdir/usr/share/man/man1" isle.1
+    install -Dm644 -t "$pkgdir/usr/share/man/man5" isle.5
     install -Dm644 completions/isle.bash "$pkgdir/usr/share/bash-completion/completions/isle"
     install -Dm644 -t "$pkgdir/usr/share/zsh/site-functions" completions/_isle
     install -Dm644 -t "$pkgdir/usr/share/fish/vendor_completions.d" completions/isle.fish
     install -Dm644 README.md "$pkgdir/usr/share/doc/isle/README.md"
-    install -Dm644 -t "$pkgdir/usr/share/licenses/isle" LICENSE LICENSE-phosphor
+    install -Dm644 -t "$pkgdir/usr/share/licenses/isle" LICENSE LICENSE-*
 }

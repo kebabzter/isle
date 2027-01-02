@@ -1,6 +1,7 @@
 mod agenda;
 mod anim;
 mod config;
+mod explain;
 mod gesture;
 mod habits;
 mod ical;
@@ -78,7 +79,9 @@ Without a command, isle runs the island. Commands talk to the running one:
            back
   update   install the newest version, if there is one
   settings open the settings in your editor. They apply when you save
-  config   print all settings with their defaults
+  config [NAME]
+           list all settings with what they are now, or explain one. Into a file
+           it writes all of them with their defaults
   lock [--now]
            lock the screen, and return when nothing can be seen any more. With
            --now it does not move, as right before the computer sleeps
@@ -142,10 +145,9 @@ fn run(args: &[&str]) -> Result<()> {
         [] => keeper::keep(),
         [keeper::ISLAND] => keeper::island(false),
         [keeper::ISLAND, keeper::AGAIN] => keeper::island(true),
-        ["config"] => {
-            print!("{}", config::EXAMPLE);
-            Ok(())
-        }
+        ["config"] => explain::run(None),
+        ["config", name] => explain::run(Some(name)),
+        ["config", ..] => bail!("config takes one setting"),
         ["settings"] => settings::edit(),
         ["restart"] => setup::restart(),
         ["update"] => update::run(false),

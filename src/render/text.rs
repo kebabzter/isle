@@ -8,6 +8,11 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{canvas::Canvas, icons, theme::Rgb};
 
+/// The digits of Inter, for a clock. Made by `assets/clock.py`, and under the
+/// licence in `assets/LICENSE-inter`.
+const DIGITS: &[u8] = include_bytes!("../../assets/clock.ttf");
+const DIGITS_FAMILY: &str = "isle clock";
+
 /// Size of one character cell in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cell {
@@ -298,6 +303,7 @@ impl Fonts {
         };
         fonts.scale_to(1.0);
         fonts.system.db_mut().load_font_data(icons::FONT.to_vec());
+        fonts.system.db_mut().load_font_data(DIGITS.to_vec());
         fonts
     }
 
@@ -438,11 +444,70 @@ impl Fonts {
         middle: f32,
         c: Rgb,
     ) {
+        self.time_through(canvas, text, size, at, middle, (c, 1.0));
+    }
+
+    /// The same, where some of what is below shows through.
+    pub fn time_through(
+        &mut self,
+        canvas: &mut Canvas,
+        text: &str,
+        size: f32,
+        at: impl Fn(usize) -> i32,
+        middle: f32,
+        (c, share): (Rgb, f32),
+    ) {
         let y = (middle - self.middle(size)).round() as i32;
         for (i, g) in text.graphemes(true).enumerate() {
             for image in self.glyph(g, true, size).iter() {
-                canvas.mask(at(i) + image.x, y + image.y, image.w, image.h, &image.data, c);
+                let (x, y) = (at(i) + image.x, y + image.y);
+                if share < 1.0 {
+                    let thin = |a: &u8| (*a as f32 * share).round() as u8;
+                    let data: Vec<u8> = image.data.iter().map(thin).collect();
+                    canvas.mask(x, y, image.w, image.h, &data, c);
+                } else {
+                    canvas.mask(x, y, image.w, image.h, &image.data, c);
+                }
             }
+        }
+    }
+
+    /// A digit or a colon in the font that is only for the clock.
+    fn clean(&mut self, c: char, size: f32) -> Buffer {
+        let attrs = Attrs::new().family(Family::Name(DIGITS_FAMILY));
+        let mut buf = Buffer::new(&mut self.system, Metrics::new(size, size));
+        buf.set_text(c.encode_utf8(&mut [0; 4]), &attrs, Shaping::Advanced, None);
+        buf.shape_until_scroll(&mut self.system, false);
+        buf
+    }
+
+    /// Its width, as a share of the size.
+    pub fn clean_width(&mut self, c: char) -> f32 {
+        const SIZE: f32 = 100.0;
+        let buf = self.clean(c, SIZE);
+        buf.layout_runs().map(|run| run.line_w).sum::<f32>() / SIZE
+    }
+
+    /// Draw it from this point on the baseline, which may be between two pixels.
+    pub fn draw_clean(
+        &mut self,
+        canvas: &mut Canvas,
+        ch: char,
+        size: f32,
+        (x, y): (f32, f32),
+        (c, share): (Rgb, f32),
+    ) {
+        let buf = self.clean(ch, size);
+        for glyph in buf.layout_runs().flat_map(|run| run.glyphs) {
+            let p = glyph.physical((x, y), 1.0);
+            let Some(image) = self.swash.get_image_uncached(&mut self.system, p.cache_key) else {
+                continue;
+            };
+            let thin = |a: &u8| (*a as f32 * share).round() as u8;
+            let data: Vec<u8> = image.data.iter().map(thin).collect();
+            let at = image.placement;
+            let (w, h) = (at.width as i32, at.height as i32);
+            canvas.mask(p.x + at.left, p.y - at.top, w, h, &data, c);
         }
     }
 

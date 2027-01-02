@@ -36,7 +36,7 @@ commands=(
     'update:install the newest version'
     'setup:connect isle with Hyprland'
     'settings:open the settings in your editor'
-    'config:print all settings with their defaults'
+    'config:list all settings, or explain one'
     'lock:lock the screen'
     'render:draw a view to a PNG file'
     '--version:print the version'
@@ -54,5 +54,7 @@ else
         setup) compadd -- --yes --undo ;;
         lock) compadd -- --now ;;
         border) compadd frame edge hairline none ;;
+        # Without a terminal, it prints the file with all of them.
+        config) compadd keys open commands colors ${(f)"$(isle config 2> /dev/null | sed -n 's/^#\([a-z_]*\) = .*/\1/p')"} ;;
     esac
 fi

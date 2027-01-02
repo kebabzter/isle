@@ -70,8 +70,9 @@ Install the newest version, if there is one.
 .BR settings
 Open the settings in your editor.
 .TP
-.BR config
-Print all settings with their defaults.
+.BR config " [" \fINAME ]
+List all settings with what they are now, or explain one.
+Without a terminal, print the file with all of them and their defaults.
 .TP
 .BR lock " [" \-\-now ]
 Lock the screen, and return when nothing can be seen any more.
@@ -84,7 +85,9 @@ Print the version, or all commands with their options.
 .SH FILES
 .TP
 .I ~/.config/isle/config.toml
-The settings. They apply as soon as they are saved.
+The settings, which
+.BR isle (5)
+explains. They apply as soon as they are saved.
 .TP
 .I ~/.config/isle/tabs
 Programs whose output is a tab, as in weather.10m.sh.
@@ -92,4 +95,6 @@ Programs whose output is a tab, as in weather.10m.sh.
 .I ~/.local/state/isle/crashes
 When and where isle crashed.
 .SH SEE ALSO
+.BR isle (5)
+.PP
 https://github.com/kebabzter/isle

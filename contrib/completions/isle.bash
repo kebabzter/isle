@@ -19,6 +19,8 @@ _isle() {
             setup) words='--yes --undo' ;;
             lock) words='--now' ;;
             border) words='frame edge hairline none' ;;
+            # Without a terminal, it prints the file with all of them.
+            config) words="keys open commands colors $(isle config 2> /dev/null | sed -n 's/^#\([a-z_]*\) = .*/\1/p')" ;;
         esac
     fi
     mapfile -t COMPREPLY < <(compgen -W "$words" -- "$word")

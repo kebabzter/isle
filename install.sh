@@ -70,6 +70,7 @@ from_archive() {
     share hyprland.lua isle/hyprland.lua
     share config.toml isle/config.toml
     share isle.1 man/man1/isle.1
+    share isle.5 man/man5/isle.5
     share completions/isle.bash bash-completion/completions/isle
     share completions/_isle zsh/site-functions/_isle
     share completions/isle.fish fish/vendor_completions.d/isle.fish

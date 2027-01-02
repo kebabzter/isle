@@ -45,7 +45,7 @@ complete -c isle -n __fish_is_first_arg -a restart -d 'stop the island and start
 complete -c isle -n __fish_is_first_arg -a update -d 'install the newest version'
 complete -c isle -n __fish_is_first_arg -a setup -d 'connect isle with Hyprland'
 complete -c isle -n __fish_is_first_arg -a settings -d 'open the settings in your editor'
-complete -c isle -n __fish_is_first_arg -a config -d 'print all settings with their defaults'
+complete -c isle -n __fish_is_first_arg -a config -d 'list all settings, or explain one'
 complete -c isle -n __fish_is_first_arg -a lock -d 'lock the screen'
 complete -c isle -n __fish_is_first_arg -a render -d 'draw a view to a PNG file'
 complete -c isle -n __fish_is_first_arg -l version -d 'print the version'
@@ -55,3 +55,5 @@ complete -c isle -n '__fish_seen_subcommand_from setup' -l yes -d 'do not ask'
 complete -c isle -n '__fish_seen_subcommand_from setup' -l undo -d 'take it all back'
 complete -c isle -n '__fish_seen_subcommand_from lock' -l now -d 'without moving'
 complete -c isle -n '__fish_seen_subcommand_from border' -a 'frame edge hairline none'
+# Without a terminal, it prints the file with all of them.
+complete -c isle -n '__fish_seen_subcommand_from config' -a "keys open commands colors (isle config 2> /dev/null | string replace -rf '^#([a-z_]+) = .*' '\$1')"
