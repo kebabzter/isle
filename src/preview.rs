@@ -1018,11 +1018,20 @@ pub fn run(
 mod tests {
     use super::*;
 
+    /// The usual settings, and some with a font that is not on the grid.
+    fn configs() -> impl Iterator<Item = Config> {
+        let free = crate::render::text::sans().map(|font| Config { font, ..Config::default() });
+        [Some(Config::default()), free].into_iter().flatten()
+    }
+
     /// The island takes over from the line, and the other way round. Nobody may
     /// see the moment when that happens.
     #[test]
     fn every_view_starts_as_the_line() {
-        let config = Config::default();
+        configs().for_each(|config| each_view_starts_as_the_line(&config));
+    }
+
+    fn each_view_starts_as_the_line(config: &Config) {
         let mut fonts = Fonts::new(&config.font, &config.icon_font, config.font_size);
         let scales = [1.0, 1.25, 1.5, 2.0].into_iter().cycle();
         let all = SAMPLES.iter().zip(scales).chain(SAMPLES.iter().map(|name| (name, 1.0)));
@@ -1034,7 +1043,7 @@ mod tests {
             let mut expected = vec![0; (w * h * 4) as usize];
             line.draw(&mut Canvas::new(&mut expected, w, h), &mut fonts, w, &config.colors);
             on_window(&mut expected, (w, h), false);
-            let start = render(name, Some(Duration::ZERO), &config, &mut fonts).unwrap();
+            let start = render(name, Some(Duration::ZERO), config, &mut fonts).unwrap();
             let wrong = start.iter().zip(&expected).position(|(a, b)| a != b);
             let wrong = wrong.map(|at| (at as i32 / 4 % w, at as i32 / 4 / w));
             assert_eq!(wrong, None, "{name} does not start as the line there at {scale}");
@@ -1044,8 +1053,10 @@ mod tests {
     /// Whatever it looks like, it may not panic on a tiny box.
     #[test]
     fn every_view_grows_with_any_border() {
-        for radius in [0.0, 14.0, 40.0] {
-            let config = Config { radius, ..Config::default() };
+        let all =
+            configs().flat_map(|config| [0.0, 14.0, 40.0].map(|radius| (radius, config.clone())));
+        for (radius, config) in all {
+            let config = Config { radius, ..config.clone() };
             let mut fonts = Fonts::new(&config.font, &config.icon_font, config.font_size);
             for (at, name) in SAMPLES.iter().enumerate() {
                 fonts.scale_to([1.0, 1.5, 0.5, 2.0][at % 4]);
@@ -1058,7 +1069,10 @@ mod tests {
     /// No view may draw past its own box, whatever the data.
     #[test]
     fn every_sample_fits_its_box() {
-        let config = Config::default();
+        configs().for_each(|config| each_sample_fits_its_box(&config));
+    }
+
+    fn each_sample_fits_its_box(config: &Config) {
         let mut fonts = Fonts::new(&config.font, &config.icon_font, config.font_size);
         for (at, name) in SAMPLES.iter().enumerate() {
             fonts.scale_to([1.0, 1.25, 1.6, 2.0][at % 4]);
@@ -1068,23 +1082,23 @@ mod tests {
             let mut s = views::scene(&ui, &model, &config.colors);
             s.border = config.border();
             s.style = config.style;
-            assert!(s.cols > 0 && s.rows > 0.0, "{name} is empty");
-            assert!(s.cols <= 96, "{name} is {} cells wide", s.cols);
+            assert!(s.cols > 0.0 && s.rows > 0.0, "{name} is empty");
+            assert!(s.cols <= 96.0, "{name} is {} cells wide", s.cols);
             let (frame, (_, high)) = (s.frame_target(cell), crate::shell::size(cell, top));
             assert!(top + frame.h <= high, "{name} is {} pixels high", frame.h);
+            // Bold is a little wider than the same text in a row of words, which is
+            // about a pixel.
+            let spare = if fonts.free() { 0.12 } else { 0.01 };
             for op in &s.ops {
-                if let crate::render::scene::Op::Text { col, row, text, .. } = op {
-                    let end = col + crate::render::cells(text.trim_end()) as f32;
-                    assert!(
-                        end <= s.cols as f32 + 0.01,
-                        "{name}: {text:?} ends at {end}/{}",
-                        s.cols
-                    );
+                if let crate::render::scene::Op::Text { col, row, text, bold, on_grid, .. } = op {
+                    let end =
+                        col + fonts.run(text.trim_end(), *bold, *on_grid).wide / cell.w as f32;
+                    assert!(end <= s.cols + spare, "{name}: {text:?} ends at {end}/{}", s.cols);
                     assert!(row + 1.0 <= s.rows + 0.01, "{name}: {text:?} is below the box");
                 }
             }
             for h in &s.hits {
-                assert!(h.col + h.cols <= s.cols as f32 + 1.01, "{name}: {h:?}");
+                assert!(h.col + h.cols <= s.cols + 1.0 + spare, "{name}: {h:?}");
             }
         }
     }

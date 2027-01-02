@@ -2,23 +2,28 @@ use super::*;
 use crate::{
     notes::{Note, age},
     render::{
-        cells, fit,
+        fit, fit_bold,
         scene::{Hit, Op},
-        wrap,
+        wrap, wrap_bold,
     },
     state::{Action, INBOX, PanelItem},
 };
 
 /// Cells between the words at the bottom.
-const GAP: usize = 2;
+const GAP: f32 = 2.0;
 /// Longest name of an app.
-const APP: usize = 9;
+const APP: f32 = 9.0;
+
+/// Cells of the column for the time.
+fn time() -> f32 {
+    wide("40m") + 1.0
+}
 
 /// Open notifications, the newest first, and below them what the focused one
 /// says. The pointer chooses by clicking, since on its way to the words at the
 /// bottom it passes other notifications.
 pub fn slide(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
-    let cols = s.cols as usize;
+    let cols = s.cols;
     if model.notes.is_empty() {
         let text = if model.inbox { "all quiet" } else { "another program has them" };
         s.text(0.0, 0.0, text, t.dim);
@@ -33,11 +38,11 @@ pub fn slide(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
     }
     s.hints = vec![("shift x", "clear")];
     let click = Some(Action::ClearNotes);
-    let (col, width) = (cols as f32 - 13.5, 14.5);
+    let (col, width) = (cols - 13.5, 14.5);
     s.hits.push(Hit { col, row: -1.2, cols: width, rows: 1.1, click, ..Hit::default() });
 
     let mut y = 0.0;
-    s.scroll(-1.0, -0.5, cols as f32 + 2.0, page.len() as f32 + 0.5, Target::Notes);
+    s.scroll(-1.0, -0.5, cols + 2.0, page.len() as f32 + 0.5, Target::Notes);
     let newest: Vec<&Note> = model.notes.iter().rev().collect();
     let listed = page.len();
     for note in &newest[page] {
@@ -45,12 +50,12 @@ pub fn slide(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
         let when = age(note.at, model.unix);
         // The app sits left of a column for the time.
         let app = fit(&note.app.to_lowercase(), APP);
-        let end = cols - 4;
-        let room = end - cells(&app) - 1;
+        let end = cols - time();
+        let room = end - wide(&app) - 1.0;
         s.hits.push(Hit {
             col: -1.0,
             row: y,
-            cols: cols as f32 + 2.0,
+            cols: cols + 2.0,
             rows: 1.0,
             click: Some(match focused {
                 true => Action::OpenNote(note.id),
@@ -61,15 +66,15 @@ pub fn slide(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
         if focus == Some(PanelItem::Note(note.id)) {
             s.ops.push(Op::Mark { col: 0.0, row: y });
         }
-        let title = fit(&note.title, room);
+        let title = fit_bold(&note.title, room);
         match (focused, note.seen) {
             (true, _) => s.bold(0.0, y, title, t.bright),
             (_, false) => s.text(0.0, y, title, t.bright),
             _ => s.text(0.0, y, title, t.dim),
         };
         let color = if note.is_critical() { t.red } else { t.dim };
-        s.text((end - cells(&app)) as f32, y, app, color);
-        s.text((cols - cells(&when)) as f32, y, when, t.dim);
+        s.text(end - wide(&app), y, app, color);
+        s.text(cols - wide(&when), y, when, t.dim);
         y += 1.0;
     }
 
@@ -77,7 +82,7 @@ pub fn slide(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
         return y;
     };
     y += 0.5;
-    s.ops.push(Op::Rule { col: 0.0, row: y - 0.12, cells: Some(cols as u16) });
+    s.ops.push(Op::Rule { col: 0.0, row: y - 0.12, cells: Some(cols) });
     let mut words = note::words(note);
     // With more than one thing to do, `enter` does the one that is marked.
     let only = words.len() <= 2;
@@ -111,7 +116,7 @@ pub fn slide(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
             Action::Offer(id, i) if focus == Some(PanelItem::NoteAction(id, i)) => {
                 s.bold(col, row, &*text, t.bright);
                 s.ops.push(Op::Mark { col, row });
-                s.click(col - 1.0, row, cells(&text) as f32 + 2.0, action);
+                s.click(col - 1.0, row, wide_bold(&text) + 2.0, action);
             }
             _ if key.is_empty() => word(s, col, row, &text, action, t),
             _ => keyed(s, col, row, key, &text[key.len() + 1..], action, t),
@@ -122,10 +127,10 @@ pub fn slide(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
 
 /// The lines about one notification, at most this many: the whole title if the
 /// list cut it, and the text.
-fn detail(note: &Note, cols: usize, most: usize) -> Vec<(String, bool)> {
-    let app = cells(&fit(&note.app, APP));
-    let cut = cells(&note.title) > cols - 5 - app;
-    let title = if cut { wrap(&note.title, cols, 2) } else { Vec::new() };
+fn detail(note: &Note, cols: f32, most: usize) -> Vec<(String, bool)> {
+    let app = wide(&fit(&note.app, APP));
+    let cut = wide_bold(&note.title) > cols - time() - 1.0 - app;
+    let title = if cut { wrap_bold(&note.title, cols, 2) } else { Vec::new() };
     let body = wrap(&note.body, cols, most.saturating_sub(title.len()));
     title.into_iter().map(|l| (l, true)).chain(body.into_iter().map(|l| (l, false))).collect()
 }

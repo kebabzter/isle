@@ -104,13 +104,17 @@ impl Clock<'_> {
             digit = fonts.digit(1000.0) as f32 / 1000.0;
             colon = digit * COLON;
         }
+        // Such a font knows how wide each one is.
+        let free = self.face == Face::Font && fonts.free();
+        let places = if free { fonts.places(self.time, 1000.0) } else { Vec::new() };
         let large = self.large(high);
-        let width = |c| match (self.face, c) {
+        let width = |(i, c)| match (self.face, c) {
+            (Face::Font, _) if free => (places[i + 1] - places[i]) / 1000.0,
             (Face::Clean, c) => fonts.clean_width(c),
             (_, ':') => colon,
             _ => digit,
         };
-        let widths: Vec<f32> = self.time.chars().map(width).collect();
+        let widths: Vec<f32> = self.time.chars().enumerate().map(width).collect();
         let wide = (widths.iter().sum::<f32>() + gap * (widths.len() as f32 - 1.0)) * large;
         let strength = if self.lined { 1.0 } else { part(self.way, 0.0, 0.6) };
         let color = self.line.time_color(t).mix(t.bright, self.way);
@@ -138,7 +142,7 @@ impl Clock<'_> {
             };
             // The colon stands in the middle of a whole cell.
             let spare = |i| match self.time.as_bytes().get(i) {
-                Some(b':') if self.face == Face::Font => (digit - colon) / 2.0 * large,
+                Some(b':') if self.face == Face::Font && !free => (digit - colon) / 2.0 * large,
                 _ => 0.0,
             };
             let at = |i: usize| go(starts(i), ends[i] - spare(i)).round() as i32;
@@ -151,6 +155,9 @@ impl Clock<'_> {
                 // The colon is narrow, but it has a whole cell in the line. So
                 // have digits that are not all as wide.
                 let inset = match self.face {
+                    _ if fonts.free() => {
+                        (starts(i + 1) - starts(i) - widths[i] * tiny) / 2.0 - 0.5 * scale
+                    }
                     Face::Clean => (starts(1) - starts(0) - widths[i] * tiny) / 2.0 - 0.5 * scale,
                     _ if c == ':' => (digit - colon) / 2.0 * tiny,
                     _ => 0.0,

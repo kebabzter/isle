@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     gesture::Target,
     render::{
-        cells, fit,
+        fit,
         scene::{BLOCK, Hit, Op},
     },
     state::{Action, Slide, Timer},
@@ -11,36 +11,36 @@ use crate::{
 const GAP: f32 = 3.0;
 
 /// Widest the bar may get, in cells.
-pub const MAX: u16 = 96;
+pub const MAX: f32 = 96.0;
 
 /// The one-line status bar.
 pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
     // On a crowded bar the track is the first thing to give way.
-    const TRACK: usize = 40;
+    const TRACK: f32 = 40.0;
     let s = with_track(ui, model, t, TRACK);
-    match s.cols.saturating_sub(MAX) {
-        0 => s,
-        over => with_track(ui, model, t, TRACK.saturating_sub(over as usize)),
+    match s.cols - MAX {
+        ..=0.0 => s,
+        over => with_track(ui, model, t, TRACK - over),
     }
 }
 
 /// The bar with at most `track` cells for title and artist, or neither if
 /// that leaves too little to read.
-fn with_track(ui: &Ui, model: &Model, t: &Theme, track: usize) -> Scene {
+fn with_track(ui: &Ui, model: &Model, t: &Theme, track: f32) -> Scene {
     let mut s = Scene { rows: 1.0, pad_y: 3, ..Scene::default() };
     let mut col = 0.0;
     // Parts of the bar, by first and last column, and the slides they open.
     let mut parts: Vec<(f32, f32, Slide)> = Vec::new();
 
     if let Some(p) =
-        model.player.as_ref().filter(|p| p.playing && !p.title.is_empty() && track >= 8)
+        model.player.as_ref().filter(|p| p.playing && !p.title.is_empty() && track >= 8.0)
     {
         s.ops.push(Op::Bars { col, row: 0.0, levels: levels(model.beat, true), color: t.green });
-        let title = fit(&p.title, track.min(24));
-        let room = track - cells(&title);
+        let title = fit(&p.title, track.min(24.0));
+        let room = track - wide(&title);
         let mut end = s.text(col + 3.0, 0.0, title, t.bright);
-        if !p.artist.is_empty() && room >= 6 {
-            end = s.text(end + 1.0, 0.0, fit(&p.artist, (room - 1).min(16)), t.dim);
+        if !p.artist.is_empty() && room >= 6.0 {
+            end = s.text(end + 1.0, 0.0, fit(&p.artist, (room - 1.0).min(16.0)), t.dim);
         }
         parts.push((col, end, Slide::Music));
         col = end + GAP;
@@ -80,7 +80,7 @@ fn with_track(ui: &Ui, model: &Model, t: &Theme, track: usize) -> Scene {
             let label = percent(a);
             // With hardly any glyphs there is only room for the number, which
             // then goes next to the speaker.
-            let at = if blocks > 0 { end - cells(&label) as f32 } else { col - 1.0 };
+            let at = if blocks > 0 { end - wide_bold(&label) } else { col - 1.0 };
             s.bold(at, 0.0, label, t.bright);
             parts.last_mut().unwrap().1 = end;
             col = end + 1.0;
@@ -95,7 +95,7 @@ fn with_track(ui: &Ui, model: &Model, t: &Theme, track: usize) -> Scene {
         Some((_, last, Slide::Time)) if gauge.is_none() => *last = end,
         _ => parts.push((col, end, Slide::Time)),
     }
-    s.cols = end as u16;
+    s.cols = end;
 
     // Neighbours meet halfway, so there are no dead spots in between.
     let last = parts.len() - 1;
@@ -200,7 +200,7 @@ mod tests {
                 })
             };
             let [before, after] =
-                [&still, &ui].map(|ui| with_track(ui, &model, &Theme::default(), 40));
+                [&still, &ui].map(|ui| with_track(ui, &model, &Theme::default(), 40.0));
             assert_eq!((before.cols, at(&before, icon)), (after.cols, at(&after, icon)), "{name}");
             assert_eq!(at(&before, &number), None, "{name}");
             let gap = at(&after, &number).unwrap() - at(&after, icon).unwrap();

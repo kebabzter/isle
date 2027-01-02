@@ -1,14 +1,15 @@
 use super::*;
 use crate::{
-    render::{cells, fit, scene::Hit},
+    render::{fit, is_free, scene::Hit},
     state::{Action, Help, Shortcut},
 };
 
-const COLS: u16 = 64;
+const COLS: f32 = 64.0;
 /// Between a key and what it does.
-const GAP: usize = 2;
-/// Most cells between groups.
-const APART: usize = 6;
+const GAP: f32 = 2.0;
+/// Most cells between groups, and the same where letters take up less room.
+const APART: f32 = 6.0;
+const FURTHER: f32 = 10.0;
 /// Most keys in a group, so that it fits on any screen.
 const MOST: usize = 12;
 /// The longest name of a tab, as there may be little room next to the keys.
@@ -95,9 +96,9 @@ struct Row {
 }
 
 impl Row {
-    fn width(&self) -> usize {
-        let gap = !self.mods.is_empty();
-        cells(&self.mods) + gap as usize + cells(&self.key)
+    fn width(&self) -> f32 {
+        let gap = if self.mods.is_empty() { 0.0 } else { wide(" ") };
+        wide(&self.mods) + gap + wide_bold(&self.key)
     }
 }
 
@@ -124,7 +125,7 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
     // As in the launcher, the labels in the frame are tabs.
     let (mut col, mut next) = (-1.0, -0.5);
     for page in Help::ALL {
-        next += cells(name(page)) as f32 + 2.0;
+        next += wide_bold(name(page)) + 2.0;
         let click = Some(Action::Help(page));
         s.hits.push(Hit { col, row: -1.2, cols: next - col, rows: 1.1, click, ..Hit::default() });
         col = next;
@@ -168,7 +169,11 @@ pub fn first(s: &mut Scene, model: &Model, t: &Theme) -> f32 {
         (columns(s, vec![rows], t), "or rest the pointer up here")
     };
     s.text(0.0, top + 0.5, last, t.dim);
-    s.cols = s.cols.max(cells(last) as u16).max(if top == 1.0 { 33 } else { 0 });
+    s.cols = s.cols.max(wide(last)).max(if top == 1.0 {
+        wide("hyprland has no keys for isle yet")
+    } else {
+        0.0
+    });
     top + 1.5
 }
 
@@ -204,22 +209,23 @@ fn own(shortcuts: &[Shortcut], bare: bool) -> Vec<Row> {
 /// what they do. Returns the height.
 fn columns(s: &mut Scene, mut groups: Vec<Vec<Row>>, t: &Theme) -> f32 {
     groups.retain(|g| !g.is_empty());
-    let widest = |g: &[Row], width: fn(&Row) -> usize| g.iter().map(width).max().unwrap_or(0);
-    let widths: Vec<(usize, usize)> =
-        groups.iter().map(|g| (widest(g, Row::width), widest(g, |r| cells(&r.does)))).collect();
-    let used: usize = widths.iter().map(|(keys, does)| keys + GAP + does).sum();
-    let between = groups.len().saturating_sub(1);
-    s.cols = s.cols.max((used + between * 2) as u16);
-    let gap = (s.cols as usize - used).checked_div(between).unwrap_or(0).min(APART);
+    let widest = |g: &[Row], width: fn(&Row) -> f32| g.iter().map(width).fold(0.0, f32::max);
+    let widths: Vec<(f32, f32)> =
+        groups.iter().map(|g| (widest(g, Row::width), widest(g, |r| wide(&r.does)))).collect();
+    let used: f32 = widths.iter().map(|(keys, does)| keys + GAP + does).sum();
+    let between = groups.len().saturating_sub(1) as f32;
+    s.cols = s.cols.max(used + between * 2.0);
+    let gap =
+        ((s.cols - used) / between.max(1.0)).floor().min(if is_free() { FURTHER } else { APART });
 
-    let mut col = 0;
+    let mut col = 0.0;
     for (group, (keys, does)) in groups.iter().zip(widths) {
         for (i, row) in group.iter().enumerate() {
             let y = i as f32;
-            let start = (col + keys - row.width()) as f32;
+            let start = col + keys - row.width();
             s.text(start, y, &*row.mods, t.dim);
-            s.bold((col + keys - cells(&row.key)) as f32, y, &*row.key, t.bright);
-            s.text((col + keys + GAP) as f32, y, &*row.does, t.text);
+            s.bold(col + keys - wide_bold(&row.key), y, &*row.key, t.bright);
+            s.text(col + keys + GAP, y, &*row.does, t.text);
         }
         col += keys + GAP + does + gap;
     }

@@ -2,13 +2,14 @@ use super::*;
 use crate::{
     launch::Mode,
     render::{
-        cells, fit, fit_left,
+        fit, fit_bold, fit_left, is_free,
         scene::{Hit, Op},
+        wide, wide_bold,
     },
     state::Action,
 };
 
-const COLS: u16 = 64;
+const COLS: f32 = 64.0;
 
 /// The launcher for apps, PDFs, projects and what was copied.
 pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
@@ -37,15 +38,17 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
     // the corners, so the areas meet halfway.
     let (mut col, mut next) = (-1.0, -0.5);
     for mode in Mode::ALL {
-        next += cells(mode.name()) as f32 + 2.0;
+        next += wide_bold(mode.name()) + 2.0;
         let click = Some(Action::SwitchMode(mode));
         s.hits.push(Hit { col, row: -1.2, cols: next - col, rows: 1.1, click, ..Hit::default() });
         col = next;
     }
 
-    let prompt = s.bold(0.0, 0.0, "> ", t.green);
+    // What is typed lines up with the titles below.
+    let prompt = 2.0;
+    s.bold(0.0, 0.0, ">", t.green);
     // Keep the end of a long query in view.
-    let query = fit_left(&l.query(), COLS as usize - 4);
+    let query = fit_left(&l.query(), COLS - 4.0);
     let end = s.text(prompt, 0.0, query.clone(), t.bright);
     s.ops.push(Op::Cursor { col: end, row: 0.0 });
     if query.is_empty() {
@@ -64,25 +67,25 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
         if selected {
             s.ops.push(Op::Select { col: 0.0, row, cells: COLS });
         }
-        let room = COLS as usize - 3;
+        let room = COLS - 3.0;
         let asks = selected && l.is_asking();
         let detail = match mode {
             _ if asks => "enter again if you mean it".into(),
             Mode::Apps | Mode::Clipboard => fit(&entry.detail, 22),
             Mode::Pdf | Mode::Projects => fit_left(&entry.detail, 26),
         };
-        let title = fit(&entry.title, room - cells(&detail) - 2);
+        let title = fit_bold(&entry.title, room - wide(&detail) - 2.0);
         if entry.open {
             s.text(0.0, row, "•", t.green);
         }
         title_spans(&mut s, 2.0, row, &title, &found.matched, selected, t);
         s.text(
-            (COLS - 1) as f32 - cells(&detail) as f32,
+            COLS - 1.0 - wide(&detail),
             row,
             detail,
             if asks { t.clay } else { [t.dim, t.text][selected as usize] },
         );
-        s.click(0.0, row, COLS as f32, Action::Pick(at));
+        s.click(0.0, row, COLS, Action::Pick(at));
         row += 1.0;
     }
     if l.matches() == 0 {
@@ -117,8 +120,12 @@ fn title_spans(
     let mut flush = |s: &mut Scene, run: &mut String, hit: bool| {
         if !run.is_empty() {
             let text = std::mem::take(run);
-            col =
-                if hit { s.bold(col, row, text, t.yellow) } else { s.text(col, row, text, plain) };
+            col = match hit {
+                // Bold would push the rest of the title around.
+                true if is_free() => s.text(col, row, text, t.yellow),
+                true => s.bold(col, row, text, t.yellow),
+                false => s.text(col, row, text, plain),
+            };
         }
     };
     // The matcher counts graphemes, and so does this.

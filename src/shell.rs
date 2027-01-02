@@ -1217,7 +1217,7 @@ impl App {
 
     /// The island may be on its way out, and look the same as before.
     fn reopen(&mut self, now: Instant) {
-        if self.scene.cols > 0 {
+        if self.scene.cols > 0.0 {
             let frame = self.scene.frame_target(self.fonts.cell());
             self.motion.open(frame, self.top(), now);
         }

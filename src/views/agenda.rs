@@ -6,9 +6,9 @@ use super::*;
 use crate::{
     agenda::Plan,
     render::{
-        cells, fit,
+        fit, fit_bold,
         scene::{Hit, Op},
-        wrap,
+        wrap, wrap_bold,
     },
     state::{Action, PanelItem},
 };
@@ -30,12 +30,12 @@ pub fn next(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme, y: f32) -> f32 {
         return row + 1.0;
     };
     s.hits.push(area(s.cols, row, 1.0, None, Some(Action::FocusPlan(at))));
-    let mut room = s.cols as usize;
+    let mut room = s.cols;
     let more = plans.len() - at - 1;
     if more > 0 {
         let text = format!("+{more}");
-        room -= cells(&text) + 2;
-        s.text(s.cols as f32 - cells(&text) as f32, row, text, t.dim);
+        room -= wide(&text) + 2.0;
+        s.text(s.cols - wide(&text), row, text, t.dim);
     }
     let mut col = 0.0;
     if day != today {
@@ -48,7 +48,7 @@ pub fn next(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme, y: f32) -> f32 {
     let now = plan.from <= model.now && !plan.all_day;
     let title = if plan.title.is_empty() { "no title" } else { &plan.title };
     let color = if now { t.bright } else { t.text };
-    s.text(col, row, fit(title, room.saturating_sub(col as usize)), color);
+    s.text(col, row, fit(title, room - col), color);
     row + 1.0
 }
 
@@ -67,8 +67,8 @@ pub fn list(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme, y: f32) -> f32 {
     s.text(0.0, y, name(day, model.now.date()), t.plum);
 
     // Where the titles start, after the times.
-    let title = model.habits.longest() + 1;
-    let room = s.cols as usize - title;
+    let title = wide(model.habits.longest()) + 1.0;
+    let room = s.cols - title;
     let open = focus.or_else(|| ui.coming(model));
     let block = |(i, p): (usize, &Rc<Plan>)| Block::new(p, room, open == Some(i), focus == Some(i));
     let blocks: Vec<Block> = plans.iter().enumerate().map(block).collect();
@@ -78,7 +78,7 @@ pub fn list(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme, y: f32) -> f32 {
     let hidden = plans.len() - page.len();
     if hidden > 0 {
         let text = format!("+{hidden}");
-        s.text(s.cols as f32 - cells(&text) as f32, y, text, t.dim);
+        s.text(s.cols - wide(&text), y, text, t.dim);
     }
 
     let mut row = y + 1.0;
@@ -107,9 +107,9 @@ pub fn list(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme, y: f32) -> f32 {
         };
         for line in &block.title {
             if focused {
-                s.bold(title as f32, row, &**line, t.bright);
+                s.bold(title, row, &**line, t.bright);
             } else {
-                s.text(title as f32, row, &**line, color);
+                s.text(title, row, &**line, color);
             }
             row += 1.0;
         }
@@ -118,7 +118,7 @@ pub fn list(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme, y: f32) -> f32 {
             if at == 0 {
                 s.text(0.0, row, end(plan, day, model), t.dim);
             }
-            s.text(title as f32, row, &**line, t.dim);
+            s.text(title, row, &**line, t.dim);
             row += 1.0;
         }
     }
@@ -127,8 +127,8 @@ pub fn list(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme, y: f32) -> f32 {
     row.max(y + 1.0 + least as f32)
 }
 
-fn area(cols: u16, row: f32, rows: f32, focus: Option<PanelItem>, click: Option<Action>) -> Hit {
-    Hit { col: -1.0, row, cols: cols as f32 + 2.0, rows, focus, click, ..Hit::default() }
+fn area(cols: f32, row: f32, rows: f32, focus: Option<PanelItem>, click: Option<Action>) -> Hit {
+    Hit { col: -1.0, row, cols: cols + 2.0, rows, focus, click, ..Hit::default() }
 }
 
 /// The lines about one appointment.
@@ -139,11 +139,13 @@ struct Block {
 
 impl Block {
     /// Only an open one tells the place, and only the focus all of a long title.
-    fn new(p: &Plan, room: usize, open: bool, focused: bool) -> Block {
+    fn new(p: &Plan, room: f32, open: bool, focused: bool) -> Block {
         let title = if p.title.is_empty() { "no title" } else { &p.title };
-        let lines =
-            |text, most| if focused { wrap(text, room, most) } else { vec![fit(text, room)] };
-        let mut place = if open { lines(&p.place, 2) } else { Vec::new() };
+        let mut place = match (open, focused) {
+            (false, _) => Vec::new(),
+            (_, true) => wrap(&p.place, room, 2),
+            _ => vec![fit(&p.place, room)],
+        };
         // Without a place there is still the end.
         let timed = !p.all_day && p.to > p.from;
         if open && timed && place.is_empty() {
@@ -151,7 +153,11 @@ impl Block {
         } else if !timed {
             place.retain(|line| !line.is_empty());
         }
-        Block { title: lines(title, 3), place }
+        let title = match focused {
+            true => wrap_bold(title, room, 3),
+            false => vec![fit_bold(title, room)],
+        };
+        Block { title, place }
     }
 
     fn height(&self) -> usize {
@@ -236,7 +242,7 @@ mod tests {
     fn a_click_shows_all_and_another_one_opens_the_calendar() {
         let (model, mut ui) = sample("plans").unwrap();
         let clicks = |ui: &Ui| -> Vec<Action> {
-            let mut s = Scene { cols: 34, ..Scene::default() };
+            let mut s = Scene { cols: 34.0, ..Scene::default() };
             list(&mut s, ui, &model, &Theme::default(), 6.0);
             s.hits.into_iter().filter_map(|h| h.click).collect()
         };

@@ -56,9 +56,9 @@ impl Habits {
         at.strftime(format).to_string()
     }
 
-    /// The most cells that a time takes up.
-    pub fn longest(&self) -> usize {
-        if self.hours == Hours::Twelve { "12:30pm".len() } else { "12:30".len() }
+    /// A time that takes up as much room as any.
+    pub fn longest(&self) -> &'static str {
+        if self.hours == Hours::Twelve { "12:30pm" } else { "12:30" }
     }
 
     fn first(&self) -> Weekday {
@@ -137,7 +137,7 @@ mod tests {
             let at = date(2026, 12, 31).at(hour, minute, 0, 0);
             assert_eq!([day.now(at), day.time(at)], [in_24, in_24]);
             assert_eq!([half.now(at), half.time(at)], [now, time]);
-            assert!(half.time(at).len() <= half.longest());
+            assert!(half.time(at).len() <= half.longest().len());
         }
     }
 }

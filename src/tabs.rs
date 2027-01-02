@@ -10,7 +10,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use crate::render::{Rgb, Shade, Theme, cells, fit};
+use crate::render::{Rgb, Shade, Theme, cells, fit_grid};
 
 /// Cells in a line of a tab, whether it is built in or not.
 pub const WIDTH: u16 = 34;
@@ -336,7 +336,7 @@ fn cut(spans: &[Span], mut room: usize) -> Vec<Span> {
             continue;
         }
         // Even if all of this fits, more would follow.
-        let text = fit(&format!("{}  ", span.text), room);
+        let text = fit_grid(&format!("{}  ", span.text), room);
         out.push(Span { text, look: span.look });
         break;
     }

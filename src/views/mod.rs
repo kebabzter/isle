@@ -13,7 +13,7 @@ mod workspaces;
 
 use crate::{
     gesture::Target,
-    render::{Rgb, Scene, Theme, cells, icons},
+    render::{Rgb, Scene, Theme, icons, wide, wide_bold},
     state::{Action, Audio, Battery, Flash, Model, Net, Slide, Ui, View},
 };
 
@@ -118,10 +118,16 @@ fn chip(s: &mut Scene, col: f32, row: f32, name: &str, on: bool, t: &Theme) -> f
     if on { s.inverse(col, row, name, t.base, t.bright) } else { s.text(col, row, name, t.dim) }
 }
 
+/// Cells that it takes up.
+fn chip_wide(name: &str, on: bool) -> f32 {
+    let name = format!(" {name} ");
+    if on { wide_bold(&name) } else { wide(&name) }
+}
+
 /// A word that does what it says.
 fn word(s: &mut Scene, col: f32, row: f32, text: &str, action: Action, t: &Theme) {
     s.text(col, row, text, t.dim);
-    s.click(col - 1.0, row, cells(text) as f32 + 2.0, action);
+    s.click(col - 1.0, row, wide(text) + 2.0, action);
 }
 
 /// The same with the key for it in front, as in the help.
@@ -133,10 +139,9 @@ fn keyed(s: &mut Scene, col: f32, row: f32, key: &str, text: &str, action: Actio
 /// A key and what it does. Returns how wide that is.
 fn hint(s: &mut Scene, col: f32, row: f32, key: &str, text: &str, t: &Theme) -> f32 {
     // What a sign does starts right after it, as in `+5`.
-    let gap = if ["-", "+"].contains(&key) { 0 } else { 1 };
-    s.bold(col, row, key, t.bright);
-    s.text(col + (cells(key) + gap) as f32, row, text, t.text);
-    (cells(key) + gap + cells(text)) as f32
+    let gap = if ["-", "+"].contains(&key) { 0.0 } else { wide(" ") };
+    let end = s.bold(col, row, key, t.bright);
+    s.text(end + gap, row, text, t.text) - col
 }
 
 fn clock(seconds: i64) -> String {

@@ -47,6 +47,7 @@ theme = "grandpa"    # or basement, dark, light, gruvbox, nord...
 style = "notch"      # attached to the top edge, instead of floating
 line = false         # nothing on screen until you need it
 lock_clock = "clean" # or dots, font, blocks
+font = "Inter"       # any font, if you do not like the look of a terminal
 
 [keys]
 apps = "SUPER + D"   # another key

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    render::{apart, cells, fit, scene::Op},
+    render::{apart, fit, scene::Op, wide_bold},
     state::{Action, Workspace},
 };
 
@@ -16,7 +16,7 @@ pub fn scene(on: &str, model: &Model, t: &Theme) -> Scene {
     // The battery only matters here once it runs low.
     let battery = model.battery.as_ref().filter(|b| !b.plugged && b.percent <= 20);
     let charge = battery.map(|b| format!("{}%", b.percent));
-    let status = cells(&time) + charge.as_ref().map_or(0, |c| cells(c) + 5) + GAP as usize;
+    let status = wide_bold(&time) + charge.as_ref().map_or(0.0, |c| wide(c) + 5.0) + GAP;
     // Without room for all of them, the app names go one group after the other:
     // hidden workspaces, those that call, which keep their colour, and the rest.
     // Long names of the workspaces themselves are cut last.
@@ -29,24 +29,30 @@ pub fn scene(on: &str, model: &Model, t: &Theme) -> Scene {
         2 => monitor(w).is_some(),
         _ => false,
     };
-    let wide = |tight| {
-        names(tight).map(|(name, w)| cells(&label(name, w, named(w, tight))) + 1).sum::<usize>()
+    // What stands out is bold.
+    let shown = |w: &Workspace| monitor(w).is_some() || w.urgent.is_some();
+    let all = |tight| {
+        let long = |(name, w): (&String, &&Workspace)| {
+            let text = label(name, w, named(w, tight));
+            if shown(w) { wide_bold(&text) } else { wide(&text) }
+        };
+        names(tight).map(|name| long(name) + 1.0).sum::<f32>()
     };
-    let room = (bar::MAX as usize - 2).saturating_sub(status);
-    let tight = (0..4).find(|tight| wide(*tight) <= room).unwrap_or(4);
+    let room = bar::MAX - 2.0 - status;
+    let tight = (0..4).find(|tight| all(*tight) <= room).unwrap_or(4);
 
     // The padding of the names reaches into the margin of the box.
     let mut col = -1.0;
     for (name, w) in names(tight) {
         let here = monitor(w);
         let text = label(name, w, named(w, tight));
-        s.click(col, 0.0, cells(&text) as f32, Action::Workspace(w.name.clone()));
+        let cols = if shown(w) { wide_bold(&text) } else { wide(&text) };
+        s.click(col, 0.0, cols, Action::Workspace(w.name.clone()));
         col = match here {
             Some(m) if m.focused => s.inverse(col, 0.0, text, t.base, t.bright),
             // On screen, but the keyboard is on another monitor.
             Some(_) => {
-                let cells = cells(&text) as u16;
-                s.ops.push(Op::Outline { col, row: 0.0, cells, color: t.dim });
+                s.ops.push(Op::Outline { col, row: 0.0, cells: cols, color: t.dim });
                 s.bold(col, 0.0, text, t.bright)
             }
             None if w.urgent.is_some() => s.bold(col, 0.0, text, t.clay),
@@ -65,7 +71,7 @@ pub fn scene(on: &str, model: &Model, t: &Theme) -> Scene {
     }
     let end = s.bold(col, 0.0, time, t.bright);
     s.click(col - 1.0, 0.0, end - col + 2.0, Action::Show(Slide::Time));
-    s.cols = end as u16;
+    s.cols = end;
     s
 }
 

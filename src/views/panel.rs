@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     gesture::Target,
     render::{
-        apart, cells, fit,
+        apart, fit, fit_bold, is_free,
         scene::{BLOCK, Hit, Op},
         wrap,
     },
@@ -13,11 +13,14 @@ use crate::{
 };
 
 /// All slides are this wide, so turning them only changes the height.
-const WIDTH: u16 = tabs::WIDTH;
+const WIDTH: f32 = tabs::WIDTH as f32;
 /// Blocks of the volume gauge: one for each step of the keyboard.
 const BLOCKS: u16 = 20;
-/// Where values start, after the labels.
-const VALUE: f32 = 5.0;
+/// Where values start, after the labels. Letters that need no whole cell leave
+/// that room to the numbers at the other end, which need more.
+fn values() -> f32 {
+    if is_free() { 4.0 } else { 5.0 }
+}
 /// Where the calendar starts.
 const CALENDAR: f32 = 14.0;
 
@@ -27,12 +30,12 @@ pub fn scene(ui: &Ui, model: &Model, t: &Theme) -> Scene {
     let mut s = Scene {
         cols: WIDTH,
         pad_y: 9,
-        title: vec![(fit(slide.name(), 24), t.bright)],
+        title: vec![(fit_bold(slide.name(), 24), t.bright)],
         ..Scene::default()
     };
     let focus = ui.item(model);
     if !matches!(slide, Slide::Own(_)) {
-        let (cols, click) = (cells(slide.name()) as f32 + 1.0, Some(Action::OpenTool));
+        let (cols, click) = (wide_bold(slide.name()) + 1.0, Some(Action::OpenTool));
         s.hits.push(Hit { col: -0.5, row: -1.2, cols, rows: 1.1, click, ..Hit::default() });
     }
     s.rows = match slide {
@@ -102,7 +105,7 @@ fn hints(
 fn music(s: &mut Scene, model: &Model, t: &Theme) -> f32 {
     let Some(p) = &model.player else {
         s.text(0.0, 0.0, "nothing playing", t.dim);
-        word(s, WIDTH as f32 - 4.0, 0.0, "open", Action::OpenTool, t);
+        word(s, WIDTH - wide("open"), 0.0, "open", Action::OpenTool, t);
         return 1.0;
     };
     s.ops.push(Op::Bars {
@@ -111,8 +114,8 @@ fn music(s: &mut Scene, model: &Model, t: &Theme) -> f32 {
         levels: levels(model.beat, p.playing),
         color: t.green,
     });
-    let room = WIDTH as usize - 3;
-    s.bold(3.0, 0.0, fit(&p.title, room), t.bright);
+    let room = WIDTH - 3.0;
+    s.bold(3.0, 0.0, fit_bold(&p.title, room), t.bright);
     s.text(3.0, 1.0, fit(&p.artist, room), t.dim);
 
     let row = 2.3;
@@ -121,15 +124,15 @@ fn music(s: &mut Scene, model: &Model, t: &Theme) -> f32 {
     if !p.length.is_zero() {
         let total = clock(p.length.as_secs() as i64);
         right(s, WIDTH, row, &total, t.dim);
-        let start = cells(&total) as u16 + 2;
-        let cells = WIDTH - 2 * start;
+        let start = wide(&total) + 2.0;
+        let cells = WIDTH - 2.0 * start;
         // In whole seconds, as the time next to it. Any finer, and each picture
         // would ask for the next one.
         let value = at.as_secs() as f32 / p.length.as_secs_f32();
         let handle = !p.id.is_empty();
-        s.ops.push(Op::Track { col: start as f32, row, cells, value, color: t.green, handle });
+        s.ops.push(Op::Track { col: start, row, cells, value, color: t.green, handle });
         if handle {
-            s.click(start as f32, row, cells as f32, Action::SeekSlider);
+            s.click(start, row, cells, Action::SeekSlider);
         }
     }
 
@@ -142,7 +145,7 @@ fn music(s: &mut Scene, model: &Model, t: &Theme) -> f32 {
     ];
     for (i, (icon, action)) in buttons.into_iter().enumerate() {
         // Icons are two cells wide.
-        let col = WIDTH as f32 / 2.0 - 7.0 + i as f32 * 6.0;
+        let col = WIDTH / 2.0 - 7.0 + i as f32 * 6.0;
         s.text(col, row, icon, if i == 1 { t.bright } else { t.text });
         s.click(col - 2.0, row, 6.0, action);
     }
@@ -152,20 +155,20 @@ fn music(s: &mut Scene, model: &Model, t: &Theme) -> f32 {
 /// The volume above, and below it where the sound goes and comes from.
 fn sound(s: &mut Scene, focus: Option<PanelItem>, model: &Model, t: &Theme) -> f32 {
     /// Where the output ends and the microphone starts.
-    const OUT: u16 = 24;
+    const OUT: f32 = 24.0;
     const MIC: f32 = 27.0;
     let Some(a) = &model.audio else {
         s.text(0.0, 0.0, "no sound server", t.dim);
         return 1.0;
     };
-    let (edge, end) = (-1.0, WIDTH as f32 + 1.0);
+    let (edge, end) = (-1.0, WIDTH + 1.0);
 
     s.scroll(edge, -0.5, end - edge, 1.75, Target::Volume);
     s.item(edge, end, 0.0, PanelItem::Volume, None);
-    s.click(edge, 0.0, VALUE - edge, Action::ToggleMute);
+    s.click(edge, 0.0, values() - edge, Action::ToggleMute);
     label(s, 0.0, 0.0, "vol", focus == Some(PanelItem::Volume), t);
     let color = gauge_color(a.muted, t);
-    s.slider((VALUE, 0.0), BLOCKS, (a.volume, color), Some(Action::VolumeSlider));
+    s.slider((values(), 0.0), BLOCKS, (a.volume, color), Some(Action::VolumeSlider));
     s.note = remark(model, t);
     right_bold(s, WIDTH, 0.0, &percent(a), t.bright);
 
@@ -173,22 +176,22 @@ fn sound(s: &mut Scene, focus: Option<PanelItem>, model: &Model, t: &Theme) -> f
     let more = a.sinks.len() > 1;
     // Without a microphone, there is nothing else in this row.
     let (out, to) = match a.mic_muted {
-        Some(_) => (OUT, OUT as f32 + 1.5),
+        Some(_) => (OUT, OUT + 1.5),
         None => (WIDTH, end),
     };
     s.item(edge, to, row, PanelItem::Output, more.then_some(Action::CycleSink(1)));
     label(s, 0.0, row, "out", focus == Some(PanelItem::Output), t);
-    let room = (out - VALUE as u16) as usize;
+    let room = out - values();
     let name = match a.sinks.iter().position(|s| s.name == a.sink).filter(|_| more) {
         Some(at) => {
             let count = format!("{}/{}", at + 1, a.sinks.len());
             right(s, out, row, &count, t.dim);
             let names: Vec<&str> = a.sinks.iter().map(|s| &*s.label).collect();
-            apart(&names, room - cells(&count) - 2).swap_remove(at)
+            apart(&names, room - wide(&count) - 2.0).swap_remove(at)
         }
         None => fit(a.sink_label(), room),
     };
-    s.text(VALUE, row, name, t.text);
+    s.text(values(), row, name, t.text);
 
     if let Some(muted) = a.mic_muted {
         s.item(to, end, row, PanelItem::Mic, Some(Action::ToggleMic));
@@ -202,9 +205,9 @@ fn sound(s: &mut Scene, focus: Option<PanelItem>, model: &Model, t: &Theme) -> f
 /// between them measures the readings.
 fn system(s: &mut Scene, focus: Option<PanelItem>, model: &Model, t: &Theme) -> f32 {
     /// Columns of the left and the right tile.
-    const LEFT: (u16, u16) = (0, 17);
-    const RIGHT: (u16, u16) = (20, 34);
-    let (edge, middle, end) = (-1.0, 18.5, WIDTH as f32 + 1.0);
+    const LEFT: (f32, f32) = (0.0, 17.0);
+    const RIGHT: (f32, f32) = (20.0, 34.0);
+    let (edge, middle, end) = (-1.0, 18.5, WIDTH + 1.0);
 
     // The last row with something to change, and the next one.
     let (mut settings, mut row) = (None, 0.0);
@@ -214,7 +217,7 @@ fn system(s: &mut Scene, focus: Option<PanelItem>, model: &Model, t: &Theme) -> 
         label(s, 0.0, row, "light", focus == Some(PanelItem::Light), t);
         // The label takes the place of the first block of the volume.
         let gauge = (light.seen(), t.yellow);
-        s.slider((VALUE + BLOCK, row), BLOCKS - 1, gauge, Some(Action::LightSlider));
+        s.slider((values() + BLOCK, row), BLOCKS - 1, gauge, Some(Action::LightSlider));
         let percent = format!("{}%", (light.seen() * 100.0).round());
         right_bold(s, WIDTH, row, &percent, t.bright);
         (settings, row) = (Some(row), row + 1.5);
@@ -230,7 +233,7 @@ fn system(s: &mut Scene, focus: Option<PanelItem>, model: &Model, t: &Theme) -> 
         let (tile, from, to) =
             if layouts.is_some() { (RIGHT, middle, end) } else { (LEFT, edge, middle) };
         s.item(from, to, row, PanelItem::Dnd, Some(Action::ToggleDnd));
-        label(s, tile.0 as f32, row, "dnd", focus == Some(PanelItem::Dnd), t);
+        label(s, tile.0, row, "dnd", focus == Some(PanelItem::Dnd), t);
         switch(s, tile.1, row, dnd, t.clay, t);
     }
     if layouts.is_some() || model.dnd.is_some() {
@@ -244,8 +247,8 @@ fn system(s: &mut Scene, focus: Option<PanelItem>, model: &Model, t: &Theme) -> 
     // A lone reading gets the full width.
     let whole = (LEFT.0, RIGHT.1);
     let row = settings.map_or(0.4, |row| row + 1.9);
-    let meter = |s: &mut Scene, (from, to): (u16, u16), value: f32, color: Rgb| {
-        let (col, cells) = (from as f32, to - from);
+    let meter = |s: &mut Scene, (from, to): (f32, f32), value: f32, color: Rgb| {
+        let (col, cells) = (from, to - from);
         s.ops.push(Op::Track { col, row: row - 0.7, cells, value, color, handle: false });
     };
     if let Some(net) = &model.net {
@@ -256,17 +259,21 @@ fn system(s: &mut Scene, focus: Option<PanelItem>, model: &Model, t: &Theme) -> 
             _ => (1.0, t.blue, t.text),
         };
         meter(s, tile, value, color);
-        s.text(tile.0 as f32, row, net_icon(net), color);
-        let room = (tile.1 - tile.0) as usize - 3;
-        s.text(tile.0 as f32 + 3.0, row, fit(net_label(net), room), text);
+        s.text(tile.0, row, net_icon(net), color);
+        let room = tile.1 - tile.0 - 3.0;
+        s.text(tile.0 + 3.0, row, fit(net_label(net), room), text);
     }
     if let Some(b) = &model.battery {
         let tile = if model.net.is_some() { RIGHT } else { whole };
         let color = battery_color(b, t);
         meter(s, tile, b.percent as f32 / 100.0, color);
-        s.text(tile.0 as f32, row, battery_icon(b), color);
-        s.text(tile.0 as f32 + 3.0, row, format!("{}%", b.percent), t.text);
-        right(s, tile.1, row, &time_left(b), t.dim);
+        s.text(tile.0, row, battery_icon(b), color);
+        let end = s.text(tile.0 + 3.0, row, format!("{}%", b.percent), t.text);
+        let left = time_left(b);
+        // The minutes matter least, if there is no room for them.
+        let fits = end + 1.0 <= tile.1 - wide(&left);
+        let left = if fits { &left } else { left.split(' ').next().unwrap_or_default() };
+        right(s, tile.1, row, left, t.dim);
     }
     devices(s, row + 1.4, focus, model, t).max(row + 1.0)
 }
@@ -280,22 +287,22 @@ fn devices(s: &mut Scene, top: f32, focus: Option<PanelItem>, model: &Model, t: 
         s.hits.push(Hit {
             col: -1.0,
             row,
-            cols: WIDTH as f32 + 2.0,
+            cols: WIDTH + 2.0,
             rows: 1.0,
             click: Some(Action::ToggleDevice(at)),
             focus: Some(item),
             ..Hit::default()
         });
         let doing = if device.connected { "disconnecting" } else { "connecting" };
-        let room = if device.busy { WIDTH as usize - cells(doing) - 2 } else { 22 };
-        label(s, 0.0, row, &fit(&device.name, room), focus == Some(item), t);
+        let room = if device.busy { WIDTH - wide_bold(doing) - 2.0 } else { 22.0 };
+        label(s, 0.0, row, &fit_bold(&device.name, room), focus == Some(item), t);
         if device.busy {
-            s.shine((WIDTH as usize - cells(doing)) as f32, row, doing, t.blue, t.bright);
+            s.shine(WIDTH - wide_bold(doing), row, doing, t.blue, t.bright);
         } else {
             switch(s, WIDTH, row, device.connected, t.blue, t);
         }
         if let Some(percent) = device.battery.filter(|_| device.connected && !device.busy) {
-            right(s, WIDTH - 5, row, &format!("{percent}%"), t.text);
+            right(s, WIDTH - 5.0, row, &format!("{percent}%"), t.text);
         }
         row += 1.0;
     }
@@ -306,7 +313,7 @@ fn devices(s: &mut Scene, top: f32, focus: Option<PanelItem>, model: &Model, t: 
 fn load(s: &mut Scene, model: &Model, t: &Theme) -> f32 {
     const BLOCKS: u16 = 14;
     /// Where the load ends. The temperature ends at the edge.
-    const BUSY: u16 = 28;
+    const BUSY: f32 = 28.0;
     // Each slows down a little above these temperatures, to protect itself.
     let chips = [("cpu", Some(model.load.cpu), 95), ("gpu", model.load.gpu, 87)];
     let mut end = 0.0;
@@ -314,7 +321,7 @@ fn load(s: &mut Scene, model: &Model, t: &Theme) -> f32 {
         let Some(chip) = chip else { continue };
         let row = if end > 0.0 { end + 0.5 } else { 0.0 };
         s.text(0.0, row, name, t.dim);
-        s.slider((VALUE, row), BLOCKS, (chip.busy.unwrap_or(0.0), t.blue), None);
+        s.slider((values(), row), BLOCKS, (chip.busy.unwrap_or(0.0), t.blue), None);
         if chip.asleep {
             right(s, WIDTH, row, "asleep", t.dim);
         }
@@ -339,7 +346,7 @@ fn heat_color(heat: i32, hot: i32, t: &Theme) -> Rgb {
 
 /// A tab of the user, with what its program printed.
 fn own(s: &mut Scene, page: Option<&Page>, t: &Theme) -> f32 {
-    let width = WIDTH as usize;
+    let width = tabs::WIDTH as usize;
     match page {
         // Most are so quick that a word would only flicker.
         None => {}
@@ -350,8 +357,7 @@ fn own(s: &mut Scene, page: Option<&Page>, t: &Theme) -> f32 {
         Some(Page::Lines(lines)) => {
             for (row, line) in lines.iter().enumerate() {
                 for tabs::Piece { col, text, color, bold } in line.pieces(width, t) {
-                    let draw = if bold { Scene::bold } else { Scene::text };
-                    draw(s, col as f32, row as f32, text, color);
+                    s.on_grid((col as f32, row as f32), text, color, bold);
                 }
             }
             return lines.len() as f32;
@@ -383,30 +389,30 @@ fn time_left(b: &Battery) -> String {
 fn chips(
     s: &mut Scene,
     row: f32,
-    (from, to): (u16, u16),
+    (from, to): (f32, f32),
     layouts: &[String],
     active: usize,
     focus: bool,
     t: &Theme,
 ) {
-    let wide: usize = layouts.iter().map(|name| cells(name) + 2).sum();
-    let room = (to - from) as usize;
-    if wide > room {
+    let all: f32 = layouts.iter().enumerate().map(|(i, n)| chip_wide(n, i == active)).sum();
+    let room = to - from;
+    if all > room {
         // Too many to show, so just say which one it is.
-        label(s, from as f32, row, "lang", focus, t);
+        label(s, from, row, "lang", focus, t);
         let count = format!("{}/{}", active + 1, layouts.len());
         right(s, to, row, &count, t.dim);
         let name = layouts.get(active).map_or("", String::as_str);
-        let end = to - cells(&count) as u16 - 1;
-        right(s, end, row, &fit(name, room.saturating_sub(cells(&count) + 6)), t.bright);
+        let end = to - wide(&count) - 1.0;
+        right(s, end, row, &fit(name, room - wide(&count) - 6.0), t.bright);
         return;
     }
-    if wide + 5 <= room {
-        label(s, from as f32, row, "lang", focus, t);
+    if all + 5.0 <= room {
+        label(s, from, row, "lang", focus, t);
     } else if focus {
-        s.ops.push(Op::Mark { col: from as f32, row });
+        s.ops.push(Op::Mark { col: from, row });
     }
-    let mut col = to as f32 - wide as f32;
+    let mut col = to - all;
     for (i, name) in layouts.iter().enumerate() {
         let start = col;
         col = chip(s, col, row, name, i == active, t);
@@ -429,7 +435,9 @@ fn time(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
     s.text(0.0, 2.5, lower(today, "%-d %b"), t.plum);
 
     for (i, name) in model.habits.week().enumerate() {
-        s.text(CALENDAR + i as f32 * 3.0, 0.0, name, t.dim);
+        // In the middle above its numbers.
+        let side = (2.0 - wide(name)) / 2.0;
+        s.text(CALENDAR + i as f32 * 3.0 + side, 0.0, name, t.dim);
     }
     let elsewhere = month != today.first_of_month();
     let planned = !model.agenda.is_empty();
@@ -445,7 +453,7 @@ fn time(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
     s.hits.push(Hit {
         col: CALENDAR - 1.0,
         row: -0.5,
-        cols: WIDTH as f32 + 2.0 - CALENDAR,
+        cols: WIDTH + 2.0 - CALENDAR,
         rows: rows + 0.5,
         focus: Some(PanelItem::Calendar),
         ..Hit::default()
@@ -454,6 +462,7 @@ fn time(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
         let x = CALENDAR + (at % 7) as f32 * 3.0;
         let y = 1.0 + (at / 7) as f32;
         let text = format!("{:>2}", day.day());
+        let side = (2.0 - wide(&text)) / 2.0;
         let outside = day.first_of_month() != month;
         if planned {
             s.click(x - 0.5, y, 3.0, Action::PickDay(day));
@@ -465,7 +474,7 @@ fn time(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
         // Below the middle of the number.
         let middle = x + if day.day() < 10 { 1.5 } else { 1.0 };
         if day == today {
-            s.inverse(x, y, text, t.base, t.plum);
+            s.inverse(x + side, y, text, t.base, t.plum);
             if busy {
                 s.ops.push(Op::Dot { col: middle, row: y, color: t.base });
             }
@@ -477,9 +486,9 @@ fn time(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
             _ => t.text,
         };
         if listed == Some(day) {
-            s.inverse(x, y, text, t.bright, t.faint);
+            s.inverse(x + side, y, text, t.bright, t.faint);
         } else {
-            s.text(x, y, text, color);
+            s.text(x + side, y, text, color);
         }
         if busy {
             let color = if outside || day < today { t.dim.mix(t.base, 0.4) } else { t.plum };
@@ -503,7 +512,7 @@ fn timer(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
     const LAST: f32 = 3.8;
     /// Both words stay where they are when the first one changes.
     const SECOND: f32 = 15.0;
-    let end = WIDTH as f32;
+    let end = WIDTH;
     s.hits.push(Hit {
         col: -1.0,
         row: -0.5,
@@ -546,12 +555,15 @@ fn timer(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
         let first = if paused { "resume" } else { "pause" };
         keyed(s, 0.0, LAST, "space", first, Action::ToggleTimer, t);
         keyed(s, SECOND, LAST, "r", "reset", Action::ResetTimer, t);
-        keyed(s, end - 7.0, LAST, "-", "5", Action::TimerStep(-5), t);
-        keyed(s, end - 2.0, LAST, "+", "5", Action::TimerStep(5), t);
+        let more = end - wide_bold("+") - wide("5");
+        let less = more - 3.0 - wide_bold("-") - wide("5");
+        keyed(s, less, LAST, "-", "5", Action::TimerStep(-5), t);
+        keyed(s, more, LAST, "+", "5", Action::TimerStep(5), t);
     } else {
         presets(s, ui, MIDDLE, t);
         keyed(s, 0.0, LAST, "enter", "start", Action::ToggleTimer, t);
-        hint(s, end - 15.0, LAST, "0-9", "type a time", t);
+        let long = wide_bold("0-9") + wide(" type a time");
+        hint(s, end - long, LAST, "0-9", "type a time", t);
     }
     LAST + 1.0
 }
@@ -560,14 +572,15 @@ fn timer(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
 fn presets(s: &mut Scene, ui: &Ui, row: f32, t: &Theme) {
     let names: Vec<(u32, String)> = ui.presets.iter().map(|m| (*m, m.to_string())).collect();
     // As many as fit with some room in between.
-    let mut used = 0;
-    let fits = |(_, name): &&(u32, String)| {
-        used += cells(name) + 3;
-        used <= WIDTH as usize + 1
+    let long = |minutes: u32, name: &str| chip_wide(name, ui.chosen() == minutes);
+    let mut used = 0.0;
+    let fits = |(minutes, name): &&(u32, String)| {
+        used += long(*minutes, name) + 1.0;
+        used <= WIDTH + 1.0
     };
     let names: Vec<_> = names.iter().take_while(fits).collect();
-    let wide: usize = names.iter().map(|(_, name)| cells(name) + 2).sum();
-    let gap = (WIDTH as usize - wide) as f32 / names.len().saturating_sub(1).max(1) as f32;
+    let all: f32 = names.iter().map(|(minutes, name)| long(*minutes, name)).sum();
+    let gap = (WIDTH - all) / names.len().saturating_sub(1).max(1) as f32;
     let mut col = 0.0;
     for (minutes, name) in names {
         let on = ui.chosen() == *minutes;
@@ -587,16 +600,16 @@ fn label(s: &mut Scene, col: f32, row: f32, text: &str, focus: bool, t: &Theme) 
 }
 
 /// Off is dim, on has the colour of what it switches.
-fn switch(s: &mut Scene, end: u16, row: f32, on: bool, color: Rgb, t: &Theme) {
+fn switch(s: &mut Scene, end: f32, row: f32, on: bool, color: Rgb, t: &Theme) {
     if on { right_bold(s, end, row, "on", color) } else { right(s, end, row, "off", t.dim) }
 }
 
-fn right(s: &mut Scene, end: u16, row: f32, text: &str, color: Rgb) {
-    s.text(end as f32 - cells(text) as f32, row, text, color);
+fn right(s: &mut Scene, end: f32, row: f32, text: &str, color: Rgb) {
+    s.text(end - wide(text), row, text, color);
 }
 
-fn right_bold(s: &mut Scene, end: u16, row: f32, text: &str, color: Rgb) {
-    s.bold(end as f32 - cells(text) as f32, row, text, color);
+fn right_bold(s: &mut Scene, end: f32, row: f32, text: &str, color: Rgb) {
+    s.bold(end - wide_bold(text), row, text, color);
 }
 
 #[cfg(test)]

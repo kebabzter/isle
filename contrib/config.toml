@@ -25,8 +25,10 @@
 # Gap above the island in pixels. A notch has none.
 #top = 10
 
-# Font, which has to be monospaced.
-# If it is not installed, isle takes the one that fc-match finds for monospace.
+# Font of all text, such as "Inter" or "Geist".
+# A monospaced one keeps the look of a terminal. In any other, the tabs of your
+# own stay in the one that fc-match finds for monospace, as they count on
+# columns. So does all text if the font is not installed.
 #font = "CaskaydiaCove Nerd Font Mono"
 
 # Size of the text.

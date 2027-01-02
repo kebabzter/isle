@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use super::{
     Canvas, Fonts, Rect, Rgb, Rounded, Theme, canvas,
-    text::{Cell, cells, grid, scaled},
+    text::{Cell, Mark, scaled, wide, wide_bold},
 };
 use crate::{
     gesture::Target,
@@ -144,26 +144,28 @@ pub enum Op {
         bg: Option<Rgb>,
         /// A light in this colour passes over it, as something is not done yet.
         shine: Option<Rgb>,
+        /// It lines up with the cells of a terminal, whatever the font.
+        on_grid: bool,
     },
     /// A row of blocks, `value` of them lit.
     Gauge { col: f32, row: f32, blocks: u16, over: Over, value: f32, color: Rgb },
     /// A thin progress line, with a handle if it can be dragged.
-    Track { col: f32, row: f32, cells: u16, value: f32, color: Rgb, handle: bool },
+    Track { col: f32, row: f32, cells: f32, value: f32, color: Rgb, handle: bool },
     /// Equaliser bars, each level from 0 to 1.
     Bars { col: f32, row: f32, levels: Vec<f32>, color: Rgb },
     /// The time on a dot matrix, where the dots that are off show faintly.
     /// `span` is the most cells it may take up.
     Matrix { col: f32, row: f32, text: String, span: u16, color: Rgb },
     /// Horizontal rule across `cells`, or joined to both frame edges if `None`.
-    Rule { col: f32, row: f32, cells: Option<u16> },
+    Rule { col: f32, row: f32, cells: Option<f32> },
     /// The text cursor, drawn only in the lit half of its blink.
     Cursor { col: f32, row: f32 },
     /// A small mark below the text in a row, centred on a column.
     Dot { col: f32, row: f32, color: Rgb },
     /// An outline with the size of a filled background, around so many cells.
-    Outline { col: f32, row: f32, cells: u16, color: Rgb },
+    Outline { col: f32, row: f32, cells: f32, color: Rgb },
     /// Highlight behind a row.
-    Select { col: f32, row: f32, cells: u16 },
+    Select { col: f32, row: f32, cells: f32 },
     /// Marks the focused item, to the left of it.
     Mark { col: f32, row: f32 },
 }
@@ -214,7 +216,7 @@ impl Hit {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scene {
-    pub cols: u16,
+    pub cols: f32,
     pub rows: f32,
     /// Labels set into the top frame line, left aligned.
     pub title: Vec<(String, Rgb)>,
@@ -245,9 +247,16 @@ impl Scene {
 
     /// Adds text and returns the column after it.
     fn push_text(&mut self, col: f32, row: f32, text: String, color: Rgb, bold: bool) -> f32 {
-        let end = col + cells(&text) as f32;
-        self.ops.push(Op::Text { col, row, text, color, bold, bg: None, shine: None });
+        let end = col + if bold { wide_bold(&text) } else { wide(&text) };
+        let (bg, shine, on_grid) = (None, None, false);
+        self.ops.push(Op::Text { col, row, text, color, bold, bg, shine, on_grid });
         end
+    }
+
+    /// Text of a program that counts on the cells of a terminal.
+    pub fn on_grid(&mut self, (col, row): (f32, f32), text: String, color: Rgb, bold: bool) {
+        let (bg, shine, on_grid) = (None, None, true);
+        self.ops.push(Op::Text { col, row, text, color, bold, bg, shine, on_grid });
     }
 
     /// Bold text that a light passes over, for as long as isle waits for
@@ -261,8 +270,9 @@ impl Scene {
         light: Rgb,
     ) -> f32 {
         let text = text.into();
-        let end = col + cells(&text) as f32;
-        self.ops.push(Op::Text { col, row, text, color, bold: true, bg: None, shine: Some(light) });
+        let end = col + wide_bold(&text);
+        let (bold, bg, shine, on_grid) = (true, None, Some(light), false);
+        self.ops.push(Op::Text { col, row, text, color, bold, bg, shine, on_grid });
         end
     }
 
@@ -280,9 +290,9 @@ impl Scene {
         bg: Rgb,
     ) -> f32 {
         let text = text.into();
-        let end = col + cells(&text) as f32;
-        let (color, bg) = (fg, Some(bg));
-        self.ops.push(Op::Text { col, row, text, color, bold: true, bg, shine: None });
+        let end = col + wide_bold(&text);
+        let (color, bold, bg, shine, on_grid) = (fg, true, Some(bg), None, false);
+        self.ops.push(Op::Text { col, row, text, color, bold, bg, shine, on_grid });
         end
     }
 
@@ -325,7 +335,7 @@ impl Scene {
     pub fn page_dots(&mut self, lit: usize, actions: Vec<Action>) {
         let count = actions.len();
         self.dots = Some((lit, count));
-        let start = self.cols as f32 / 2.0 - count as f32;
+        let start = self.cols / 2.0 - count as f32;
         for (i, action) in actions.into_iter().enumerate() {
             self.click(start + 2.0 * i as f32, self.rows, 2.0, action);
         }
@@ -379,7 +389,7 @@ impl Scene {
     pub fn frame_target(&self, cell: Cell) -> Frame {
         let rows = (self.rows * cell.h as f32).round() as i32;
         Frame {
-            w: self.cols as i32 * cell.w + 2 * side(cell),
+            w: (self.cols * cell.w as f32).round() as i32 + 2 * side(cell),
             h: self.content_top(cell) + rows + self.content_bottom(cell),
             inset: self.inset(cell),
         }
@@ -405,7 +415,7 @@ impl Scene {
         if self.rows <= 1.0 && self.dots.is_none() {
             // A single line fills its box, up to the edge of the screen.
             row = 0.5;
-            col = col.clamp(-0.99, self.cols as f32 + 0.99);
+            col = col.clamp(-0.99, self.cols + 0.99);
         }
         let inside = move |h: &&Hit| {
             col >= h.col && col < h.col + h.width(cell) && row >= h.row && row < h.row + h.rows
@@ -486,12 +496,12 @@ pub fn shining(since: Duration) -> f32 {
 
 /// How much light falls on a cell of a text of this length. It comes in from the
 /// left, goes out on the right, and takes a break before the next time.
-fn light(at: f32, cells: usize, time: f32) -> f32 {
+fn light(at: f32, cells: f32, time: f32) -> f32 {
     /// Cells from the middle of the light to where it ends.
     const REACH: f32 = 4.0;
     const PER_SECOND: f32 = 20.0;
     const BREAK: f32 = 8.0;
-    let way = cells as f32 + 2.0 * REACH;
+    let way = cells + 2.0 * REACH;
     let middle = (time * PER_SECOND) % (way + BREAK) - REACH;
     let off = ((at + 0.5 - middle).abs() / REACH).min(1.0);
     0.5 + 0.5 * (off * std::f32::consts::PI).cos()
@@ -700,12 +710,12 @@ impl Paint<'_> {
 
     /// Where the characters of the time are, on its way from the line to the
     /// clock of this view, and the clock itself.
-    fn clock(&self, cell: Cell) -> Option<(&Op, impl Fn(usize) -> i32)> {
+    fn clock(&self, cell: Cell, places: Vec<f32>) -> Option<(&Op, impl Fn(usize) -> i32)> {
         let op = self.scene.ops.iter().find(|op| self.is_time(op))?;
         let (ox, _) = self.scene.origin(cell, self.centre, self.top);
         let at = move |i: usize| {
             let from = self.line.time_at(self.centre, i) as f32;
-            let to = ox as f32 + ((op.col() + i as f32) * cell.w as f32).round();
+            let to = ox as f32 + (op.col() * cell.w as f32 + places[i]).round();
             (from + (to - from) * self.grown).round() as i32
         };
         Some((op, at))
@@ -716,7 +726,8 @@ impl Paint<'_> {
     fn time(&self, canvas: &mut Canvas, fonts: &mut Fonts) {
         let (line, cell, small) = (self.line, fonts.cell(), fonts.small());
         let from = line.time_color(self.theme);
-        if let Some((Op::Text { row, color, .. }, at)) = self.clock(cell) {
+        let places = fonts.places(&line.time, fonts.size());
+        if let Some((Op::Text { row, color, .. }, at)) = self.clock(cell, places) {
             let go = |a: f32, b: f32| a + (b - a) * self.grown;
             let size = go(small, fonts.size()).round();
             let (_, oy) = self.scene.origin(cell, self.centre, self.top);
@@ -742,7 +753,7 @@ impl Paint<'_> {
         if self.reveal >= 1.0 {
             return Sweep::Done;
         }
-        let cols = (self.scene.cols as f32).max(1.0);
+        let cols = self.scene.cols.max(1.0);
         let rows = self.scene.rows.max(1.0);
         // Left to right, each row slightly behind the one above it.
         let due = 0.7 * (col / cols) + 0.2 * (row / rows);
@@ -776,7 +787,9 @@ impl Paint<'_> {
         let width = u(width);
         let inside = line.inset(width).intersect(&outer);
         // Nothing may slide below the time on the way.
-        let until = self.clock(cell).map_or(inside.x + inside.w, |(_, at)| at(0) - cell.w / 2);
+        let places = fonts.places(&self.line.time, fonts.size());
+        let until =
+            self.clock(cell, places).map_or(inside.x + inside.w, |(_, at)| at(0) - cell.w / 2);
         let inside = Rect { w: inside.w.min(until - inside.x), ..inside };
         canvas.set_clip(inside);
         let (ox, oy) = self.scene.origin(cell, self.centre, self.top);
@@ -829,35 +842,36 @@ impl Paint<'_> {
                 canvas.set_clip(part.map_or(inside, |part| part.intersect(&inside)));
             }
             match op {
-                Op::Text { col, row, text, color, bold, bg, shine } => {
+                Op::Text { col, row, text, color, bold, bg, shine, on_grid } => {
+                    let run = fonts.run(text, *bold, *on_grid);
                     // Text that brings no space of its own gets some.
                     let spaced = text.starts_with(' ') && text.ends_with(' ');
                     let tight = if spaced { 0 } else { u(4) };
                     if let Some(bg) = bg.filter(|_| self.sweep(*col, *row) == Sweep::Done) {
-                        let wide = cells(text) as i32 * cell.w + 2 * tight;
+                        let wide = run.wide.round() as i32 + 2 * tight;
                         let (y, h) = (py(*row) + chip_inset(cell), cell.h - 2 * chip_inset(cell));
                         canvas.fill(Rect::new(px(*col) - tight, y, wide, h), bg);
                     }
-                    for (at, g) in grid(text) {
-                        let c = col + at as f32;
-                        let (x, y) = (px(c), py(*row));
-                        let wide = cells(g) as i32 * cell.w;
-                        match self.sweep(c, *row) {
+                    let start = (ox as f32 + col * cell.w as f32, py(*row));
+                    for mark in &run.marks {
+                        let at = mark.at / cell.w as f32;
+                        match self.sweep(col + at, *row) {
                             Sweep::Pending => {}
                             Sweep::Head => {
-                                if g != " " {
-                                    let r = Rect::new(x, y + u(3), wide, cell.h - 2 * u(3));
-                                    canvas.fill(r, t.faint);
+                                if !mark.is_space(text) {
+                                    let (x, y) = (px(col + at), start.1 + u(3));
+                                    let wide = mark.wide.round() as i32;
+                                    canvas.fill(Rect::new(x, y, wide, cell.h - 2 * u(3)), t.faint);
                                 }
                             }
                             Sweep::Done => {
                                 let lit = match (shine, self.shine) {
                                     (Some(to), Some(time)) => {
-                                        color.mix(*to, light(at as f32, cells(text), time))
+                                        color.mix(*to, light(at, run.wide / cell.w as f32, time))
                                     }
                                     _ => *color,
                                 };
-                                fonts.draw(canvas, x, y, g, *bold, lit);
+                                fonts.mark(canvas, start, text, mark, *bold, lit);
                             }
                         }
                     }
@@ -891,7 +905,7 @@ impl Paint<'_> {
                     }
                 }
                 Op::Track { col, row, cells, value, color, handle } => {
-                    let w = *cells as i32 * cell.w;
+                    let w = (cells * cell.w as f32).round() as i32;
                     let y = py(*row) + cell.h / 2 - u(1);
                     let lit = (value.clamp(0.0, 1.0) * w as f32).round() as i32;
                     let shown = (self.reveal * w as f32) as i32;
@@ -947,14 +961,16 @@ impl Paint<'_> {
                 Op::Rule { col, row, cells } => {
                     let y = py(*row) - u(1);
                     let (x, w) = match cells {
-                        Some(n) => (px(*col), *n as i32 * cell.w),
+                        Some(n) => (px(*col), (n * cell.w as f32).round() as i32),
                         None => (line.x, line.w),
                     };
                     canvas.fill(Rect::new(x, y, w, u(1)), t.faint);
                 }
                 Op::Cursor { col, row } => {
                     if self.cursor_on {
-                        let r = Rect::new(px(*col), py(*row) + u(2), cell.w, cell.h - 2 * u(2));
+                        // A block covers one letter, which here could be any width.
+                        let wide = if fonts.free() { u(2) } else { cell.w };
+                        let r = Rect::new(px(*col), py(*row) + u(2), wide, cell.h - 2 * u(2));
                         canvas.fill(r, t.bright);
                     }
                 }
@@ -965,7 +981,7 @@ impl Paint<'_> {
                 Op::Outline { col, row, cells, color } => {
                     let inset = chip_inset(cell);
                     let (x, y) = (px(*col), py(*row) + inset);
-                    let (w, h) = (*cells as i32 * cell.w, cell.h - 2 * inset);
+                    let (w, h) = ((cells * cell.w as f32).round() as i32, cell.h - 2 * inset);
                     let whole = Rect::new(x, y, w, h);
                     let Rect { x, y, w, h } = part.filter(|s| s.chip).map_or(whole, |s| s.rect);
                     let thin = u(1);
@@ -979,7 +995,7 @@ impl Paint<'_> {
                     canvas.fill(Rect::new(x, y, u(3), cell.h - 2 * u(3)), t.bright);
                 }
                 Op::Select { col, row, cells } => {
-                    let wide = *cells as i32 * cell.w + 2 * u(8);
+                    let wide = (cells * cell.w as f32).round() as i32 + 2 * u(8);
                     let r = Rect::new(px(*col) - u(8), py(*row), wide, cell.h);
                     canvas.fill(r, t.faint);
                     canvas.fill(Rect::new(r.x, r.y, u(3), r.h), t.bright);
@@ -1086,20 +1102,23 @@ impl Paint<'_> {
             grid_start.max((self.radius * self.scale) as i32)
         };
         // In a small box with large corners, the title goes in the middle rather
-        // than missing.
-        let title: usize = self.scene.title.iter().map(|(text, _)| cells(text) + 2).sum();
-        let lead = lead.min((line.w - title as i32 * cell.w).max(0) / 2);
+        // than missing. Labels have a cell on either side.
+        let px = |cells: f32| (cells * cell.w as f32).round() as i32;
+        let long = |text: &str| px(wide_bold(text) + 2.0);
+        let title: i32 = self.scene.title.iter().map(|(text, _)| long(text)).sum();
+        let lead = lead.min((line.w - title).max(0) / 2);
         let end = line.x + line.w - lead;
         let mut label = |canvas: &mut Canvas, x: i32, text: &str, color: Rgb| {
-            let w = (cells(text) as i32 + 2) * cell.w;
+            let w = long(text);
             if x + w > end || x < line.x + lead {
                 return;
             }
             if on_line {
                 canvas.fill(Rect::new(x, line.y, w, thick), t.base);
             }
-            for (at, g) in grid(text) {
-                fonts.draw(canvas, x + (at as i32 + 1) * cell.w, y, g, true, color);
+            let run = fonts.run(text, true, false);
+            for mark in &run.marks {
+                fonts.mark(canvas, ((x + cell.w) as f32, y), text, mark, true, color);
             }
         };
         canvas.set_clip(outer);
@@ -1109,20 +1128,21 @@ impl Paint<'_> {
             let quiet = !on_line && self.scene.dots.is_some();
             let color = if quiet && !hovered { t.dim } else { *color };
             label(canvas, x, text, color);
-            x += (cells(text) as i32 + 2) * cell.w;
+            x += long(text);
         }
         if let Some((text, color)) = &self.scene.note {
-            let start = end - (cells(text) as i32 + 2) * cell.w;
+            let start = end - long(text);
             if start >= x {
                 label(canvas, start, text, *color);
             }
             return;
         }
-        let long = |(key, does): &(&str, &str)| cells(key) + 1 + cells(does);
-        let (mut hints, mut total) = (Vec::new(), 0);
+        let space = wide(" ");
+        let long = |(key, does): &(&str, &str)| wide_bold(key) + space + wide(does);
+        let (mut hints, mut total) = (Vec::new(), 0.0);
         for hint in &self.scene.hints {
-            let more = long(hint) + if hints.is_empty() { 0 } else { 2 };
-            if x + (total + more + 2) as i32 * cell.w > end {
+            let more = long(hint) + if hints.is_empty() { 0.0 } else { 2.0 };
+            if x + px(total + more + 2.0) > end {
                 break;
             }
             total += more;
@@ -1131,21 +1151,22 @@ impl Paint<'_> {
         if hints.is_empty() {
             return;
         }
-        let start = end - (total as i32 + 2) * cell.w;
+        let start = end - px(total + 2.0);
         if on_line {
-            canvas.fill(Rect::new(start, line.y, (total as i32 + 2) * cell.w, thick), t.base);
+            canvas.fill(Rect::new(start, line.y, px(total + 2.0), thick), t.base);
         }
-        let shown = (total as f32 * self.hinted).ceil() as usize;
-        let mut at = 0;
+        let shown = (total * self.hinted).ceil();
+        let mut at = 0.0;
         for (key, does) in hints {
             for (text, bold, color) in [(key, true, t.text), (does, false, t.dim)] {
-                for (i, g) in grid(text).filter(|(i, _)| at + i < shown) {
-                    let x = start + (at + i + 1) as i32 * cell.w;
-                    fonts.draw(canvas, x, y, g, bold, color);
+                let run = fonts.run(text, bold, false);
+                let x = start as f32 + (at + 1.0) * cell.w as f32;
+                let seen = |mark: &&Mark| at + mark.at / (cell.w as f32) < shown;
+                for mark in run.marks.iter().filter(seen) {
+                    fonts.mark(canvas, (x, y), text, mark, bold, color);
                 }
-                at += cells(text) + 1;
+                at += run.wide / cell.w as f32 + if bold { space } else { 2.0 };
             }
-            at += 1;
         }
     }
 }
@@ -1165,7 +1186,7 @@ mod tests {
     #[test]
     fn a_light_passes_over_the_whole_text() {
         let lit =
-            |time: f32| -> Vec<f32> { (0..10).map(|at| light(at as f32, 10, time)).collect() };
+            |time: f32| -> Vec<f32> { (0..10).map(|at| light(at as f32, 10.0, time)).collect() };
         // It is out of sight when it starts, and during the break.
         assert!(lit(0.0).iter().chain(&lit(0.95)).all(|l| *l < 0.05), "{:?}", lit(0.95));
         let brightest = |time| {
@@ -1209,7 +1230,8 @@ mod tests {
         let cell = fonts.cell();
         // The colour at the left end of each block, and at its right end.
         let mut blocks = |value: f32| {
-            let mut scene = Scene { cols: 40, rows: 1.0, border: Border::None, ..Scene::default() };
+            let mut scene =
+                Scene { cols: 40.0, rows: 1.0, border: Border::None, ..Scene::default() };
             scene.slider((0.0, 0.0), 20, (value, t.aqua), None);
             let frame = scene.frame_target(cell);
             let (w, h) = (frame.w, frame.h);

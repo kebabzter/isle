@@ -1,14 +1,14 @@
 use super::*;
 use crate::{
     render::{
-        cells, fit, fit_left,
+        fit, fit_bold, fit_left,
         scene::{BEYOND, BLOCK, Hit, Op, Over},
     },
     state::{Flash, Timer},
 };
 
 /// Narrower boxes look lost.
-const MIN: u16 = 12;
+const MIN: f32 = 12.0;
 const BLOCKS: u16 = 20;
 
 /// A short notice about something that just changed.
@@ -40,11 +40,12 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
         Flash::Layout => {
             title("lang", t.bright);
             let layouts = &model.hypr.layouts;
-            let wide: usize = layouts.iter().map(|name| cells(name) + 2).sum();
-            s.cols = (wide as u16).max(MIN);
-            let mut col = (s.cols as f32 - wide as f32) / 2.0;
-            for (i, name) in layouts.iter().enumerate() {
-                col = chip(&mut s, col, 0.0, name, i == model.hypr.layout, t);
+            let chips = || layouts.iter().enumerate().map(|(i, n)| (n, i == model.hypr.layout));
+            let wide: f32 = chips().map(|(name, on)| chip_wide(name, on)).sum();
+            s.cols = wide.max(MIN);
+            let mut col = (s.cols - wide) / 2.0;
+            for (name, on) in chips() {
+                col = chip(&mut s, col, 0.0, name, on, t);
             }
         }
         Flash::Dnd(on) => {
@@ -78,11 +79,11 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
                 levels: levels(model.beat, p.playing),
                 color: t.green,
             });
-            let mut col = s.bold(3.0, 0.0, fit(&p.title, 36), t.bright);
+            let mut col = s.bold(3.0, 0.0, fit_bold(&p.title, 36), t.bright);
             if !p.artist.is_empty() {
                 col = s.text(col + 1.0, 0.0, fit(&p.artist, 24), t.dim);
             }
-            s.cols = col as u16;
+            s.cols = col;
         }
         Flash::Timer => {
             title("timer", t.bright);
@@ -105,18 +106,18 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
             title("timer", t.clay);
             s.frame = Some(t.clay);
             s.text(0.0, 0.0, icons::TIMER, t.clay);
-            s.cols = s.shine(3.0, 0.0, "time's up", t.clay, t.bright) as u16;
+            s.cols = s.shine(3.0, 0.0, "time's up", t.clay, t.bright);
             // A click anywhere else puts it away.
-            let more = s.cols as f32 + 3.0;
-            s.cols = more as u16 + 6;
-            let (cols, click) = (s.cols as f32 + 2.0, Some(Action::StopTimer));
+            let more = s.cols + 3.0;
+            s.cols = more + wide("+5 min");
+            let (cols, click) = (s.cols + 2.0, Some(Action::StopTimer));
             s.hits.push(Hit { col: -1.0, row: -1.5, cols, rows: 3.0, click, ..Hit::default() });
             word(&mut s, more, 0.0, "+5 min", Action::StartTimer(5), t);
         }
         Flash::Welcome => {
             title("welcome to isle", t.bright);
             (s.rows, s.pad_y) = (help::first(&mut s, model, t), 9);
-            let (cols, rows) = (s.cols as f32 + 2.0, s.rows + 2.0);
+            let (cols, rows) = (s.cols + 2.0, s.rows + 2.0);
             let click = Some(Action::Dismiss);
             s.hits.push(Hit { col: -1.0, row: -1.5, cols, rows, click, ..Hit::default() });
         }
@@ -129,8 +130,8 @@ pub fn scene(flash: &Flash, model: &Model, t: &Theme) -> Scene {
         }
     }
     // The frame needs a cell on either side of the title.
-    let title: usize = s.title.iter().map(|(text, _)| cells(text) + 2).sum();
-    s.cols = s.cols.max(MIN).max(title as u16);
+    let title: f32 = s.title.iter().map(|(text, _)| wide_bold(text) + 2.0).sum();
+    s.cols = s.cols.max(MIN).max(title);
     s
 }
 
@@ -191,7 +192,7 @@ fn gauge(s: &mut Scene, value: f32, color: Rgb, label: &str, t: &Theme) {
     const LABEL: f32 = 6.5;
     // The island opens up further for what is above 100%.
     let beyond = if value > 1.005 { BEYOND } else { 0 };
-    s.cols = ((BLOCKS + beyond) as f32 * BLOCK + LABEL) as u16;
+    s.cols = ((BLOCKS + beyond) as f32 * BLOCK + LABEL).floor();
     s.ops.push(Op::Gauge {
         col: 0.0,
         row: 0.0,
@@ -201,10 +202,10 @@ fn gauge(s: &mut Scene, value: f32, color: Rgb, label: &str, t: &Theme) {
         color,
     });
     // Right aligned, so the digits stay put while the value changes.
-    s.bold((s.cols as usize - cells(label)) as f32, 0.0, label, t.bright);
+    s.bold(s.cols - wide_bold(label), 0.0, label, t.bright);
 }
 
 fn line(s: &mut Scene, icon: &str, text: &str, color: Rgb, t: &Theme) {
     s.text(0.0, 0.0, icon, color);
-    s.cols = s.bold(3.0, 0.0, text, t.bright) as u16;
+    s.cols = s.bold(3.0, 0.0, text, t.bright);
 }

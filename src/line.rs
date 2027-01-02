@@ -45,8 +45,8 @@ pub struct Line {
     /// Whether the keyboard is on this monitor.
     focused: bool,
     pub time: String,
-    /// Width of each character of the time.
-    digit: i32,
+    /// Where each character of the time starts, and where the last one ends.
+    places: Vec<i32>,
     /// How many pixels a length of 1 has on this monitor.
     scale: f32,
 }
@@ -54,7 +54,7 @@ pub struct Line {
 impl Default for Line {
     fn default() -> Self {
         let (segments, time) = (Vec::new(), String::new());
-        Line { segments, focused: false, time, digit: 0, scale: 1.0 }
+        Line { segments, focused: false, time, places: vec![0], scale: 1.0 }
     }
 }
 
@@ -75,7 +75,8 @@ impl Line {
     /// With the time next to the segments.
     pub fn at(self, time: String, fonts: &Fonts) -> Line {
         let scale = fonts.cell().scale;
-        Line { time, digit: fonts.digit(fonts.small()), scale, ..self }
+        let places = fonts.places(&time, fonts.small());
+        Line { time, places: places.iter().map(|x| x.round() as i32).collect(), scale, ..self }
     }
 
     /// Nothing, on a monitor of this scale.
@@ -106,7 +107,7 @@ impl Line {
         }
         let gaps = (self.segments.len() as i32 - 1) * self.px(GAP);
         let segments = self.segments.iter().map(|s| self.px(s.width())).sum::<i32>() + gaps;
-        let time = self.time.len() as i32 * self.digit;
+        let time = self.wide();
         let w = segments + if time > 0 { self.px(APART) + time } else { 0 } + 2 * self.px(PAD);
         Rect::new(centre - w / 2, 0, w, self.px(HEIGHT))
     }
@@ -135,7 +136,12 @@ impl Line {
     /// Where the character of the time with this number starts.
     pub fn time_at(&self, centre: i32, number: usize) -> i32 {
         let r = self.rect(centre);
-        r.x + r.w - self.px(PAD) - (self.time.len() as i32 - number as i32) * self.digit
+        r.x + r.w - self.px(PAD) - self.wide() + self.places.get(number).unwrap_or(&self.wide())
+    }
+
+    /// Width of the time.
+    fn wide(&self) -> i32 {
+        self.places.last().copied().unwrap_or(0)
     }
 
     pub fn time_color(&self, t: &Theme) -> Rgb {
