@@ -40,7 +40,7 @@ The mouse works too: point at the top edge, click, drag and scroll.
 
 Run `isle settings`, or type "settings" in the launcher. It applies as soon as you save, and isle tells you if a line is wrong.
 
-To see what there is, `isle config` lists every setting with what you have now, and `isle config theme` explains one. `man 5 isle` has all of it. `isle look` switches between the look of a terminal and a clean one, which you can also put on a key.
+To see what there is, `isle config` lists every setting with what you have now, and `isle config theme` explains one. `man 5 isle` has all of it.
 
 ```toml
 look = "clean"       # the font and shapes of other apps, or terminal

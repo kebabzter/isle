@@ -86,26 +86,6 @@ pub enum Vibe {
     Clean,
 }
 
-impl Vibe {
-    pub fn parse(name: &str) -> Option<Vibe> {
-        [Vibe::Terminal, Vibe::Clean].into_iter().find(|vibe| vibe.name() == name)
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Vibe::Terminal => "terminal",
-            Vibe::Clean => "clean",
-        }
-    }
-
-    pub fn other(self) -> Vibe {
-        match self {
-            Vibe::Terminal => Vibe::Clean,
-            Vibe::Clean => Vibe::Terminal,
-        }
-    }
-}
-
 /// The name of a colour in the settings.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "kebab-case")]

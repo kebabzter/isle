@@ -32,7 +32,7 @@ use std::{path::PathBuf, process::ExitCode, time::Duration};
 use anyhow::{Context, Result, bail};
 
 use config::Config;
-use render::{scene::Border, theme::Vibe};
+use render::scene::Border;
 
 const USAGE: &str = "\
 usage: isle [COMMAND]
@@ -70,9 +70,6 @@ Without a command, isle runs the island. Commands talk to the running one:
   border STYLE
            try another outline until the next start: frame, edge, hairline or
            none
-  look [NAME]
-           switch to the other look and save that, or to the one named:
-           terminal or clean
   welcome  show the first keys to know, as after the installation
   quit     stop the island
   restart  stop it and start it again
@@ -152,11 +149,6 @@ fn run(args: &[&str]) -> Result<()> {
         ["config"] => explain::run(None),
         ["config", name] => explain::run(Some(name)),
         ["config", ..] => bail!("config takes one setting"),
-        ["look"] => settings::look(None),
-        ["look", name] => {
-            settings::look(Some(Vibe::parse(name).context("look takes terminal or clean")?))
-        }
-        ["look", ..] => bail!("look takes terminal or clean"),
         ["settings"] => settings::edit(),
         ["restart"] => setup::restart(),
         ["update"] => update::run(false),
@@ -208,17 +200,8 @@ mod tests {
         }
         let known = |name: &&str| ipc::parse(name).is_ok();
         let values = ["vol", "light", "radius", "border"];
-        let here = [
-            "look",
-            "restart",
-            "setup",
-            "update",
-            "settings",
-            "config",
-            "lock",
-            "--version",
-            "render",
-        ];
+        let here =
+            ["restart", "setup", "update", "settings", "config", "lock", "--version", "render"];
         for name in all.iter().filter(|name| !known(name)) {
             assert!(values.contains(name) || here.contains(name), "{name}");
         }

@@ -8,8 +8,7 @@
 
 # What kind of program it looks like: terminal or clean.
 # terminal has a monospaced font, square shapes and a clock of dots. clean has the
-# font of other apps, round shapes and smooth clocks. `isle look` switches between
-# them. Any theme goes with both.
+# font of other apps, round shapes and smooth clocks. Any theme goes with both.
 #look = "terminal"
 
 # Colours: basement, grandpa, dark, light, gruvbox, catppuccin, nord, tokyo-night.

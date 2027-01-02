@@ -416,10 +416,7 @@ impl Config {
     }
 
     /// A mistake costs the line it is on, and the others still count.
-    pub fn lenient<T: DeserializeOwned + Default>(
-        file: &'static str,
-        text: &str,
-    ) -> (T, Vec<Problem>) {
+    fn lenient<T: DeserializeOwned + Default>(file: &'static str, text: &str) -> (T, Vec<Problem>) {
         /// With this many, it is no file with settings.
         const MOST: usize = 50;
         let mut lines: Vec<&str> = text.lines().collect();

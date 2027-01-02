@@ -3,7 +3,7 @@
 _isle() {
     local commands="apps pdfs projects clipboard panel music sound time system load
         inbox keys peek hold release combo vol light mute mic timer open dismiss
-        clear dnd radius border look welcome quit restart setup update settings config lock
+        clear dnd radius border welcome quit restart setup update settings config lock
         render --version --help"
     local word=${COMP_WORDS[COMP_CWORD]} words='' file
     COMPREPLY=()
@@ -19,7 +19,6 @@ _isle() {
             setup) words='--yes --undo' ;;
             lock) words='--now' ;;
             border) words='frame edge hairline none' ;;
-            look) words='terminal clean' ;;
             # Without a terminal, it prints the file with all of them.
             config) words="keys open commands colors $(isle config 2> /dev/null | sed -n 's/^#\([a-z_]*\) = .*/\1/p')" ;;
         esac
