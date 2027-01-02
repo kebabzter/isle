@@ -999,7 +999,7 @@ pub fn run(
     scale: f32,
     config: &Config,
 ) -> Result<()> {
-    let mut fonts = Fonts::new(&config.font, &config.icon_font, config.font_size);
+    let mut fonts = Fonts::new(config.font(), &config.icon_font, config.font_size);
     fonts.scale_to(scale);
     let size = picture(&fonts);
     if name != "all" {
@@ -1017,11 +1017,14 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::theme::Vibe;
 
     /// The usual settings, and some with a font that is not on the grid.
     fn configs() -> impl Iterator<Item = Config> {
-        let free = crate::render::text::sans().map(|font| Config { font, ..Config::default() });
-        [Some(Config::default()), free].into_iter().flatten()
+        let font = crate::render::text::sans();
+        let free = font.map(|font| Config { font: Some(font), ..Config::default() });
+        let clean = Config { look: Vibe::Clean, ..Config::default() }.checked();
+        [Some(Config::default()), free, Some(clean)].into_iter().flatten()
     }
 
     /// The island takes over from the line, and the other way round. Nobody may
@@ -1032,7 +1035,7 @@ mod tests {
     }
 
     fn each_view_starts_as_the_line(config: &Config) {
-        let mut fonts = Fonts::new(&config.font, &config.icon_font, config.font_size);
+        let mut fonts = Fonts::new(config.font(), &config.icon_font, config.font_size);
         let scales = [1.0, 1.25, 1.5, 2.0].into_iter().cycle();
         let all = SAMPLES.iter().zip(scales).chain(SAMPLES.iter().map(|name| (name, 1.0)));
         for (name, scale) in all {
@@ -1057,7 +1060,7 @@ mod tests {
             configs().flat_map(|config| [0.0, 14.0, 40.0].map(|radius| (radius, config.clone())));
         for (radius, config) in all {
             let config = Config { radius, ..config.clone() };
-            let mut fonts = Fonts::new(&config.font, &config.icon_font, config.font_size);
+            let mut fonts = Fonts::new(config.font(), &config.icon_font, config.font_size);
             for (at, name) in SAMPLES.iter().enumerate() {
                 fonts.scale_to([1.0, 1.5, 0.5, 2.0][at % 4]);
                 let at = Duration::from_millis(at as u64 * 7 % 180);
@@ -1073,7 +1076,7 @@ mod tests {
     }
 
     fn each_sample_fits_its_box(config: &Config) {
-        let mut fonts = Fonts::new(&config.font, &config.icon_font, config.font_size);
+        let mut fonts = Fonts::new(config.font(), &config.icon_font, config.font_size);
         for (at, name) in SAMPLES.iter().enumerate() {
             fonts.scale_to([1.0, 1.25, 1.6, 2.0][at % 4]);
             let cell = fonts.cell();
@@ -1109,7 +1112,7 @@ mod tests {
         use crate::render::scene::Op;
 
         let config = Config::default();
-        let mut fonts = Fonts::new(&config.font, &config.icon_font, config.font_size);
+        let mut fonts = Fonts::new(config.font(), &config.icon_font, config.font_size);
         let (w, h) = picture(&fonts);
         let mut seen = 0;
         for name in SAMPLES {

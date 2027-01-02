@@ -137,7 +137,12 @@ impl Now {
         }
         match own.or(entry.default.as_ref()) {
             Some(value) => (plain(value), own.is_some()),
-            None => (format!("{:?}", self.config.border()).to_lowercase(), false),
+            // These go with others.
+            None => match entry.name {
+                "font" => (self.config.font().into(), false),
+                "lock_clock" => (format!("{:?}", self.config.lock_clock()).to_lowercase(), false),
+                _ => (format!("{:?}", self.config.border()).to_lowercase(), false),
+            },
         }
     }
 }
@@ -313,6 +318,9 @@ mod tests {
         Now { config: Config::parse(text).0, written: toml::from_str(text).unwrap() }
     }
 
+    /// What these are without a setting depends on others.
+    const FITTING: [&str; 3] = ["border", "font", "lock_clock"];
+
     const LOOK: Look = Look { width: 100, styled: false };
 
     #[test]
@@ -324,7 +332,7 @@ mod tests {
             assert_eq!(group.about.is_empty(), group.section.is_empty(), "{}", group.title);
             for entry in &group.entries {
                 let Entry { name, default, about, .. } = entry;
-                assert!(default.is_some() || *name == "border", "{name}");
+                assert!(default.is_some() || FITTING.contains(name), "{name}");
                 let clear = ["open", "colors"].contains(&group.section);
                 assert!(clear || !about.is_empty(), "{name} needs a comment");
                 assert!(cells(about) <= ABOUT.1, "{name} says too much on its first line");
@@ -336,7 +344,8 @@ mod tests {
         // No line got lost.
         let lines = EXAMPLE.lines().filter(|l| {
             let bare = l.strip_prefix('#').unwrap_or_default();
-            bare.starts_with(|c: char| c.is_ascii_lowercase()) || *l == "# border = \"none\""
+            bare.starts_with(|c: char| c.is_ascii_lowercase())
+                || FITTING.iter().any(|name| l.starts_with(&format!("# {name} = ")))
         });
         assert_eq!(groups.iter().map(|g| g.entries.len()).sum::<usize>(), lines.count());
     }

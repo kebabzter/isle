@@ -705,7 +705,7 @@ fn hints() -> Result<()> {
         println!("    {problem}");
     }
     let mut missing = Vec::new();
-    if config.font == Config::default().font && !text::is_installed(&config.font) {
+    if config.font() == config::FONT && !text::is_installed(config::FONT) {
         missing.push(("ttf-cascadia-code-nerd", "the font isle is made for"));
     }
     if !in_path("hypridle") {

@@ -303,7 +303,7 @@ pub fn hold(
         shm,
         qh: qh.clone(),
         config: config.clone(),
-        fonts: Fonts::new(&config.font, &config.icon_font, config.font_size),
+        fonts: Fonts::new(config.font(), &config.icon_font, config.font_size),
         phase: Phase::Starting,
         lock: None,
         problem: None,
@@ -801,7 +801,7 @@ impl Screen {
 
         let mut canvas = Canvas::new(data, w, h);
         let clock = Clock {
-            face: self.config.lock_clock,
+            face: self.config.lock_clock(),
             time: &self.time,
             line: &pane.line,
             lined: pane.lined,

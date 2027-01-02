@@ -30,6 +30,7 @@ commands=(
     'dnd:Do Not Disturb on or off'
     'radius:try another corner radius'
     'border:try another outline'
+    'look:switch between terminal and clean'
     'welcome:the first keys to know'
     'quit:stop the island'
     'restart:stop the island and start it again'
@@ -54,6 +55,7 @@ else
         setup) compadd -- --yes --undo ;;
         lock) compadd -- --now ;;
         border) compadd frame edge hairline none ;;
+        look) compadd terminal clean ;;
         # Without a terminal, it prints the file with all of them.
         config) compadd keys open commands colors ${(f)"$(isle config 2> /dev/null | sed -n 's/^#\([a-z_]*\) = .*/\1/p')"} ;;
     esac

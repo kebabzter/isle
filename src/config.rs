@@ -18,6 +18,8 @@ use crate::{
     render::{
         Palette, Rgb, Shade, Theme,
         scene::{Border, Style},
+        text::SANS,
+        theme::Vibe,
     },
     state::Slide,
     tabs, typo,
@@ -34,13 +36,19 @@ const COLORS: &str = "colors.toml";
 const TERMINALS: [&str; 7] =
     ["kitty", "ghostty", "alacritty", "foot", "wezterm", "konsole", "xterm"];
 
+/// The font that isle is made for.
+pub const FONT: &str = "CaskaydiaCove Nerd Font Mono";
+
 /// Settings from `~/.config/isle/config.toml`. Every key is optional.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// Whether it looks like a terminal or like other apps. It decides on the
+    /// shapes, and on the fonts that are not set.
+    pub look: Vibe,
     /// Ready-made colours.
     pub theme: Palette,
-    pub font: String,
+    pub font: Option<String>,
     /// Font for icons that programs put into titles. Those of isle itself are
     /// built in. The non-Mono variant draws them at a readable size.
     pub icon_font: String,
@@ -77,7 +85,7 @@ pub struct Config {
     /// that hyprpaper shows.
     pub lock_picture: PathBuf,
     /// What the clock of the lock screen looks like.
-    pub lock_clock: Face,
+    pub lock_clock: Option<Face>,
     /// Whether a finger opens the lock screen as well. fprintd has to know it.
     pub fingerprint: bool,
     /// Empty for `$TERMINAL`, or else the first one that is installed.
@@ -243,8 +251,9 @@ impl Default for Open {
 impl Default for Config {
     fn default() -> Self {
         Config {
+            look: Vibe::default(),
             theme: Palette::default(),
-            font: "CaskaydiaCove Nerd Font Mono".into(),
+            font: None,
             icon_font: "CaskaydiaCove Nerd Font".into(),
             font_size: 15.0,
             radius: 14.0,
@@ -261,7 +270,7 @@ impl Default for Config {
             week_start: WeekStart::default(),
             players: Vec::new(),
             lock_picture: PathBuf::new(),
-            lock_clock: Face::default(),
+            lock_clock: None,
             fingerprint: false,
             terminal: String::new(),
             editor: String::new(),
@@ -404,7 +413,10 @@ impl Config {
     }
 
     /// A mistake costs the line it is on, and the others still count.
-    fn lenient<T: DeserializeOwned + Default>(file: &'static str, text: &str) -> (T, Vec<Problem>) {
+    pub fn lenient<T: DeserializeOwned + Default>(
+        file: &'static str,
+        text: &str,
+    ) -> (T, Vec<Problem>) {
         /// With this many, it is no file with settings.
         const MOST: usize = 50;
         let mut lines: Vec<&str> = text.lines().collect();
@@ -480,6 +492,23 @@ impl Config {
         self.border.unwrap_or(fitting)
     }
 
+    pub fn font(&self) -> &str {
+        let fitting = match self.look {
+            Vibe::Terminal => FONT,
+            Vibe::Clean => SANS,
+        };
+        self.font.as_deref().unwrap_or(fitting)
+    }
+
+    /// The clock of the lock screen.
+    pub fn lock_clock(&self) -> Face {
+        let fitting = match self.look {
+            Vibe::Terminal => Face::Dots,
+            Vibe::Clean => Face::Clean,
+        };
+        self.lock_clock.unwrap_or(fitting)
+    }
+
     pub fn habits(&self) -> Habits {
         Habits { hours: self.hours, week: self.week_start }
     }
@@ -487,6 +516,7 @@ impl Config {
     /// With paths written out and numbers in a range that can work.
     pub fn checked(mut self) -> Config {
         self.colors = self.theme.colors();
+        self.colors.round = self.look == Vibe::Clean;
         for (shade, color) in &self.own_colors {
             self.colors.set(*shade, *color);
         }
@@ -736,9 +766,14 @@ mod tests {
         let notch = parse("style = 'notch'\ntop = 20");
         assert_eq!((notch.style, notch.top), (Style::Notch, 0), "it hangs from the edge");
         assert_eq!(
-            (c.lock_clock, parse("lock_clock = 'font'").lock_clock),
+            (c.lock_clock(), parse("lock_clock = 'font'").lock_clock()),
             (Face::Dots, Face::Font)
         );
+        let clean = parse("look = 'clean'");
+        assert_eq!((clean.font(), clean.lock_clock()), (SANS, Face::Clean));
+        assert!(clean.colors.round && !c.colors.round);
+        let own = parse("look = 'clean'\nfont = 'Geist'\nlock_clock = 'dots'");
+        assert_eq!((own.font(), own.lock_clock()), ("Geist", Face::Dots));
         let (_, problems) = Config::parse("lock_clock = 'round'");
         assert_eq!(problems[0].what, "lock_clock needs dots, font, clean or blocks");
     }

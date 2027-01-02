@@ -40,14 +40,15 @@ The mouse works too: point at the top edge, click, drag and scroll.
 
 Run `isle settings`, or type "settings" in the launcher. It applies as soon as you save, and isle tells you if a line is wrong.
 
-To see what there is, `isle config` lists every setting with what you have now, and `isle config theme` explains one. `man 5 isle` has all of it.
+To see what there is, `isle config` lists every setting with what you have now, and `isle config theme` explains one. `man 5 isle` has all of it. `isle look` switches between the look of a terminal and a clean one, which you can also put on a key.
 
 ```toml
+look = "clean"       # the font and shapes of other apps, or terminal
 theme = "grandpa"    # or basement, dark, light, gruvbox, nord...
 style = "notch"      # attached to the top edge, instead of floating
 line = false         # nothing on screen until you need it
 lock_clock = "clean" # or dots, font, blocks
-font = "Inter"       # any font, if you do not like the look of a terminal
+font = "Inter"       # any font
 
 [keys]
 apps = "SUPER + D"   # another key

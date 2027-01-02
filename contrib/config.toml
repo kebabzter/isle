@@ -6,6 +6,12 @@
 
 ## Look
 
+# What kind of program it looks like: terminal or clean.
+# terminal has a monospaced font, square shapes and a clock of dots. clean has the
+# font of other apps, round shapes and smooth clocks. `isle look` switches between
+# them. Any theme goes with both.
+#look = "terminal"
+
 # Colours: basement, grandpa, dark, light, gruvbox, catppuccin, nord, tokyo-night.
 # basement is dark brown, grandpa is old paper, dark is black and light is white.
 # The other four are dark, and light with -light at the end, as in nord-light. For
@@ -26,10 +32,13 @@
 #top = 10
 
 # Font of all text, such as "Inter" or "Geist".
+# Without this, it is the one below, and in the clean look the first of Inter,
+# Geist, Adwaita Sans and Cantarell that is installed, or else your sans-serif.
+#
 # A monospaced one keeps the look of a terminal. In any other, the tabs of your
 # own stay in the one that fc-match finds for monospace, as they count on
 # columns. So does all text if the font is not installed.
-#font = "CaskaydiaCove Nerd Font Mono"
+# font = "CaskaydiaCove Nerd Font Mono"
 
 # Size of the text.
 #font_size = 15.0
@@ -77,8 +86,8 @@
 
 # Clock of the lock screen: dots, font, clean or blocks.
 # dots is a dot matrix, font is the font of isle, clean is smooth and plain, and
-# blocks is made of squares.
-#lock_clock = "dots"
+# blocks is made of squares. Without this, it is dots, and clean in the clean look.
+# lock_clock = "dots"
 
 # Picture behind the lock screen, PNG or JPEG. Empty for the one of hyprpaper.
 #lock_picture = ""

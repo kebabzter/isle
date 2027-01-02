@@ -59,6 +59,39 @@ pub struct Theme {
     pub aqua: Rgb,
     pub blue: Rgb,
     pub plum: Rgb,
+    /// Shapes are round and smooth, not square as in a terminal.
+    pub round: bool,
+}
+
+/// What kind of program it looks like.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Vibe {
+    /// A monospaced font, square shapes and dots.
+    #[default]
+    Terminal,
+    /// The font of other apps, and round shapes.
+    Clean,
+}
+
+impl Vibe {
+    pub fn parse(name: &str) -> Option<Vibe> {
+        [Vibe::Terminal, Vibe::Clean].into_iter().find(|vibe| vibe.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Vibe::Terminal => "terminal",
+            Vibe::Clean => "clean",
+        }
+    }
+
+    pub fn other(self) -> Vibe {
+        match self {
+            Vibe::Terminal => Vibe::Clean,
+            Vibe::Clean => Vibe::Terminal,
+        }
+    }
 }
 
 /// The name of a colour in the settings.
@@ -156,11 +189,20 @@ impl Palette {
                 ],
             }
             .map(|hex: u32| Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8));
-        Theme { base, bright, text, dim, faint, red, clay, yellow, green, aqua, blue, plum }
+        let round = false;
+        Theme { base, bright, text, dim, faint, red, clay, yellow, green, aqua, blue, plum, round }
     }
 }
 
+/// Radius of the corners of what is inside the box, if they are round.
+const ROUND: f32 = 6.0;
+
 impl Theme {
+    /// That radius on a monitor of this scale. Small things are round all over.
+    pub fn corner(&self, scale: f32) -> f32 {
+        if self.round { ROUND * scale } else { 0.0 }
+    }
+
     /// Dark ink on light paper.
     pub fn is_light(&self) -> bool {
         let sum = |c: Rgb| u16::from(c.0) + u16::from(c.1) + u16::from(c.2);
@@ -232,6 +274,7 @@ impl Default for Theme {
             aqua: Rgb(0x7A, 0xAF, 0x7C),
             blue: Rgb(0x5B, 0x9F, 0xA2),
             plum: Rgb(0xC1, 0x79, 0x99),
+            round: false,
         }
     }
 }

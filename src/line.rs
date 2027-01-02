@@ -168,7 +168,7 @@ impl Line {
         let all = self.rect(width / 2);
         canvas.fill(all, t.base);
         for (r, color) in self.segments(width / 2, t) {
-            canvas.fill(r, color);
+            canvas.soft(r, t.corner(self.scale), color);
         }
         canvas.cut(&Rounded::uneven(all, 0.0, self.corner()));
     }

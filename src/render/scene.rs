@@ -128,6 +128,9 @@ fn pitch(cell: Cell) -> i32 {
     cell.w * 11 / 9
 }
 
+/// Height of a digit of the clean clock, as a share of its size.
+const DIGIT: f32 = 0.727;
+
 /// Pixels that a filled chip leaves free above and below in its row.
 fn chip_inset(cell: Cell) -> i32 {
     cell.h / 11
@@ -775,6 +778,7 @@ impl Paint<'_> {
         canvas.fill(outer, t.base);
 
         let u = |length: i32| cell.px(length);
+        let corner = t.corner(cell.scale);
         let margin = u(self.scene.border.margin());
         let line = Rect::new(
             outer.x + margin,
@@ -825,7 +829,7 @@ impl Paint<'_> {
             // As high as a chip, which may be next to it.
             let inset = chip_inset(cell);
             let r = Rect::new(x, y + inset, right - x, bottom - y - 2 * inset);
-            canvas.fill(r, t.faint.mix(t.base, 0.45));
+            canvas.soft(r, corner, t.faint.mix(t.base, 0.45));
         }
 
         let mut gauges = self.gauges.iter();
@@ -850,7 +854,10 @@ impl Paint<'_> {
                     if let Some(bg) = bg.filter(|_| self.sweep(*col, *row) == Sweep::Done) {
                         let wide = run.wide.round() as i32 + 2 * tight;
                         let (y, h) = (py(*row) + chip_inset(cell), cell.h - 2 * chip_inset(cell));
-                        canvas.fill(Rect::new(px(*col) - tight, y, wide, h), bg);
+                        let whole = Rect::new(px(*col) - tight, y, wide, h);
+                        // On the way, its corners are those of the part to see.
+                        let part = part.filter(|s| s.chip && t.round);
+                        canvas.soft(part.map_or(whole, |s| s.rect), corner, bg);
                     }
                     let start = (ox as f32 + col * cell.w as f32, py(*row));
                     for mark in &run.marks {
@@ -883,6 +890,24 @@ impl Paint<'_> {
                     let pitch = pitch(cell);
                     let block = pitch - u(2);
                     let more = if let Over::Beyond(more) = place { *more } else { 0 };
+                    if t.round {
+                        // All in one, without blocks.
+                        let there =
+                            |i: &i32| self.sweep(col + *i as f32 * BLOCK, *row) != Sweep::Pending;
+                        let shown = (0..(*blocks + more) as i32).take_while(there).count() as i32;
+                        let shown = (shown * pitch - u(2)).max(0);
+                        let (y, h) = (py(*row) + u(7), cell.h - 2 * u(7));
+                        let parts = [(1e3, t.faint), (full + over, hot), (full, *color)];
+                        for (upto, color) in parts {
+                            let w = ((upto * pitch as f32).round() as i32).min(shown);
+                            if w > 0 {
+                                // A circle is the least there can be.
+                                let r = Rect::new(px(*col), y, w.max(h), h);
+                                canvas.soft(r, h as f32, color);
+                            }
+                        }
+                        continue;
+                    }
                     for i in 0..(*blocks + more) as i32 {
                         if self.sweep(col + i as f32 * BLOCK, *row) == Sweep::Pending {
                             continue;
@@ -910,9 +935,12 @@ impl Paint<'_> {
                     let lit = (value.clamp(0.0, 1.0) * w as f32).round() as i32;
                     let shown = (self.reveal * w as f32) as i32;
                     let lit = lit.min(shown);
-                    canvas.fill(Rect::new(px(*col), y, shown, u(2)), t.faint);
-                    canvas.fill(Rect::new(px(*col), y, lit, u(2)), *color);
-                    if *handle {
+                    canvas.soft(Rect::new(px(*col), y, shown, u(2)), corner, t.faint);
+                    canvas.soft(Rect::new(px(*col), y, lit, u(2)), corner, *color);
+                    if *handle && t.round {
+                        let r = Rect::new(px(*col) + lit - u(4), y - u(3), u(8), u(2) + 2 * u(3));
+                        canvas.soft(r, r.h as f32, *color);
+                    } else if *handle {
                         let x = px(*col) + lit - u(1);
                         canvas.fill(Rect::new(x, y - u(4), u(3), u(2) + 2 * u(4)), *color);
                     }
@@ -925,6 +953,13 @@ impl Paint<'_> {
                     let bottom = py(*row) + cell.h / 2 + (steps * step) / 2;
                     for (i, level) in levels.iter().enumerate() {
                         let x = px(*col) + i as i32 * pitch;
+                        if t.round {
+                            let w = (pitch - u(2)).max(1);
+                            let most = (steps * step) as f32;
+                            let h = ((level.clamp(0.0, 1.0) * most).round() as i32).max(w);
+                            canvas.soft(Rect::new(x, bottom - h, w, h), w as f32, *color);
+                            continue;
+                        }
                         let on = (level.clamp(0.0, 1.0) * steps as f32).ceil().max(1.0) as i32;
                         for s in 0..on {
                             let y = bottom - (s + 1) * step;
@@ -937,6 +972,27 @@ impl Paint<'_> {
                     let dots: i32 =
                         text.chars().map(|c| if c == ':' { 2 } else { MATRIX.0 + 1 }).sum();
                     let pitch = (*span as i32 * cell.w / dots.max(1)).max(2);
+                    if t.round {
+                        // As high as the dots would be.
+                        let size = (MATRIX.1 * pitch - u(1)) as f32 / DIGIT;
+                        let bottom = py(*row) as f32 + size * DIGIT;
+                        // All are as wide, or a timer would shake.
+                        let digit = fonts.clean_width('0');
+                        // The first one starts where the text below does.
+                        let first = text.chars().next().map_or(digit, |c| fonts.clean_width(c));
+                        let mut x = px(*col) as f32 - (digit - first) / 2.0 * size;
+                        for c in text.chars() {
+                            let own = fonts.clean_width(c);
+                            let wide = if c.is_ascii_digit() { digit } else { own };
+                            let col = (x - ox as f32) / cell.w as f32;
+                            if self.sweep(col, *row) != Sweep::Pending {
+                                let at = (x + (wide - own) / 2.0 * size, bottom);
+                                fonts.draw_clean(canvas, c, size, at, (*color, 1.0));
+                            }
+                            x += wide * size;
+                        }
+                        continue;
+                    }
                     let size = pitch - u(1);
                     let mask = dot(size);
                     let (mut x, y) = (px(*col), py(*row));
@@ -976,7 +1032,7 @@ impl Paint<'_> {
                 }
                 Op::Dot { col, row, color } => {
                     let r = Rect::new(px(*col) - u(2), py(*row) + cell.h - u(3), 2 * u(2), u(2));
-                    canvas.fill(r, *color);
+                    canvas.soft(r, corner, *color);
                 }
                 Op::Outline { col, row, cells, color } => {
                     let inset = chip_inset(cell);
@@ -985,6 +1041,10 @@ impl Paint<'_> {
                     let whole = Rect::new(x, y, w, h);
                     let Rect { x, y, w, h } = part.filter(|s| s.chip).map_or(whole, |s| s.rect);
                     let thin = u(1);
+                    if t.round {
+                        canvas.ring(Rect { x, y, w, h }, corner, thin, *color);
+                        continue;
+                    }
                     canvas.fill(Rect::new(x, y, w, thin), *color);
                     canvas.fill(Rect::new(x, y + h - thin, w, thin), *color);
                     canvas.fill(Rect::new(x, y, thin, h), *color);
@@ -992,13 +1052,15 @@ impl Paint<'_> {
                 }
                 Op::Mark { col, row } => {
                     let (x, y) = (px(*col) - u(9), py(*row) + u(3));
-                    canvas.fill(Rect::new(x, y, u(3), cell.h - 2 * u(3)), t.bright);
+                    canvas.soft(Rect::new(x, y, u(3), cell.h - 2 * u(3)), corner, t.bright);
                 }
                 Op::Select { col, row, cells } => {
                     let wide = (cells * cell.w as f32).round() as i32 + 2 * u(8);
                     let r = Rect::new(px(*col) - u(8), py(*row), wide, cell.h);
-                    canvas.fill(r, t.faint);
-                    canvas.fill(Rect::new(r.x, r.y, u(3), r.h), t.bright);
+                    canvas.soft(r, corner, t.faint);
+                    if !t.round {
+                        canvas.fill(Rect::new(r.x, r.y, u(3), r.h), t.bright);
+                    }
                 }
             }
         }
@@ -1032,7 +1094,7 @@ impl Paint<'_> {
             canvas.set_clip(outer);
             let share = 1.0 - part(self.grown, 0.35, 0.85);
             let slides: Vec<_> = slides.iter().map(|s| (s.rect, s.color)).collect();
-            canvas.veil(outer, t.base, &slides, share);
+            canvas.veil(outer, t.base, &slides, t.corner(cell.scale), share);
             self.time(canvas, fonts);
         }
         let (wide, color) = match (self.scene.border, self.scene.frame) {
@@ -1078,7 +1140,8 @@ impl Paint<'_> {
                 _ => (4, self.theme.dim),
             };
             let (w, h) = (u(w), u(4));
-            canvas.fill(Rect::new(x + i as i32 * pitch + (pitch - w) / 2, y, w, h), color);
+            let r = Rect::new(x + i as i32 * pitch + (pitch - w) / 2, y, w, h);
+            canvas.soft(r, self.theme.corner(cell.scale), color);
         }
     }
 

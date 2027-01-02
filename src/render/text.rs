@@ -582,8 +582,19 @@ fn has(family: &str, fonts: &fontdb::Database) -> bool {
     fonts.faces().any(|f| f.families.iter().any(|(name, _)| name == family))
 }
 
+/// Stands for a font as other apps have.
+pub const SANS: &str = "sans-serif";
+/// Those to take for it, the best one first. What the system has for it is often
+/// one that nobody chose.
+const GOOD: [&str; 6] =
+    ["Inter", "Inter Variable", "Geist", "Geist Variable", "Adwaita Sans", "Cantarell"];
+
 /// This font, or else the one for terminals if it is not installed.
 fn installed(family: &str, fonts: &fontdb::Database) -> String {
+    if family == SANS {
+        let good = GOOD.into_iter().find(|name| has(name, fonts)).map(str::to_owned);
+        return good.or_else(|| matched(SANS, fonts)).unwrap_or_else(|| family.into());
+    }
     if has(family, fonts) {
         return family.into();
     }
@@ -612,10 +623,14 @@ fn weights(family: &str, fonts: &fontdb::Database) -> (Weight, Weight) {
 
 /// The font that terminals use here.
 fn terminal(fonts: &fontdb::Database) -> Option<String> {
-    let asked = Command::new("fc-match").args(["-f", "%{family[0]}", "monospace"]).output();
-    let asked = asked.ok().and_then(|o| String::from_utf8(o.stdout).ok()).filter(|n| has(n, fonts));
     let any = || fonts.faces().find(|f| f.monospaced).map(|f| f.families[0].0.clone());
-    asked.or_else(any)
+    matched("monospace", fonts).or_else(any)
+}
+
+/// The font that other programs take for a name such as monospace.
+fn matched(name: &str, fonts: &fontdb::Database) -> Option<String> {
+    let asked = Command::new("fc-match").args(["-f", "%{family[0]}", name]).output();
+    asked.ok().and_then(|o| String::from_utf8(o.stdout).ok()).filter(|n| has(n, fonts))
 }
 
 impl Fonts {

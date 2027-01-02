@@ -405,7 +405,7 @@ pub fn run(config: Config, problems: &[Problem], again: bool) -> Result<()> {
     let mut pool = SlotPool::new(4 * 1024 * 1024, &shm)?;
     let (clear, data) = pool.create_buffer(1, 1, 4, wl_shm::Format::Argb8888)?;
     data.fill(0);
-    let fonts = Fonts::new(&config.font, &config.icon_font, config.font_size);
+    let fonts = Fonts::new(config.font(), &config.icon_font, config.font_size);
     let now = ZonedDateTime::now();
     let mut model = Model::new(now.datetime(), now.timestamp().as_second());
     let inbox = ipc::path()?.with_extension("inbox");
@@ -503,10 +503,10 @@ impl App {
     fn settle(&mut self, new: Config, now: Instant) {
         let old = std::mem::replace(&mut self.config, new);
         let new = &self.config;
-        let font = (&old.font, &old.icon_font, old.font_size)
-            != (&new.font, &new.icon_font, new.font_size);
+        let font = (old.font(), &old.icon_font, old.font_size)
+            != (new.font(), &new.icon_font, new.font_size);
         if font {
-            self.fonts = Fonts::new(&new.font, &new.icon_font, new.font_size);
+            self.fonts = Fonts::new(new.font(), &new.icon_font, new.font_size);
         }
         if font || (old.top, old.edge_width) != (new.top, new.edge_width) {
             // All surfaces have another size now.

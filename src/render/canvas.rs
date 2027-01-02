@@ -116,6 +116,22 @@ impl Rounded {
     }
 }
 
+/// The largest radius that corners of this box can have.
+fn short(r: &Rect) -> f32 {
+    r.w.min(r.h) as f32 / 2.0
+}
+
+/// How much of a pixel in this box lies inside of its round corners.
+fn within(r: &Rect, radius: f32, x: i32, y: i32) -> f32 {
+    let radius = radius.min(short(r)).max(0.0);
+    let past = |at: i32, from: i32, size: i32| {
+        let at = (at - from) as f32 + 0.5;
+        (radius - at).max(at - (size as f32 - radius))
+    };
+    let (u, v) = (past(x, r.x, r.w), past(y, r.y, r.h));
+    if u <= 0.0 || v <= 0.0 { 1.0 } else { (radius + 0.5 - u.hypot(v)).clamp(0.0, 1.0) }
+}
+
 /// How far the shadow of a box reaches on a monitor that is not scaled.
 pub const SHADOW: i32 = 36;
 
@@ -244,6 +260,42 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// The same with round corners, or with half circles at the ends if the radius
+    /// is large.
+    pub fn soft(&mut self, r: Rect, radius: f32, c: Rgb) {
+        self.blend(r, radius, c, |x, y| within(&r, radius, x, y));
+    }
+
+    /// Only the outline of that, `t` pixels wide.
+    pub fn ring(&mut self, r: Rect, radius: f32, t: i32, c: Rgb) {
+        let inner = r.inset(t);
+        let hole = |x, y| match inner.contains((x as f64, y as f64)) {
+            true => within(&inner, radius.min(short(&r)) - t as f32, x, y),
+            false => 0.0,
+        };
+        self.blend(r, r.w as f32, c, |x, y| within(&r, radius, x, y) - hole(x, y));
+    }
+
+    /// Mix a colour into an opaque area. Further than `edge` from the sides, all
+    /// of it is covered.
+    fn blend(&mut self, r: Rect, edge: f32, c: Rgb, cover: impl Fn(i32, i32) -> f32) {
+        if r.is_empty() {
+            return;
+        }
+        let edge = edge.min(short(&r)).ceil() as i32;
+        let (left, right) = (r.x + edge, r.x + r.w - edge);
+        self.fill(Rect::new(left, r.y, right - left, r.h), c);
+        let area = r.intersect(&self.clip);
+        for y in area.y..area.y + area.h {
+            for x in (area.x..area.x + area.w).filter(|x| *x < left || *x >= right) {
+                let at = ((y * self.w + x) * 4) as usize;
+                let px = &mut self.data[at..at + 4];
+                let c = Rgb(px[2], px[1], px[0]).mix(c, cover(x, y));
+                px.copy_from_slice(&[c.2, c.1, c.0, 255]);
+            }
+        }
+    }
+
     /// Draw the frame line of a rounded box over its content, and cover
     /// whatever pokes out past the line at the corners.
     pub fn rounded_frame(&mut self, shape: &Rounded, t: i32, line: Rgb, outside: Rgb) {
@@ -348,8 +400,9 @@ impl<'a> Canvas<'a> {
         });
     }
 
-    /// Fade an opaque area towards another picture: some boxes on a plain colour.
-    pub fn veil(&mut self, area: Rect, plain: Rgb, boxes: &[(Rect, Rgb)], share: f32) {
+    /// Fade an opaque area towards another picture: some boxes on a plain colour,
+    /// with corners of this radius.
+    pub fn veil(&mut self, area: Rect, plain: Rgb, boxes: &[(Rect, Rgb)], radius: f32, share: f32) {
         if share <= 0.0 {
             return;
         }
@@ -370,7 +423,8 @@ impl<'a> Canvas<'a> {
                 continue;
             }
             for (x, px) in (r.x..).zip(row.chunks_exact_mut(4)) {
-                let to = on.iter().find(|(b, _)| x >= b.x && x < b.x + b.w).map_or(plain, |b| b.1);
+                let to = on.iter().find(|(b, _)| x >= b.x && x < b.x + b.w);
+                let to = to.map_or(plain, |(b, c)| plain.mix(*c, within(b, radius, x, y)));
                 let c = Rgb(px[2], px[1], px[0]).mix(to, share);
                 px[..3].copy_from_slice(&[c.2, c.1, c.0]);
             }
