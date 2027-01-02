@@ -8,7 +8,6 @@ use serde::Deserialize;
 use super::{
     Canvas, Fonts, Rect, Rgb, Rounded, Theme, canvas,
     text::{Cell, Mark, scaled, wide, wide_bold},
-    theme::Shine,
 };
 use crate::{
     gesture::Target,
@@ -493,12 +492,12 @@ pub struct Paint<'a> {
 /// One step of the light that passes over text.
 const SHINE: Duration = Duration::from_millis(40);
 
-/// The same where it goes from letter to letter.
+/// The same in the look of a terminal, where it goes from letter to letter.
 const LETTER: Duration = Duration::from_millis(80);
 
 /// How long a picture with such a light stays the same.
 pub fn shine_step(t: &Theme) -> Duration {
-    if t.shine == Shine::Smooth { SHINE } else { LETTER }
+    if t.round { SHINE } else { LETTER }
 }
 
 /// For how many seconds it has done that, in whole steps, so that a picture is
@@ -893,7 +892,7 @@ impl Paint<'_> {
                             }
                             Sweep::Done => {
                                 let lit = match (shine, self.shine) {
-                                    (Some(to), Some(time)) if t.shine == Shine::Letters => {
+                                    (Some(to), Some(time)) if !t.round => {
                                         let lit = lit_letter(i, run.marks.len(), time);
                                         if lit { *to } else { *color }
                                     }

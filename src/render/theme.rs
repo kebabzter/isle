@@ -61,18 +61,6 @@ pub struct Theme {
     pub plum: Rgb,
     /// Shapes are round and smooth, not square as in a terminal.
     pub round: bool,
-    pub shine: Shine,
-}
-
-/// How something lights up while isle waits for it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Shine {
-    /// One letter after the other, as if someone typed it.
-    #[default]
-    Letters,
-    /// A soft light passes over it.
-    Smooth,
 }
 
 /// What kind of program it looks like.
@@ -181,23 +169,8 @@ impl Palette {
                 ],
             }
             .map(|hex: u32| Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8));
-        let (round, shine) = (false, Shine::default());
-        Theme {
-            base,
-            bright,
-            text,
-            dim,
-            faint,
-            red,
-            clay,
-            yellow,
-            green,
-            aqua,
-            blue,
-            plum,
-            round,
-            shine,
-        }
+        let round = false;
+        Theme { base, bright, text, dim, faint, red, clay, yellow, green, aqua, blue, plum, round }
     }
 }
 
@@ -282,7 +255,6 @@ impl Default for Theme {
             blue: Rgb(0x5B, 0x9F, 0xA2),
             plum: Rgb(0xC1, 0x79, 0x99),
             round: false,
-            shine: Shine::default(),
         }
     }
 }
