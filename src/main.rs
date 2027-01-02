@@ -15,6 +15,7 @@ mod motion;
 mod notes;
 mod preview;
 mod render;
+mod repeat;
 mod scale;
 mod settings;
 mod setup;

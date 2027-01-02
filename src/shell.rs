@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use calloop::{EventLoop, LoopHandle, channel};
+use calloop::{EventLoop, channel};
 use calloop_wayland_source::WaylandSource;
 use jiff::ZonedDateTime;
 use smithay_client_toolkit::{
@@ -28,7 +28,9 @@ use smithay_client_toolkit::{
     registry_handlers,
     seat::{
         Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keymap, Keysym, Modifiers, RawModifiers},
+        keyboard::{
+            KeyEvent, KeyboardHandler, Keymap, Keysym, Modifiers, RawModifiers, RepeatInfo,
+        },
         pointer::{
             AxisScroll, CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec,
             ThemedPointer,
@@ -65,6 +67,7 @@ use crate::{
         scene::{Around, Hit, Paint, SHINE, shining},
         text::{Cell, scaled},
     },
+    repeat::Repeat,
     scale::Scale,
     sources::{self, Controls, Meter, Reason},
     state::{
@@ -296,7 +299,6 @@ struct App {
     viewporter: WpViewporter,
     qh: QueueHandle<App>,
     conn: Connection,
-    handle: LoopHandle<'static, App>,
 
     config: Config,
     fonts: Fonts,
@@ -354,6 +356,7 @@ struct App {
     started: Instant,
 
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    repeat: Repeat,
     pointer: Option<ThemedPointer>,
     modifiers: Modifiers,
     /// Number of the keyboard layout.
@@ -422,7 +425,6 @@ pub fn run(config: Config, problems: &[Problem], again: bool) -> Result<()> {
         shm,
         qh,
         conn,
-        handle,
         motion: Motion::closed(&Line::default(), started),
         fonts,
         controls: Controls::start(tx, &config, &model.notes)?,
@@ -461,6 +463,7 @@ pub fn run(config: Config, problems: &[Problem], again: bool) -> Result<()> {
         typed_at: started,
         started,
         keyboard: None,
+        repeat: Repeat::default(),
         pointer: None,
         modifiers: Modifiers::default(),
         layout: 0,
@@ -483,8 +486,12 @@ pub fn run(config: Config, problems: &[Problem], again: bool) -> Result<()> {
 
     while !app.exit {
         let now = Instant::now();
-        let wait = app.next_deadline(now).map(|at| at.saturating_duration_since(now));
+        let wake = app.next_deadline(now).into_iter().chain(app.repeat.deadline()).min();
+        let wait = wake.map(|at| at.saturating_duration_since(now));
         event_loop.dispatch(wait, &mut app)?;
+        if let Some(event) = app.repeat.due(Instant::now()) {
+            app.key(event, true);
+        }
         app.tick(Instant::now());
         app.keep_notes(Instant::now());
     }
@@ -2506,11 +2513,7 @@ impl SeatHandler for App {
         capability: Capability,
     ) {
         if capability == Capability::Keyboard && self.keyboard.is_none() {
-            let repeat = Box::new(|app: &mut App, _: &wl_keyboard::WlKeyboard, event| {
-                app.key(event, true);
-            });
-            let handle = self.handle.clone();
-            match self.seats.get_keyboard_with_repeat(qh, &seat, None, handle, repeat) {
+            match self.seats.get_keyboard(qh, &seat, None) {
                 Ok(keyboard) => self.keyboard = Some(keyboard),
                 Err(e) => eprintln!("isle: no keyboard: {e}"),
             }
@@ -2535,6 +2538,7 @@ impl SeatHandler for App {
     ) {
         match capability {
             Capability::Keyboard => {
+                self.repeat.leave();
                 if let Some(keyboard) = self.keyboard.take() {
                     keyboard.release();
                 }
@@ -2553,11 +2557,12 @@ impl KeyboardHandler for App {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         _: u32,
         _: &[u32],
         _: &[Keysym],
     ) {
+        self.repeat.enter(surface);
     }
 
     fn leave(
@@ -2570,6 +2575,7 @@ impl KeyboardHandler for App {
     ) {
         // Releasing a key now goes to someone else.
         self.modifiers = Modifiers::default();
+        self.repeat.leave();
     }
 
     fn press_key(
@@ -2580,6 +2586,7 @@ impl KeyboardHandler for App {
         _: u32,
         event: KeyEvent,
     ) {
+        self.repeat.press(&event, Instant::now());
         self.key(event, false);
     }
 
@@ -2600,8 +2607,9 @@ impl KeyboardHandler for App {
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
         _: u32,
-        _: KeyEvent,
+        event: KeyEvent,
     ) {
+        self.repeat.release(event.raw_code);
     }
 
     fn update_modifiers(
@@ -2626,6 +2634,16 @@ impl KeyboardHandler for App {
         keymap: Keymap<'_>,
     ) {
         self.latin = keys::latin(&keymap.as_string());
+    }
+
+    fn update_repeat_info(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        info: RepeatInfo,
+    ) {
+        self.repeat.set(info);
     }
 }
 

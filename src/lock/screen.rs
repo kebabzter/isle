@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use calloop::{
-    EventLoop, Interest, LoopHandle, Mode, PostAction,
+    EventLoop, Interest, Mode, PostAction,
     channel::{self, Sender},
     generic::Generic,
 };
@@ -32,7 +32,7 @@ use smithay_client_toolkit::{
     registry_handlers,
     seat::{
         Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers, RepeatInfo},
         pointer::{PointerEvent, PointerEventKind, PointerHandler},
     },
     session_lock::{
@@ -74,6 +74,7 @@ use crate::{
         canvas::SHADOW,
         scene::{Paint, SHINE, shining},
     },
+    repeat::Repeat,
     scale::Scale,
     sources::{clock, hyprland},
     state::Hypr,
@@ -209,7 +210,6 @@ struct Screen {
     shm: Shm,
     pool: SlotPool,
     qh: QueueHandle<Screen>,
-    handle: LoopHandle<'static, Screen>,
     config: Config,
     fonts: Fonts,
     phase: Phase,
@@ -220,6 +220,7 @@ struct Screen {
     panes: Vec<Pane>,
     pictures: Vec<(String, Small)>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    repeat: Repeat,
     pointer: Option<wl_pointer::WlPointer>,
     modifiers: Modifiers,
     /// Number of the keyboard layout.
@@ -301,7 +302,6 @@ pub fn hold(
         pool: SlotPool::new(16 * 1024 * 1024, &shm)?,
         shm,
         qh: qh.clone(),
-        handle: handle.clone(),
         config: config.clone(),
         fonts: Fonts::new(&config.font, &config.icon_font, config.font_size),
         phase: Phase::Starting,
@@ -311,6 +311,7 @@ pub fn hold(
         panes: Vec::new(),
         pictures: Vec::new(),
         keyboard: None,
+        repeat: Repeat::default(),
         pointer: None,
         modifiers: Modifiers::default(),
         layout: 0,
@@ -703,10 +704,14 @@ impl Screen {
         let told = self.told.as_ref().map(|(_, at)| *at + TELL);
         let leave = (self.phase == Phase::Leaving).then(|| self.left_at + LOST_FRAME);
         let shine = self.shine(now).map(|_| now + SHINE);
-        frames.chain(forget).chain(told).chain(leave).chain(shine).min()
+        let others = [forget, told, leave, shine, self.repeat.deadline()];
+        frames.chain(others.into_iter().flatten()).min()
     }
 
     fn tick(&mut self, now: Instant) -> Result<()> {
+        if let Some(event) = self.repeat.due(now) {
+            self.key(event, true);
+        }
         if !self.password.is_empty() && now >= self.typed_at + FORGET {
             self.password.clear();
             self.refresh();
@@ -1054,11 +1059,7 @@ impl SeatHandler for Screen {
         capability: Capability,
     ) {
         if capability == Capability::Keyboard && self.keyboard.is_none() {
-            let repeat = Box::new(|app: &mut Screen, _: &wl_keyboard::WlKeyboard, event| {
-                app.key(event, true);
-            });
-            let handle = self.handle.clone();
-            match self.seats.get_keyboard_with_repeat(qh, &seat, None, handle, repeat) {
+            match self.seats.get_keyboard(qh, &seat, None) {
                 Ok(keyboard) => self.keyboard = Some(keyboard),
                 Err(e) => eprintln!("isle: lock: no keyboard: {e}"),
             }
@@ -1077,6 +1078,7 @@ impl SeatHandler for Screen {
     ) {
         match capability {
             Capability::Keyboard => {
+                self.repeat.leave();
                 if let Some(keyboard) = self.keyboard.take() {
                     keyboard.release();
                 }
@@ -1104,6 +1106,7 @@ impl KeyboardHandler for Screen {
         _: &[u32],
         _: &[Keysym],
     ) {
+        self.repeat.enter(surface);
         self.focus = self.pane_of(surface).map(|p| p.name.clone());
         self.refresh();
     }
@@ -1117,6 +1120,7 @@ impl KeyboardHandler for Screen {
         _: u32,
     ) {
         self.modifiers = Modifiers::default();
+        self.repeat.leave();
     }
 
     fn press_key(
@@ -1127,6 +1131,12 @@ impl KeyboardHandler for Screen {
         _: u32,
         event: KeyEvent,
     ) {
+        // Nothing else repeats here, and no part of a password should stay.
+        if event.keysym == Keysym::BackSpace {
+            self.repeat.press(&event, Instant::now());
+        } else {
+            self.repeat.stop();
+        }
         self.key(event, false);
     }
 
@@ -1149,6 +1159,7 @@ impl KeyboardHandler for Screen {
         _: u32,
         event: KeyEvent,
     ) {
+        self.repeat.release(event.raw_code);
         auth::wipe(&mut event.utf8.unwrap_or_default().into_bytes());
     }
 
@@ -1168,6 +1179,16 @@ impl KeyboardHandler for Screen {
             self.layout = layout as usize;
             self.refresh();
         }
+    }
+
+    fn update_repeat_info(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        info: RepeatInfo,
+    ) {
+        self.repeat.set(info);
     }
 }
 
