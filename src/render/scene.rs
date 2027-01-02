@@ -8,6 +8,7 @@ use serde::Deserialize;
 use super::{
     Canvas, Fonts, Rect, Rgb, Rounded, Theme, canvas,
     text::{Cell, Mark, scaled, wide, wide_bold},
+    theme::Shine,
 };
 use crate::{
     gesture::Target,
@@ -489,12 +490,21 @@ pub struct Paint<'a> {
 }
 
 /// One step of the light that passes over text.
-pub const SHINE: Duration = Duration::from_millis(40);
+const SHINE: Duration = Duration::from_millis(40);
+
+/// The same where it goes from letter to letter.
+const LETTER: Duration = Duration::from_millis(80);
+
+/// How long a picture with such a light stays the same.
+pub fn shine_step(t: &Theme) -> Duration {
+    if t.shine == Shine::Smooth { SHINE } else { LETTER }
+}
 
 /// For how many seconds it has done that, in whole steps, so that a picture is
 /// only drawn again for the next one.
-pub fn shining(since: Duration) -> f32 {
-    (since.as_millis() / SHINE.as_millis()) as f32 * SHINE.as_secs_f32()
+pub fn shining(since: Duration, t: &Theme) -> f32 {
+    let step = shine_step(t);
+    (since.as_millis() / step.as_millis()) as f32 * step.as_secs_f32()
 }
 
 /// How much light falls on a cell of a text of this length. It comes in from the
@@ -508,6 +518,15 @@ fn light(at: f32, cells: f32, time: f32) -> f32 {
     let middle = (time * PER_SECOND) % (way + BREAK) - REACH;
     let off = ((at + 0.5 - middle).abs() / REACH).min(1.0);
     0.5 + 0.5 * (off * std::f32::consts::PI).cos()
+}
+
+/// The same as in a terminal: the letters light up one after the other, and then
+/// go out like that.
+fn lit_letter(at: usize, letters: usize, time: f32) -> bool {
+    /// Steps while all of them are lit, and while none is.
+    const HOLD: usize = 3;
+    let step = (time / LETTER.as_secs_f32()).round() as usize % (2 * (letters + HOLD));
+    (at + 1..at + 1 + letters + HOLD).contains(&step)
 }
 
 /// A segment of the line on its way.
@@ -860,7 +879,7 @@ impl Paint<'_> {
                         canvas.soft(part.map_or(whole, |s| s.rect), corner, bg);
                     }
                     let start = (ox as f32 + col * cell.w as f32, py(*row));
-                    for mark in &run.marks {
+                    for (i, mark) in run.marks.iter().enumerate() {
                         let at = mark.at / cell.w as f32;
                         match self.sweep(col + at, *row) {
                             Sweep::Pending => {}
@@ -873,6 +892,10 @@ impl Paint<'_> {
                             }
                             Sweep::Done => {
                                 let lit = match (shine, self.shine) {
+                                    (Some(to), Some(time)) if t.shine == Shine::Letters => {
+                                        let lit = lit_letter(i, run.marks.len(), time);
+                                        if lit { *to } else { *color }
+                                    }
                                     (Some(to), Some(time)) => {
                                         color.mix(*to, light(at, run.wide / cell.w as f32, time))
                                     }
@@ -1244,6 +1267,18 @@ mod tests {
             assert!(rows.iter().all(|r| *r > 0 && r >> MATRIX.0 == 0), "{n}");
             assert!(!DIGITS[..n].contains(rows), "{n}");
         }
+    }
+
+    #[test]
+    fn letters_light_up_one_by_one() {
+        let lit = |step: u32| -> String {
+            let time = shining(LETTER * step, &Theme::default());
+            (0..4).map(|at| if lit_letter(at, 4, time) { '#' } else { '.' }).collect()
+        };
+        let all: Vec<String> = (0..15).map(lit).collect();
+        let expected = "
+            .... #... ##.. ###. #### #### #### #### .### ..## ...# .... .... .... ....";
+        assert_eq!(all, expected.split_whitespace().collect::<Vec<_>>());
     }
 
     #[test]

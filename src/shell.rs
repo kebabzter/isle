@@ -64,7 +64,7 @@ use crate::{
     notes::{self, Note},
     render::{
         Canvas, Fonts, Frame, Rect, Scene,
-        scene::{Around, Hit, Paint, SHINE, shining},
+        scene::{Around, Hit, Paint, shine_step, shining},
         text::{Cell, scaled},
     },
     repeat::Repeat,
@@ -513,10 +513,13 @@ impl App {
         let new = &self.config;
         let font = (old.font(), &old.icon_font, old.font_size)
             != (new.font(), &new.icon_font, new.font_size);
+        let cell = self.fonts.cell();
         if font {
             self.fonts = Fonts::new(new.font(), &new.icon_font, new.font_size);
+            self.fonts.scale_to(cell.scale);
         }
-        if font || (old.top, old.edge_width) != (new.top, new.edge_width) {
+        let resized = self.fonts.cell() != cell;
+        if resized || (old.top, old.edge_width) != (new.top, new.edge_width) {
             // All surfaces have another size now.
             self.ui.close(now);
             self.change_view(View::Hidden, now);
@@ -860,7 +863,7 @@ impl App {
     /// not looked by the end is not there.
     fn shine(&self, now: Instant) -> Option<f32> {
         let since = now.saturating_duration_since(self.shines_at.filter(|_| self.config.motion)?);
-        (since < SHINES_FOR).then(|| shining(since))
+        (since < SHINES_FOR).then(|| shining(since, &self.config.colors))
     }
 
     fn moving(&self, now: Instant) -> bool {
@@ -905,7 +908,7 @@ impl App {
                 Some(self.model.instant + left + Duration::from_millis(5))
             }
         };
-        let shine = self.shine(now).map(|_| now + SHINE);
+        let shine = self.shine(now).map(|_| now + shine_step(&self.config.colors));
         [ui, frame, content, shine, self.run_at].into_iter().flatten().min()
     }
 

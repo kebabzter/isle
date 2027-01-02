@@ -141,6 +141,7 @@ impl Now {
             None => match entry.name {
                 "font" => (self.config.font().into(), false),
                 "lock_clock" => (format!("{:?}", self.config.lock_clock()).to_lowercase(), false),
+                "shine" => (format!("{:?}", self.config.shine()).to_lowercase(), false),
                 _ => (format!("{:?}", self.config.border()).to_lowercase(), false),
             },
         }
@@ -319,7 +320,7 @@ mod tests {
     }
 
     /// What these are without a setting depends on others.
-    const FITTING: [&str; 3] = ["border", "font", "lock_clock"];
+    const FITTING: [&str; 4] = ["border", "font", "lock_clock", "shine"];
 
     const LOOK: Look = Look { width: 100, styled: false };
 

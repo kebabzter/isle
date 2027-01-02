@@ -19,7 +19,7 @@ use crate::{
         Palette, Rgb, Shade, Theme,
         scene::{Border, Style},
         text::SANS,
-        theme::Vibe,
+        theme::{Shine, Vibe},
     },
     state::Slide,
     tabs, typo,
@@ -59,6 +59,8 @@ pub struct Config {
     pub style: Style,
     /// Outline of the box. By default it goes with the corners.
     pub border: Option<Border>,
+    /// How something lights up while isle waits for it.
+    pub shine: Option<Shine>,
     /// Animate. When off, views switch instantly.
     pub motion: bool,
     /// Width in pixels of the strip at the top edge that reveals the bar.
@@ -259,6 +261,7 @@ impl Default for Config {
             radius: 14.0,
             style: Style::Island,
             border: None,
+            shine: None,
             motion: true,
             edge_width: 480,
             top: 10,
@@ -509,6 +512,14 @@ impl Config {
         self.lock_clock.unwrap_or(fitting)
     }
 
+    pub fn shine(&self) -> Shine {
+        let fitting = match self.look {
+            Vibe::Terminal => Shine::Letters,
+            Vibe::Clean => Shine::Smooth,
+        };
+        self.shine.unwrap_or(fitting)
+    }
+
     pub fn habits(&self) -> Habits {
         Habits { hours: self.hours, week: self.week_start }
     }
@@ -517,6 +528,7 @@ impl Config {
     pub fn checked(mut self) -> Config {
         self.colors = self.theme.colors();
         self.colors.round = self.look == Vibe::Clean;
+        self.colors.shine = self.shine();
         for (shade, color) in &self.own_colors {
             self.colors.set(*shade, *color);
         }
@@ -772,6 +784,8 @@ mod tests {
         let clean = parse("look = 'clean'");
         assert_eq!((clean.font(), clean.lock_clock()), (SANS, Face::Clean));
         assert!(clean.colors.round && !c.colors.round);
+        assert_eq!([&c, &clean].map(|c| c.colors.shine), [Shine::Letters, Shine::Smooth]);
+        assert_eq!(parse("shine = 'smooth'").colors.shine, Shine::Smooth);
         let own = parse("look = 'clean'\nfont = 'Geist'\nlock_clock = 'dots'");
         assert_eq!((own.font(), own.lock_clock()), ("Geist", Face::Dots));
         let (_, problems) = Config::parse("lock_clock = 'round'");

@@ -72,7 +72,7 @@ use crate::{
     render::{
         Canvas, Fonts, Rect, Scene,
         canvas::SHADOW,
-        scene::{Paint, SHINE, shining},
+        scene::{Paint, shine_step, shining},
     },
     repeat::Repeat,
     scale::Scale,
@@ -552,7 +552,8 @@ impl Screen {
     fn shine(&self, now: Instant) -> Option<f32> {
         let checks = self.checking.is_some() && self.password.is_empty();
         let moves = self.phase == Phase::Locked && !self.calm;
-        (checks && moves).then(|| shining(now.saturating_duration_since(self.typed_at)))
+        (checks && moves)
+            .then(|| shining(now.saturating_duration_since(self.typed_at), &self.config.colors))
     }
 
     fn submit(&mut self) {
@@ -703,7 +704,7 @@ impl Screen {
         let forget = (!self.password.is_empty()).then(|| self.typed_at + FORGET);
         let told = self.told.as_ref().map(|(_, at)| *at + TELL);
         let leave = (self.phase == Phase::Leaving).then(|| self.left_at + LOST_FRAME);
-        let shine = self.shine(now).map(|_| now + SHINE);
+        let shine = self.shine(now).map(|_| now + shine_step(&self.config.colors));
         let others = [forget, told, leave, shine, self.repeat.deadline()];
         frames.chain(others.into_iter().flatten()).min()
     }

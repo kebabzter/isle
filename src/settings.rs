@@ -60,7 +60,7 @@ pub fn look(wanted: Option<Vibe>) -> Result<()> {
     }
     println!("The look is {} now.", wanted.name());
     let written = config::written();
-    for name in ["font", "lock_clock"].iter().filter(|name| written.contains_key(**name)) {
+    for name in ["font", "lock_clock", "shine"].iter().filter(|name| written.contains_key(**name)) {
         println!("Your settings have a {name} of their own, so that stays.");
     }
     Ok(())
