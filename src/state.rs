@@ -2186,6 +2186,11 @@ impl Ui {
         !self.typed.is_empty()
     }
 
+    /// What was typed so far.
+    pub fn typed(&self) -> &str {
+        &self.typed
+    }
+
     /// Type a digit of the length, or the colon after the hours.
     pub fn type_time(&mut self, c: char) {
         let fits = match self.typed.split_once(':') {

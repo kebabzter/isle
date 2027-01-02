@@ -158,8 +158,9 @@ pub enum Op {
     /// Equaliser bars, each level from 0 to 1.
     Bars { col: f32, row: f32, levels: Vec<f32>, color: Rgb },
     /// The time on a dot matrix, where the dots that are off show faintly.
-    /// `span` is the most cells it may take up.
-    Matrix { col: f32, row: f32, text: String, span: u16, color: Rgb },
+    /// `span` is the most cells it may take up. Whoever types it sees a cursor
+    /// after it, as wide as a digit.
+    Matrix { col: f32, row: f32, text: String, span: f32, color: Rgb, cursor: bool },
     /// Horizontal rule across `cells`, or joined to both frame edges if `None`.
     Rule { col: f32, row: f32, cells: Option<f32> },
     /// The text cursor, drawn only in the lit half of its blink.
@@ -990,11 +991,12 @@ impl Paint<'_> {
                         }
                     }
                 }
-                Op::Matrix { col, row, text, span, color } => {
+                Op::Matrix { col, row, text, span, color, cursor } => {
                     // Between two characters goes one dot and a bit.
                     let dots: i32 =
                         text.chars().map(|c| if c == ':' { 2 } else { MATRIX.0 + 1 }).sum();
-                    let pitch = (*span as i32 * cell.w / dots.max(1)).max(2);
+                    let dots = if *cursor { dots + MATRIX.0 + 1 } else { dots };
+                    let pitch = ((span * cell.w as f32 / dots.max(1) as f32) as i32).max(2);
                     if t.round {
                         // As high as the dots would be.
                         let size = (MATRIX.1 * pitch - u(1)) as f32 / DIGIT;
@@ -1013,6 +1015,11 @@ impl Paint<'_> {
                                 fonts.draw_clean(canvas, c, size, at, (*color, 1.0));
                             }
                             x += wide * size;
+                        }
+                        if *cursor && self.cursor_on {
+                            let (x, y) = (x.round() as i32 + u(2), py(*row));
+                            let r = Rect::new(x, y, u(2), MATRIX.1 * pitch - u(1));
+                            canvas.soft(r, corner, *color);
                         }
                         continue;
                     }
@@ -1035,6 +1042,14 @@ impl Paint<'_> {
                             }
                         }
                         x += (wide + 1) * pitch + pitch / 4;
+                    }
+                    if *cursor {
+                        // All dots of the next digit, as the block of a terminal.
+                        let color = if self.cursor_on { *color } else { t.faint };
+                        for at in 0..MATRIX.0 * MATRIX.1 {
+                            let (left, top) = (at % MATRIX.0 * pitch, at / MATRIX.0 * pitch);
+                            canvas.mask(x + left, y + top, size, size, &mask, color);
+                        }
                     }
                 }
                 Op::Rule { col, row, cells } => {

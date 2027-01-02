@@ -870,6 +870,22 @@ impl App {
         self.typed.min(self.typed_out(now)).min(self.told(now)) < 1.0 || !self.motion.settled()
     }
 
+    /// Whether there is a cursor.
+    fn is_written(&self) -> bool {
+        match self.shown {
+            View::Launcher => true,
+            View::Panel => self.ui.slide() == Slide::Timer && self.ui.is_typing(),
+            _ => false,
+        }
+    }
+
+    /// When the cursor blinks next.
+    fn next_blink(&self, now: Instant) -> Option<Instant> {
+        let idle = now.saturating_duration_since(self.typed_at);
+        let flips = idle.as_millis() / BLINK.as_millis() + 1;
+        (self.is_written() && idle <= BLINKS_FOR).then(|| self.typed_at + BLINK * flips as u32)
+    }
+
     fn cursor_on(&self, now: Instant) -> bool {
         let idle = now.saturating_duration_since(self.typed_at);
         idle > BLINKS_FOR || (idle.as_millis() / BLINK.as_millis()).is_multiple_of(2)
@@ -890,13 +906,7 @@ impl App {
         let content = match self.shown {
             View::Hidden => None,
             _ if views::animates(&self.ui, &self.model) => Some(now + BEAT),
-            View::Launcher => {
-                let idle = now.saturating_duration_since(self.typed_at);
-                (idle <= BLINKS_FOR).then(|| {
-                    let flips = idle.as_millis() / BLINK.as_millis() + 1;
-                    self.typed_at + BLINK * flips as u32
-                })
-            }
+            View::Launcher => None,
             _ => {
                 // The clock, on the next whole second or minute.
                 let t = &self.model.now;
@@ -909,7 +919,7 @@ impl App {
             }
         };
         let shine = self.shine(now).map(|_| now + shine_step(&self.config.colors));
-        [ui, frame, content, shine, self.run_at].into_iter().flatten().min()
+        [ui, frame, content, shine, self.next_blink(now), self.run_at].into_iter().flatten().min()
     }
 
     fn tick(&mut self, now: Instant) {
@@ -999,7 +1009,7 @@ impl App {
                 self.dirty = true;
             }
             self.update_hover();
-            if view == View::Launcher {
+            if self.is_written() {
                 // Repaint when the cursor blinks.
                 self.dirty |= self.cursor_on(now) != self.cursor_on(self.motion.stepped);
             }

@@ -429,8 +429,8 @@ fn time(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
     let text = model.clock();
     // Shorter times have dots of the same size.
     let dots = |text: &str| text.chars().map(|c| if c == ':' { 2 } else { 6 }).sum::<u16>();
-    let span = (CALENDAR as u16 - 2) * dots(&text) / dots("00:00");
-    s.ops.push(Op::Matrix { col: 0.0, row: 0.13, text, span, color: t.bright });
+    let span = ((CALENDAR as u16 - 2) * dots(&text) / dots("00:00")) as f32;
+    s.ops.push(Op::Matrix { col: 0.0, row: 0.13, text, span, color: t.bright, cursor: false });
     s.bold(0.0, 1.5, lower(today, "%A"), t.plum);
     s.text(0.0, 2.5, lower(today, "%-d %b"), t.plum);
 
@@ -534,18 +534,29 @@ fn timer(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
         None => ui.chosen() as i64 * 60,
     };
     let paused = matches!(there, Some(Timer::Paused(_)));
-    let text = clock(left);
+    // Only what was typed, as the rest of a time would look as if it was, too.
+    let typing = ui.is_typing();
+    let text = if typing { ui.typed().to_owned() } else { clock(left) };
     let dots: i32 = text.chars().map(|c| if c == ':' { 2 } else { 6 }).sum();
+    if typing {
+        // The cursor of the clean look is only a line.
+        let cursor = if t.round { 2 } else { 6 };
+        let unit = if text.contains(':') { "h" } else { "min" };
+        s.text((dots + cursor) as f32 * DOT + 0.7, 1.0, unit, t.dim);
+    }
+    let dots = if typing { dots + 6 } else { dots };
     s.ops.push(Op::Matrix {
         col: 0.0,
         row: 0.13,
         text,
-        span: (dots as f32 * DOT).ceil() as u16,
+        // Dots are as large in short times as in long ones.
+        span: dots as f32 * DOT + 0.01,
         color: match there {
             Some(_) if paused => t.dim,
-            None if !ui.is_typing() => t.text,
+            None if !typing => t.text,
             _ => t.bright,
         },
+        cursor: typing,
     });
     if paused {
         right(s, WIDTH, 0.0, "paused", t.dim);
@@ -569,8 +580,15 @@ fn timer(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
     } else {
         presets(s, ui, MIDDLE, t);
         keyed(s, 0.0, LAST, "enter", "start", Action::ToggleTimer, t);
-        let long = wide_bold("0-9") + wide(" type a time");
-        hint(s, end - long, LAST, "0-9", "type a time", t);
+        let more = match typing {
+            false => Some(("0-9", "type a time")),
+            true if !ui.typed().contains(':') => Some(("1:30", "for hours")),
+            true => None,
+        };
+        if let Some((key, text)) = more {
+            let long = wide_bold(key) + wide(" ") + wide(text);
+            hint(s, end - long, LAST, key, text, t);
+        }
     }
     LAST + 1.0
 }

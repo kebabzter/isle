@@ -24,7 +24,7 @@ use crate::{
     update, views,
 };
 
-pub const SAMPLES: [&str; 142] = [
+pub const SAMPLES: [&str; 143] = [
     "bar",
     "ws",
     "ws-many",
@@ -37,6 +37,7 @@ pub const SAMPLES: [&str; 142] = [
     "timer-set",
     "timer-none",
     "timer-typed",
+    "timer-typed-min",
     "timer-run",
     "timer-paused",
     "timer-long",
@@ -532,8 +533,8 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
             m.timer = Some(Timer::Paused(2232));
             flash(&m, Flash::Timer);
         }
-        "timer-set" | "timer-none" | "timer-typed" | "timer-run" | "timer-paused"
-        | "timer-long" => {
+        "timer-set" | "timer-none" | "timer-typed" | "timer-typed-min" | "timer-run"
+        | "timer-paused" | "timer-long" => {
             let config = Config::default();
             (ui.minutes, ui.presets) = (config.timer_minutes, config.timer_presets);
             match name {
@@ -546,6 +547,7 @@ pub fn sample(name: &str) -> Result<(Model, Ui)> {
             ui.command(Command::Panel(Some(Slide::Timer)), &m, now);
             match name {
                 "timer-typed" => "1:30".chars().for_each(|c| ui.type_time(c)),
+                "timer-typed-min" => "90".chars().for_each(|c| ui.type_time(c)),
                 "timer-none" => ui.type_time('0'),
                 _ => {}
             }
