@@ -473,8 +473,14 @@ fn time(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
         let busy = !model.agenda.on(day).is_empty();
         // Below the middle of the number.
         let middle = x + if day.day() < 10 { 1.5 } else { 1.0 };
+        // A round chip looks wrong if the number is not in its middle.
+        let chip = |text: String| match text.trim_start() {
+            bare if t.round => (x + side + wide(&text) - wide(bare), bare.to_owned()),
+            _ => (x + side, text),
+        };
         if day == today {
-            s.inverse(x + side, y, text, t.base, t.plum);
+            let (col, text) = chip(text);
+            s.inverse(col, y, text, t.base, t.plum);
             if busy {
                 s.ops.push(Op::Dot { col: middle, row: y, color: t.base });
             }
@@ -486,7 +492,8 @@ fn time(s: &mut Scene, ui: &Ui, model: &Model, t: &Theme) -> f32 {
             _ => t.text,
         };
         if listed == Some(day) {
-            s.inverse(x + side, y, text, t.bright, t.faint);
+            let (col, text) = chip(text);
+            s.inverse(col, y, text, t.bright, t.faint);
         } else {
             s.text(x + side, y, text, color);
         }
